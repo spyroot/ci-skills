@@ -115,20 +115,16 @@ def test_scratch_aliases_preserve_installed_and_import_paths(tmp_path: Path) -> 
     assert (tmp_path / "lib/bash").is_dir()
 
 
-def test_focused_selection_preserves_only_sandbox_deselections() -> None:
-    """Keep owner tests narrow while retaining Mutmut-only exclusions."""
-    broad = (
-        "tests/python/",
-        "--deselect",
-        "tests/python/test_exact_bytes.py",
-        "--deselect=tests/python/test_provenance.py",
-    )
+def test_mutation_paths_keep_one_import_root_and_external_tools() -> None:
+    """Derive installed module names from one Mutmut source root."""
+    external = "tools/qualify_agent_cleanup.py"
+    roots, selected = _resolver()._mutation_paths((AUTHORITY, SCOPE_SOURCE, external))
 
-    assert _resolver()._focused_test_selection((AUTHORITY_TEST,), broad) == [
-        AUTHORITY_TEST,
-        "--deselect",
-        "tests/python/test_exact_bytes.py",
-        "--deselect=tests/python/test_provenance.py",
+    assert roots == [Path("src"), Path(external)]
+    assert selected == [
+        Path("src/lib/python/core/gitlab/cluster_agent/authority.py"),
+        Path("src/skillkit/mutation_scope.py"),
+        Path(external),
     ]
 
 

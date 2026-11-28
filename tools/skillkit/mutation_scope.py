@@ -151,24 +151,14 @@ def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
     return counts
 
 
-def _focused_test_selection(
-    tests: Sequence[str], broad_selection: Sequence[str]
-) -> list[str]:
-    """Keep focused owners plus the broad profile's sandbox deselections."""
-    selection = list(tests)
-    index = 0
-    while index < len(broad_selection):
-        argument = broad_selection[index]
-        if argument == "--deselect":
-            if index + 1 >= len(broad_selection):
-                raise ScopeError("invalid_mutmut_deselect")
-            selection.extend((argument, broad_selection[index + 1]))
-            index += 2
-            continue
-        if argument.startswith("--deselect="):
-            selection.append(argument)
-        index += 1
-    return selection
+def _mutation_paths(targets: Sequence[str]) -> tuple[list[Path], list[Path]]:
+    """Return import-correct source roots and exact selected mutation paths."""
+    selected = [_import_path(target) for target in targets]
+    external = [
+        path for path in selected if not path.is_relative_to(MUTMUT_SOURCE_ROOT)
+    ]
+    roots = [MUTMUT_SOURCE_ROOT] if len(external) != len(selected) else []
+    return [*roots, *external], selected
 
 
 def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
@@ -185,18 +175,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     covered = {owner for test in tests for owner in policy["test_owners"][test]}
     if set(targets) - covered:
         tests = mutmut["pytest_add_cli_args_test_selection"]
-        mutation_tests = list(tests)
-    else:
-        mutation_tests = _focused_test_selection(
-            tests, mutmut["pytest_add_cli_args_test_selection"]
-        )
-    roots = [_import_path(root) for root in mutmut["source_paths"]]
-    source_paths = [_import_path(target) for target in targets]
-    external = [
-        path
-        for path in source_paths
-        if not any(path.is_relative_to(root) for root in roots)
-    ]
+    source_roots, source_paths = _mutation_paths(targets)
     _bind_import_roots(workspace)
     profile = workspace / "pyproject.toml"
     contents = profile.read_text(encoding="utf-8")
@@ -208,7 +187,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
         r"(?m)^source_paths = .*?$",
         lambda _: "\n".join(
             (
-                f"source_paths = {json.dumps([str(path) for path in (*roots, *external)])}",
+                f"source_paths = {json.dumps([str(path) for path in source_roots])}",
                 f"only_mutate = {json.dumps([str(path) for path in source_paths])}",
             )
         ),
@@ -216,9 +195,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     )
     section, selection_count = re.subn(
         r"(?ms)^pytest_add_cli_args_test_selection = \[.*?^\]",
-        lambda _: (
-            "pytest_add_cli_args_test_selection = " + json.dumps(mutation_tests)
-        ),
+        lambda _: f"pytest_add_cli_args_test_selection = {json.dumps(tests)}",
         section,
     )
     if count != 1 or selection_count != 1:
