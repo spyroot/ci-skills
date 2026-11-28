@@ -94,6 +94,10 @@ pytest_add_cli_args_test_selection = [
     # The checkout itself cannot report a verified revision when untracked.
     "--deselect",
     "tests/python/test_provenance.py::test_this_checkout_reports_a_verified_revision",
+    # Mutmut replaces the trusted producer files with trampolines; the focused
+    # baseline still proves their exact checked-in bytes before mutation starts.
+    "--deselect",
+    "tests/python/test_gitlab_agent_ci_access.py::test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes",
     # Drives installed CLI entrypoints in subprocesses from unrelated working
     # directories; mutmut's trampolined modules cannot resolve their
     # configuration from those child-process working directories.
