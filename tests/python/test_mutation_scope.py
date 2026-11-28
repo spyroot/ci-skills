@@ -122,6 +122,7 @@ def test_scratch_copies_preserve_installed_and_import_paths(tmp_path: Path) -> N
         instrumented.write_bytes(b"instrumented")
         installed = tmp_path / "mutants" / source / instrumented.name
         assert installed.read_bytes() == b"instrumented"
+        assert instrumented.resolve() == installed
     assert (tmp_path / "lib/bash").is_dir()
 
 

@@ -121,6 +121,7 @@ def _bind_import_roots(workspace: Path) -> None:
     """Stage scannable packages and bind consumers to instrumented copies."""
     sandbox = workspace / "mutants"
     (workspace / MUTMUT_SOURCE_ROOT).mkdir(exist_ok=True)
+    (sandbox / MUTMUT_SOURCE_ROOT).mkdir(parents=True, exist_ok=True)
     for repository_path, import_root in IMPORT_ROOTS.items():
         staged = MUTMUT_SOURCE_ROOT / import_root
         shutil.copytree(
@@ -129,10 +130,12 @@ def _bind_import_roots(workspace: Path) -> None:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             symlinks=True,
         )
-        (sandbox / staged).mkdir(parents=True, exist_ok=True)
-        installed = sandbox / repository_path
-        installed.parent.mkdir(parents=True, exist_ok=True)
-        installed.symlink_to(Path("..") / staged, target_is_directory=True)
+        # Keep the physical files inside the installed package. The skill
+        # resolves its schema and reference paths from the library's real path.
+        (sandbox / repository_path).mkdir(parents=True, exist_ok=True)
+        (sandbox / staged).symlink_to(
+            Path("..") / repository_path, target_is_directory=True
+        )
 
 
 def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
