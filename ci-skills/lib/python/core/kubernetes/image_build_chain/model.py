@@ -292,15 +292,15 @@ class ImageBuildChainAction(SkillAction):
 
         Candidate scope, absent while native repository identity is unresolved.
 
-    .. attribute :: chart_selection
-        :type: ResolvedRunnerChart | None
-
-        Official runner chart resolved and bound before a Kubernetes apply.
-
     .. attribute :: resolved_runner_name
         :type: ResolvedName | None
 
         Planned or independently observed manager workload name.
+
+    .. attribute :: chart_selection
+        :type: ResolvedRunnerChart | None
+
+        Official runner chart resolved and bound before a Kubernetes apply.
     """
 
     args: argparse.Namespace
