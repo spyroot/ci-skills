@@ -47,6 +47,8 @@ shared_paths = [
     "environment.yml",
     "inventory/ci/smoke-tests.yaml",
     "pyproject.toml",
+    "tests/python/test_ci_required_result.py",
+    "tests/python/test_validate_workflow_policy.py",
     "tests/python/conftest.py",
     "tools/classify_changed_paths.py",
     "tools/skillkit/mutation_scope.py",
@@ -67,6 +69,10 @@ shared_paths = [
     "tools/skillkit/installed_copy.py",
 ]
 "tests/python/test_mirror_qualification.py" = ["tools/skillkit/installed_copy.py"]
+"tests/python/test_gitlab_pipeline.py" = [
+    "ci-skills/lib/python/core/gitlab/gitlab_pipelines.py",
+]
+"tests/python/test_mutation_scope.py" = ["tools/skillkit/mutation_scope.py"]
 
 [tool.mutmut]
 source_paths = ["ci-skills/lib/python/"]

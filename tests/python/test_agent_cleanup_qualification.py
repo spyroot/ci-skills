@@ -24,7 +24,7 @@ import pytest
 from conftest import REPO_ROOT, SKILL_ROOT, import_script_module, load_module
 
 CLI = load_module(
-    "qualify_agent_cleanup_cli", REPO_ROOT / "tools" / "qualify_agent_cleanup.py"
+    "tools.qualify_agent_cleanup", REPO_ROOT / "tools" / "qualify_agent_cleanup.py"
 )
 CLEANUP = sys.modules[CLI.observe_stage.__module__]
 INSTALLED_COPY = sys.modules[CLI.installed_module.__module__]

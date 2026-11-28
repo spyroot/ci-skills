@@ -25,6 +25,14 @@ class Scope(TypedDict):
     selected_targets: list[str]
 
 
+# The bootstrap and development tools import these packages without the
+# repository directory prefixes. Mutmut derives import names from its paths.
+IMPORT_ROOTS = {
+    Path("ci-skills/lib"): Path("lib"),
+    Path("tools/skillkit"): Path("skillkit"),
+}
+
+
 def resolve_scope(
     policy: Mapping[str, object], changed: Sequence[str], targets: Sequence[str]
 ) -> Scope:
@@ -34,12 +42,14 @@ def resolve_scope(
     shared = policy["shared_paths"]
     if not isinstance(owners, Mapping) or not isinstance(shared, (list, tuple)):
         raise ScopeError("invalid_mutation_ownership")
-    unknown_tests = {
+    unknown_tests = sorted(
         path
-        for path in changed_paths - owners.keys()
+        for path in changed_paths - owners.keys() - set(shared)
         if path.startswith("tests/python/") and path.endswith(".py")
-    }
-    if changed_paths.intersection(shared) or unknown_tests:
+    )
+    if unknown_tests:
+        raise ScopeError(f"missing_test_owner:{','.join(unknown_tests)}")
+    if changed_paths.intersection(shared):
         return {
             "applicable": bool(targets),
             "reason": "shared_input_changed",
@@ -70,18 +80,20 @@ def _load_scope(changes: Path) -> tuple[dict, list[str], Scope]:
     config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]
     policy = config["ci-skills"]["focused-mutation"]
     changed = json.loads(changes.read_bytes())["changed"]
-    source_roots = tuple(
-        f"{Path(root).as_posix().rstrip('/')}/"
-        for root in config["mutmut"]["source_paths"]
-    )
+    source_roots = [
+        *config["mutmut"]["source_paths"],
+        "tools/skillkit",
+    ]
+    owners = policy["test_owners"]
     targets = list(
         dict.fromkeys(
             [
                 *policy["targets"],
+                *(target for test in changed for target in owners.get(test, ())),
                 *sorted(
                     path
                     for path in changed
-                    if path.startswith(source_roots)
+                    if any(Path(path).is_relative_to(root) for root in source_roots)
                     and path.endswith(".py")
                     and Path(path).name != "__init__.py"
                 ),
@@ -89,6 +101,26 @@ def _load_scope(changes: Path) -> tuple[dict, list[str], Scope]:
         )
     )
     return config, changed, resolve_scope(policy, changed, targets)
+
+
+def _import_path(path: str) -> Path:
+    """Return a scratch path that matches the module's actual import name."""
+    source = Path(path)
+    for repository_path, import_root in IMPORT_ROOTS.items():
+        if source.is_relative_to(repository_path):
+            return import_root / source.relative_to(repository_path)
+    return source
+
+
+def _bind_import_roots(workspace: Path) -> None:
+    """Share instrumented files with consumers using installed-layout paths."""
+    sandbox = workspace / "mutants"
+    for repository_path, import_root in IMPORT_ROOTS.items():
+        (workspace / import_root).symlink_to(repository_path, target_is_directory=True)
+        (sandbox / import_root).mkdir(parents=True, exist_ok=True)
+        installed = sandbox / repository_path
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.symlink_to(Path("..") / import_root, target_is_directory=True)
 
 
 def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
@@ -125,8 +157,14 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     covered = {owner for test in tests for owner in policy["test_owners"][test]}
     if set(targets) - covered:
         tests = mutmut["pytest_add_cli_args_test_selection"]
-    roots = mutmut["source_paths"]
-    external = [target for target in targets if not target.startswith(tuple(roots))]
+    roots = [_import_path(root) for root in mutmut["source_paths"]]
+    source_paths = [_import_path(target) for target in targets]
+    external = [
+        path
+        for path in source_paths
+        if not any(path.is_relative_to(root) for root in roots)
+    ]
+    _bind_import_roots(workspace)
     profile = workspace / "pyproject.toml"
     contents = profile.read_text(encoding="utf-8")
     header = "[tool.mutmut]"
@@ -137,8 +175,8 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
         r"(?m)^source_paths = .*?$",
         lambda _: "\n".join(
             (
-                f"source_paths = {json.dumps([*roots, *external])}",
-                f"only_mutate = {json.dumps(targets)}",
+                f"source_paths = {json.dumps([str(path) for path in (*roots, *external)])}",
+                f"only_mutate = {json.dumps([str(path) for path in source_paths])}",
             )
         ),
         section,
@@ -157,7 +195,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
 def verify_results(counts: Mapping[str, int], results: str) -> dict[str, object]:
     """Require every discovered mutant to appear once with a killed result."""
     selected = {
-        str(Path(path).with_suffix("")).replace("/", "."): path for path in counts
+        ".".join(_import_path(path).with_suffix("").parts): path for path in counts
     }
     observed = dict.fromkeys(counts, 0)
     statuses: dict[str, int] = {}

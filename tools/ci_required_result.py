@@ -260,6 +260,14 @@ def _artifact_digest() -> str:
     return f"sha256:{tree_digest(ROOT / 'ci-skills')['digest']}"
 
 
+def _required_steps(job: str, record: JSONObject) -> list[str]:
+    """Read the job's required step names from the shared inventory."""
+    steps = record.get("requiredSteps")
+    if not isinstance(steps, list) or not all(isinstance(item, str) for item in steps):
+        raise EvidenceError(f"required_steps_invalid:{job}")
+    return steps
+
+
 def emit(args: argparse.Namespace) -> int:
     """Emit one job's CI and smoke results.
 
@@ -274,16 +282,12 @@ def emit(args: argparse.Namespace) -> int:
     if args.job not in inventory:
         raise EvidenceError(f"job_not_in_smoke_inventory:{args.job}")
     record = inventory[args.job]
-    required_steps = record.get("requiredSteps")
+    required_steps = _required_steps(args.job, record)
     smoke_steps = record.get("smokeChecks")
     try:
         outcomes = response_decoder().decode(args.step_results)
     except (ValueError, RecursionError) as exc:
         raise EvidenceError("step_results_invalid") from exc
-    if not isinstance(required_steps, list) or not all(
-        isinstance(item, str) for item in required_steps
-    ):
-        raise EvidenceError(f"required_steps_invalid:{args.job}")
     if not isinstance(smoke_steps, Mapping) or any(
         not isinstance(step, str) for step in smoke_steps.values()
     ):
@@ -397,6 +401,11 @@ def aggregate(args: argparse.Namespace) -> int:
                 failures.append(f"{kind}:{job}:identity_mismatch")
             if value.get("status") != "passed":
                 failures.append(f"{kind}:{job}:not_passed")
+            if kind == "ci":
+                required = _required_steps(job, inventory[job])
+                steps = json_object(value["step_results"])
+                if steps != dict.fromkeys(required, "success"):
+                    failures.append(f"{kind}:{job}:required_steps_not_passed")
             cleanup_status = (
                 json_object(value["cleanup"])["status"]
                 if kind == "ci"

@@ -607,6 +607,10 @@ jobs:
             "evidence":"${{ steps.evidence.outcome }}"}
         run: |
           runner_digest=${CI_RUNNER_IMAGE##*@}
+          junit=()
+          if [[ -f reports/raw/mutation-baseline.xml ]]; then
+            junit+=(--junit reports/raw/mutation-baseline.xml)
+          fi
           python tools/ci_required_result.py emit \
             --inventory inventory/ci/smoke-tests.yaml \
             --binding standards-binding.yaml \
@@ -615,6 +619,7 @@ jobs:
             --pipeline-id "$GITHUB_RUN_ID" \
             --runner-digest "$runner_digest" \
             --step-results "$STEP_RESULTS" \
+            "${junit[@]}" \
             --output-dir reports
       - uses: actions/upload-artifact@v4
         if: always()

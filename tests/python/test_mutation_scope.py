@@ -26,6 +26,9 @@ SHARED_TEST: Final = "tests/python/conftest.py"
 UNMAPPED_TEST: Final = "tests/python/test_new_behavior.py"
 CONFIG: Final = "pyproject.toml"
 WORKFLOW: Final = ".github/workflows/validate.yml"
+PIPELINE_TEST: Final = "tests/python/test_gitlab_pipeline.py"
+PIPELINES: Final = "ci-skills/lib/python/core/gitlab/gitlab_pipelines.py"
+SCOPE_SOURCE: Final = "tools/skillkit/mutation_scope.py"
 RELOCATED_TEST: Final = "docs/authority-example.md"
 POLICY: Final = MappingProxyType(
     {
@@ -40,7 +43,7 @@ POLICY: Final = MappingProxyType(
 def _resolver() -> ModuleType:
     """Load the focused mutation resolver by its repository path."""
     return load_module(
-        "mutation_scope_under_test", REPO_ROOT / "tools/skillkit/mutation_scope.py"
+        "skillkit.mutation_scope", REPO_ROOT / "tools/skillkit/mutation_scope.py"
     )
 
 
@@ -54,7 +57,6 @@ def _resolver() -> ModuleType:
         pytest.param((SHARED_TEST,), TARGETS, id="shared-test"),
         pytest.param((CONFIG,), TARGETS, id="mutation-config"),
         pytest.param((WORKFLOW,), TARGETS, id="workflow"),
-        pytest.param((UNMAPPED_TEST,), TARGETS, id="unmapped-test"),
         pytest.param(("README.md",), (), id="unrelated-docs"),
     ),
 )
@@ -68,6 +70,46 @@ def test_scope_selects_sorted_targets_or_explains_inapplicability(
     assert evidence["applicable"] is bool(expected)
     assert isinstance(evidence["reason"], str) and evidence["reason"].strip()
     assert json.loads(json.dumps(evidence)) == evidence
+
+
+def test_scope_rejects_unknown_test_ownership() -> None:
+    """Preserve test-only mutation coverage when a test has no declared owner."""
+    resolver = _resolver()
+    with pytest.raises(
+        resolver.ScopeError, match=f"missing_test_owner:{UNMAPPED_TEST}"
+    ):
+        resolver.resolve_scope(POLICY, (UNMAPPED_TEST,), TARGETS)
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    ((PIPELINE_TEST, PIPELINES), (SCOPE_SOURCE, SCOPE_SOURCE)),
+)
+def test_real_scope_includes_test_only_and_reusable_tool_owners(
+    tmp_path: Path, changed: str, expected: str
+) -> None:
+    """Verify the actual policy resolves beyond the original Agent targets."""
+    changes = tmp_path / "changes.json"
+    changes.write_text(json.dumps({"changed": [changed]}), encoding="utf-8")
+    _config, _changed, evidence = _resolver()._load_scope(changes)
+    assert expected in evidence["selected_targets"]
+    if changed == PIPELINE_TEST:
+        assert evidence["selected_targets"] == [expected]
+
+
+def test_scratch_aliases_preserve_installed_and_import_paths(tmp_path: Path) -> None:
+    """Prove both layouts see the same instrumented package bytes."""
+    (tmp_path / "ci-skills/lib").mkdir(parents=True)
+    (tmp_path / "tools/skillkit").mkdir(parents=True)
+    resolver = _resolver()
+    resolver._bind_import_roots(tmp_path)
+
+    for source, alias in resolver.IMPORT_ROOTS.items():
+        assert (tmp_path / alias).resolve() == (tmp_path / source).resolve()
+        instrumented = tmp_path / "mutants" / alias / "evidence.py"
+        instrumented.write_bytes(b"instrumented")
+        installed = tmp_path / "mutants" / source / instrumented.name
+        assert installed.read_bytes() == b"instrumented"
 
 
 @pytest.mark.parametrize("operation", ("delete", "rename"))
@@ -139,7 +181,7 @@ def test_result_requires_every_selected_mutant_to_be_killed(
     status: str, passed: bool
 ) -> None:
     """Verify result status as well as per-target coverage."""
-    module = AUTHORITY.removesuffix(".py").replace("/", ".")
+    module = AUTHORITY.removeprefix("ci-skills/").removesuffix(".py").replace("/", ".")
     results = f"    {module}.x_read__mutmut_1: {status}\n"
     evidence = _resolver().verify_results({AUTHORITY: 1}, results)
 
@@ -151,7 +193,7 @@ def test_result_requires_every_selected_mutant_to_be_killed(
 def test_result_rejects_duplicate_and_incomplete_mutant_evidence() -> None:
     """A duplicate mutant cannot account for another required result."""
     resolver = _resolver()
-    module = AUTHORITY.removesuffix(".py").replace("/", ".")
+    module = AUTHORITY.removeprefix("ci-skills/").removesuffix(".py").replace("/", ".")
     line = f"    {module}.x_read__mutmut_1: killed\n"
     counts = {AUTHORITY: 2}
 
