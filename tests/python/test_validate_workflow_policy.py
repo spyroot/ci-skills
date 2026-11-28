@@ -7,7 +7,9 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -30,6 +32,9 @@ if TYPE_CHECKING:
     from lib.python.core.json_types import JSONObject
 
 WORKFLOW: Final = REPO_ROOT / ".github" / "workflows" / "validate.yml"
+SMOKE_INVENTORY: Final = REPO_ROOT / "inventory" / "ci" / "smoke-tests.yaml"
+FOCUSED_JOB: Final = "mutation-focused"
+FOCUSED_STEPS: Final = frozenset({"tools", "scope", "baseline", "mutation", "evidence"})
 ACCEPTANCE: Final = load_module(
     "workflow_policy_check_live_acceptance",
     REPO_ROOT / "tools" / "check_live_acceptance.py",
@@ -78,6 +83,59 @@ def test_validate_workflow_runs_required_static_policy_gates() -> None:
         if "ci_required_result.py emit" in str(item.get("run", ""))
     )
     assert "steps.static.outcome" in evidence["env"]["STEP_RESULTS"]
+
+
+def test_focused_mutation_supplies_required_exact_candidate_evidence() -> None:
+    """Require one automatic focused gate and keep its evidence aggregatable."""
+    workflow = yaml.safe_load(_workflow_text())
+    records = yaml.safe_load(SMOKE_INVENTORY.read_text(encoding="utf-8"))["jobs"]
+    (focused,) = [record for record in records if record["job"] == FOCUSED_JOB]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {record["job"] for record in records}
+    assert "pull_request" in workflow["on"]
+    assert "main" in workflow["on"]["push"]["branches"]
+    assert workflow["env"]["CI_SOURCE_SHA"] == (
+        "${{ github.event.pull_request.head.sha || github.sha }}"
+    )
+    assert focused["releaseBlocking"] is True
+    assert focused["evidencePath"] == f"reports/smoke/{FOCUSED_JOB}.json"
+    assert len(focused["requiredSteps"]) == len(FOCUSED_STEPS)
+    assert set(focused["requiredSteps"]) == FOCUSED_STEPS
+
+    job = jobs[FOCUSED_JOB]
+    assert "if" not in job
+    assert job.get("continue-on-error") in (None, False)
+    assert FOCUSED_JOB in jobs["required-result"]["needs"]
+    steps = job["steps"]
+    required = [step for step in steps if step.get("id") in FOCUSED_STEPS]
+    assert len(required) == len(FOCUSED_STEPS)
+    assert {step["id"] for step in required} == FOCUSED_STEPS
+    assert all(step.get("continue-on-error") in (None, False) for step in required)
+
+    (checkout,) = [
+        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkout["with"]["ref"] == "${{ env.CI_SOURCE_SHA }}"
+    (emitter,) = [
+        step for step in steps if "ci_required_result.py emit" in str(step.get("run", ""))
+    ]
+    assert emitter["if"] == "always()"
+    assert json.loads(emitter["env"]["STEP_RESULTS"]) == {
+        name: f"${{{{ steps.{name}.outcome }}}}" for name in FOCUSED_STEPS
+    }
+    arguments = shlex.split(emitter["run"])
+    assert arguments[arguments.index("--job") + 1] == FOCUSED_JOB
+    assert arguments[arguments.index("--commit") + 1] == "$CI_SOURCE_SHA"
+    assert arguments[arguments.index("--output-dir") + 1] == "reports"
+
+    (upload,) = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == f"ci-evidence-{FOCUSED_JOB}"
+    assert upload["with"]["path"] == "reports"
 
 
 def test_validate_workflow_runs_installed_package_smoke() -> None:

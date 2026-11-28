@@ -11,8 +11,9 @@ import argparse
 import json
 from collections.abc import Mapping, MutableMapping
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 from conftest import REPO_ROOT, load_module
@@ -22,6 +23,8 @@ CONTRACT_ROOT = REPO_ROOT
 COMMIT = "a" * 40
 PIPELINE_ID = "regression-pipeline"
 RUNNER_DIGEST = "sha256:" + "b" * 64
+FOCUSED_RECEIPT: Final = Path("ci/mutation-focused.json")
+MUTATION_STEP: Final = "mutation"
 
 
 if TYPE_CHECKING:
@@ -275,3 +278,70 @@ def test_aggregate_rejects_missing_or_extra_inventoried_job(tmp_path: Path) -> N
         (tmp_path / kind / "unexpected.json").write_text(source.read_text())
 
     assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+
+
+class FocusedReceiptChange(StrEnum):
+    """A single invariant broken on an otherwise valid focused receipt."""
+
+    MISSING_RECEIPT = "missing-receipt"
+    STALE_SHA = "stale-sha"
+    FAILED_STATUS = "failed-status"
+    MISSING_STEP = "missing-step"
+    FAILED_STEP = "failed-step"
+
+
+def _receipt_bytes(root: Path) -> tuple[tuple[Path, bytes], ...]:
+    """Capture receipt bytes and paths for comparison without shared mutable state."""
+    return tuple(
+        (path.relative_to(root), path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    )
+
+
+@pytest.fixture(scope="module")
+def focused_receipt_baseline(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[tuple[Path, bytes], ...]:
+    """Freeze a complete predecessor set once for all rejection cases."""
+    root = tmp_path_factory.mktemp("focused-receipt-baseline")
+    _complete_predecessors(root)
+    assert GATE.aggregate(_aggregate_args(root)) == 0
+    return _receipt_bytes(root)
+
+
+@pytest.mark.parametrize("change", FocusedReceiptChange)
+def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    change: FocusedReceiptChange,
+) -> None:
+    """Reject one bad focused invariant while preserving all input evidence."""
+    for relative, content in focused_receipt_baseline:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    receipt = tmp_path / FOCUSED_RECEIPT
+    assert receipt.is_file(), "the focused job must emit a CI receipt"
+
+    if change is FocusedReceiptChange.MISSING_RECEIPT:
+        receipt.unlink()
+    elif change is FocusedReceiptChange.STALE_SHA:
+        _alter(receipt, "commit", "d" * 40)
+    elif change is FocusedReceiptChange.FAILED_STATUS:
+        _alter(receipt, "status", "failed")
+    else:
+        steps = json.loads(receipt.read_bytes())["step_results"]
+        if change is FocusedReceiptChange.MISSING_STEP:
+            del steps[MUTATION_STEP]
+        else:
+            steps[MUTATION_STEP] = "failure"
+        _alter(receipt, "step_results", steps)
+
+    before = _receipt_bytes(tmp_path)
+    if change is FocusedReceiptChange.MISSING_RECEIPT:
+        with pytest.raises(GATE.EvidenceError, match="unreadable_evidence"):
+            GATE.aggregate(_aggregate_args(tmp_path))
+    else:
+        assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+    assert _receipt_bytes(tmp_path) == before

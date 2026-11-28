@@ -1,0 +1,124 @@
+"""Exercise changed-path selection and focused mutation preflight.
+
+Author Mustafa Bayramov
+mbayramo@cisco.com
+spyroot@gmail.com
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from types import MappingProxyType, ModuleType
+from typing import Final
+
+import pytest
+from conftest import REPO_ROOT, git, load_module
+
+AGENT_DIR: Final = "ci-skills/lib/python/core/gitlab/cluster_agent"
+AUTHORITY: Final = f"{AGENT_DIR}/authority.py"
+ACCESS: Final = f"{AGENT_DIR}/ci_access.py"
+TARGETS: Final = (AUTHORITY, ACCESS)
+AUTHORITY_TEST: Final = "tests/python/test_gitlab_agent_authority.py"
+ACCESS_TEST: Final = "tests/python/test_gitlab_agent_ci_access.py"
+SHARED_TEST: Final = "tests/python/conftest.py"
+UNMAPPED_TEST: Final = "tests/python/test_new_behavior.py"
+CONFIG: Final = "pyproject.toml"
+WORKFLOW: Final = ".github/workflows/validate.yml"
+RELOCATED_TEST: Final = "docs/authority-example.md"
+POLICY: Final = MappingProxyType(
+    {
+        "test_owners": MappingProxyType(
+            {AUTHORITY_TEST: (AUTHORITY,), ACCESS_TEST: TARGETS}
+        ),
+        "shared_paths": (SHARED_TEST, CONFIG, WORKFLOW),
+    }
+)
+
+
+def _resolver() -> ModuleType:
+    """Load the focused mutation resolver by its repository path."""
+    return load_module(
+        "mutation_scope_under_test", REPO_ROOT / "tools/skillkit/mutation_scope.py"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    (
+        pytest.param((AUTHORITY,), (AUTHORITY,), id="source-owner"),
+        pytest.param((AUTHORITY_TEST,), (AUTHORITY,), id="test-owner"),
+        pytest.param((ACCESS_TEST,), TARGETS, id="multi-owner-test"),
+        pytest.param((ACCESS, AUTHORITY, ACCESS), TARGETS, id="ordered-unique-owners"),
+        pytest.param((SHARED_TEST,), TARGETS, id="shared-test"),
+        pytest.param((CONFIG,), TARGETS, id="mutation-config"),
+        pytest.param((WORKFLOW,), TARGETS, id="workflow"),
+        pytest.param((UNMAPPED_TEST,), TARGETS, id="unmapped-test"),
+        pytest.param(("README.md",), (), id="unrelated-docs"),
+    ),
+)
+def test_scope_selects_sorted_targets_or_explains_inapplicability(
+    changed: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    """Resolve ownership from changed paths and produce serializable evidence."""
+    evidence = _resolver().resolve_scope(POLICY, changed, TARGETS)
+
+    assert evidence["selected_targets"] == list(expected)
+    assert evidence["applicable"] is bool(expected)
+    assert isinstance(evidence["reason"], str) and evidence["reason"].strip()
+    assert json.loads(json.dumps(evidence)) == evidence
+
+
+@pytest.mark.parametrize("operation", ("delete", "rename"))
+def test_old_test_path_keeps_owner_after_delete_or_rename(
+    tmp_path: Path, operation: str
+) -> None:
+    """Retain the owner of a changed test whose old path is absent at HEAD."""
+    git(tmp_path, "init", "-q", ".")
+    git(tmp_path, "config", "user.email", "unit@example.test")
+    git(tmp_path, "config", "user.name", "unit")
+    original = tmp_path / AUTHORITY_TEST
+    original.parent.mkdir(parents=True)
+    original.write_text("# owned test fixture\n", encoding="utf-8")
+    git(tmp_path, "add", AUTHORITY_TEST)
+    git(tmp_path, "commit", "-qm", "baseline")
+    base = git(tmp_path, "rev-parse", "HEAD")
+    if operation == "rename":
+        (tmp_path / RELOCATED_TEST).parent.mkdir()
+        git(tmp_path, "mv", AUTHORITY_TEST, RELOCATED_TEST)
+    else:
+        git(tmp_path, "rm", "-q", AUTHORITY_TEST)
+    git(tmp_path, "commit", "-qm", operation)
+
+    classify = load_module(
+        "mutation_test_changed_paths", REPO_ROOT / "tools/classify_changed_paths.py"
+    )
+    changed = classify.classify(tmp_path, base, "HEAD")["changed"]
+    evidence = _resolver().resolve_scope(POLICY, changed, TARGETS)
+
+    assert AUTHORITY_TEST in changed
+    assert evidence["selected_targets"] == [AUTHORITY]
+    assert git(tmp_path, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    "invalid_count", (pytest.param(0, id="zero"), pytest.param(-1, id="negative"))
+)
+def test_discovery_rejects_one_empty_target_before_mutation(
+    invalid_count: int,
+) -> None:
+    """Reject an empty owner despite valid discovery for another owner."""
+    resolver = _resolver()
+    baseline = MappingProxyType({AUTHORITY: 2, ACCESS: 3})
+    counts = {**baseline, AUTHORITY: invalid_count}
+    invocations: list[list[str]] = []
+
+    assert resolver.validate_discovery(list(TARGETS), baseline) == list(TARGETS)
+    reason = re.escape(f"zero_mutants:{AUTHORITY}")
+    with pytest.raises(resolver.ScopeError, match=reason):
+        invocations.append(resolver.validate_discovery(list(TARGETS), counts))
+
+    assert invocations == []
+    assert counts == {AUTHORITY: invalid_count, ACCESS: 3}
+    assert dict(baseline) == {AUTHORITY: 2, ACCESS: 3}
