@@ -119,7 +119,21 @@ def test_absent_source_stays_in_change_evidence_but_not_mutation_scope(
         destination.write_text("def example():\n    return 1\n", encoding="utf-8")
         changed.append(new)
         expected.append(new)
-    (tmp_path / CONFIG).write_bytes((REPO_ROOT / CONFIG).read_bytes())
+    # Mutmut replaces source_paths in its own profile. This is the candidate
+    # policy for the fixture rather than the profile executing the test.
+    (tmp_path / CONFIG).write_text(
+        f"""\
+[tool.mutmut]
+source_paths = [{json.dumps(AGENT_DIR)}]
+
+[tool.ci-skills.focused-mutation]
+targets = [{json.dumps(AUTHORITY)}]
+shared_paths = []
+
+[tool.ci-skills.focused-mutation.test_owners]
+""",
+        encoding="utf-8",
+    )
     changes = tmp_path / "changes.json"
     changes.write_text(json.dumps({"changed": changed}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
