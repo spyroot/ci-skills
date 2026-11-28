@@ -259,10 +259,12 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     original = tmp_path / CONFIG
     original.write_text(FIXTURE_PROFILE, encoding="utf-8")
     workspace = tmp_path / "candidate"
-    for path in TARGETS:
-        source = workspace / path
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(FIXTURE_SOURCE, encoding="utf-8")
+    # Scope checks source availability before preparing the scratch copy.
+    for root in (tmp_path, workspace):
+        for path in TARGETS:
+            source = root / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(FIXTURE_SOURCE, encoding="utf-8")
     (workspace / "tools/skillkit").mkdir(parents=True)
     profile = workspace / CONFIG
     profile.write_bytes(original.read_bytes())
