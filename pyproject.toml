@@ -30,6 +30,44 @@ exclude_also = [
     "if __name__ == .__main__.:",
 ]
 
+[tool.ci-skills.focused-mutation]
+# CP1 retains the reusable modules selected by the original Agent mutation job.
+targets = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/authority.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_probe.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_proof.py",
+    "tools/qualify_agent_cleanup.py",
+    "tools/skillkit/agent_cleanup.py",
+    "tools/skillkit/installed_copy.py",
+]
+shared_paths = [
+    ".github/workflows/mutation.yml",
+    ".github/workflows/validate.yml",
+    "environment.yml",
+    "inventory/ci/smoke-tests.yaml",
+    "pyproject.toml",
+    "tests/python/conftest.py",
+    "tools/classify_changed_paths.py",
+    "tools/skillkit/mutation_scope.py",
+]
+
+[tool.ci-skills.focused-mutation.test_owners]
+"tests/python/test_gitlab_agent_authority.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/authority.py",
+]
+"tests/python/test_gitlab_agent_ci_access.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_probe.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_proof.py",
+]
+"tests/python/test_agent_cleanup_qualification.py" = [
+    "tools/qualify_agent_cleanup.py",
+    "tools/skillkit/agent_cleanup.py",
+    "tools/skillkit/installed_copy.py",
+]
+"tests/python/test_mirror_qualification.py" = ["tools/skillkit/installed_copy.py"]
+
 [tool.mutmut]
 source_paths = ["ci-skills/lib/python/"]
 # Sandbox profile: mutmut runs the suite inside its untracked mutants/ copy,

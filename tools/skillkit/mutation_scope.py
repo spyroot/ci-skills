@@ -1,0 +1,213 @@
+"""Select changed mutation targets and verify focused Mutmut results."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tomllib
+from collections.abc import Mapping, Sequence
+from importlib.metadata import version
+from pathlib import Path
+from typing import TypedDict
+
+
+class ScopeError(ValueError):
+    """A focused selection or its result cannot be verified."""
+
+
+class Scope(TypedDict):
+    """Machine-readable proof of changed-path selection."""
+
+    applicable: bool
+    reason: str
+    selected_targets: list[str]
+
+
+def resolve_scope(
+    policy: Mapping[str, object], changed: Sequence[str], targets: Sequence[str]
+) -> Scope:
+    """Resolve source and test ownership in declared target order."""
+    changed_paths = set(changed)
+    owners = policy["test_owners"]
+    shared = policy["shared_paths"]
+    if not isinstance(owners, Mapping) or not isinstance(shared, (list, tuple)):
+        raise ScopeError("invalid_mutation_ownership")
+    unknown_tests = {
+        path
+        for path in changed_paths - owners.keys()
+        if path.startswith("tests/python/") and path.endswith(".py")
+    }
+    if changed_paths.intersection(shared) or unknown_tests:
+        return {
+            "applicable": bool(targets),
+            "reason": "shared_input_changed",
+            "selected_targets": list(targets),
+        }
+    selected = changed_paths.intersection(targets)
+    for path in changed_paths.intersection(owners):
+        selected.update(owners[path])
+    ordered = [target for target in targets if target in selected]
+    return {
+        "applicable": bool(ordered),
+        "reason": "owned_input_changed" if ordered else "no_owned_input_changed",
+        "selected_targets": ordered,
+    }
+
+
+def validate_discovery(targets: Sequence[str], counts: Mapping[str, int]) -> list[str]:
+    """Reject a selected module without any generated mutants."""
+    for target in targets:
+        count = counts.get(target, 0)
+        if type(count) is not int or count <= 0:
+            raise ScopeError(f"zero_mutants:{target}")
+    return list(targets)
+
+
+def _load_scope(changes: Path) -> tuple[dict, list[str], Scope]:
+    """Read the repository mutation policy and candidate path classification."""
+    config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]
+    policy = config["ci-skills"]["focused-mutation"]
+    changed = json.loads(changes.read_bytes())["changed"]
+    source_roots = tuple(
+        f"{Path(root).as_posix().rstrip('/')}/"
+        for root in config["mutmut"]["source_paths"]
+    )
+    targets = list(
+        dict.fromkeys(
+            [
+                *policy["targets"],
+                *sorted(
+                    path
+                    for path in changed
+                    if path.startswith(source_roots)
+                    and path.endswith(".py")
+                    and Path(path).name != "__init__.py"
+                ),
+            ]
+        )
+    )
+    return config, changed, resolve_scope(policy, changed, targets)
+
+
+def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
+    """Use Mutmut's generator to count each selected module before execution."""
+    from mutmut.mutation.file_mutation import mutate_file_contents
+
+    counts = {}
+    for target in targets:
+        file = workspace / target
+        counts[target] = (
+            len(
+                mutate_file_contents(
+                    target, file.read_text(encoding="utf-8")
+                ).mutant_names
+            )
+            if file.is_file()
+            else 0
+        )
+    validate_discovery(targets, counts)
+    return counts
+
+
+def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
+    """Configure the temporary checkout and identify its baseline tests."""
+    targets = selection["selected_targets"]
+    counts = _discover(workspace, targets)
+    mutmut = config["mutmut"]
+    policy = config["ci-skills"]["focused-mutation"]
+    tests = [
+        test
+        for test, owners in policy["test_owners"].items()
+        if set(targets).intersection(owners)
+    ]
+    covered = {owner for test in tests for owner in policy["test_owners"][test]}
+    if set(targets) - covered:
+        tests = mutmut["pytest_add_cli_args_test_selection"]
+    roots = mutmut["source_paths"]
+    external = [target for target in targets if not target.startswith(tuple(roots))]
+    profile = workspace / "pyproject.toml"
+    contents = profile.read_text(encoding="utf-8")
+    header = "[tool.mutmut]"
+    before, separator, section = contents.partition(header)
+    if not separator or "only_mutate" in mutmut:
+        raise ScopeError("cannot_configure_mutmut_scope")
+    section, count = re.subn(
+        r"(?m)^source_paths = .*?$",
+        lambda _: "\n".join(
+            (
+                f"source_paths = {json.dumps([*roots, *external])}",
+                f"only_mutate = {json.dumps(targets)}",
+            )
+        ),
+        section,
+    )
+    section, selection_count = re.subn(
+        r"(?ms)^pytest_add_cli_args_test_selection = \[.*?^\]",
+        lambda _: f"pytest_add_cli_args_test_selection = {json.dumps(tests)}",
+        section,
+    )
+    if count != 1 or selection_count != 1:
+        raise ScopeError("cannot_configure_mutmut_scope")
+    profile.write_text(before + header + section, encoding="utf-8")
+    return {"discovery": counts, "baseline_tests": tests}
+
+
+def verify_results(counts: Mapping[str, int], results: str) -> dict[str, object]:
+    """Require every discovered mutant to appear once with a killed result."""
+    selected = {
+        str(Path(path).with_suffix("")).replace("/", "."): path for path in counts
+    }
+    observed = dict.fromkeys(counts, 0)
+    statuses: dict[str, int] = {}
+    seen: set[str] = set()
+    for line in results.splitlines():
+        name, separator, status = line.strip().partition(": ")
+        module = name.rpartition(".")[0]
+        if not separator or module not in selected or name in seen:
+            raise ScopeError(f"invalid_mutation_result:{name}")
+        seen.add(name)
+        observed[selected[module]] += 1
+        statuses[status] = statuses.get(status, 0) + 1
+    if observed != counts:
+        raise ScopeError("incomplete_mutation_results")
+    return {
+        "passed": statuses == {"killed": sum(counts.values())},
+        "mutants_by_target": observed,
+        "statuses": statuses,
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Prepare a focused candidate or verify its complete Mutmut results."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare = commands.add_parser("prepare", help="resolve scope and prepare Mutmut")
+    prepare.add_argument("--changes", required=True, type=Path)
+    prepare.add_argument("--workspace", required=True, type=Path)
+    verify = commands.add_parser("verify", help="check every selected mutant result")
+    verify.add_argument("--scope", required=True, type=Path)
+    verify.add_argument("--results", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "prepare":
+            config, changed, scope = _load_scope(args.changes)
+            record = {**scope, "changed": changed, "mutmut_version": version("mutmut")}
+            if scope["applicable"]:
+                record.update(_prepare(args.workspace, scope, config))
+            print(json.dumps(record, sort_keys=True))
+            return 0
+        scope = json.loads(args.scope.read_bytes())
+        report = verify_results(
+            scope["discovery"], args.results.read_text(encoding="utf-8")
+        )
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report["passed"] else 1
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Focused mutation blocked: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

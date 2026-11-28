@@ -122,3 +122,40 @@ def test_discovery_rejects_one_empty_target_before_mutation(
     assert invocations == []
     assert counts == {AUTHORITY: invalid_count, ACCESS: 3}
     assert dict(baseline) == {AUTHORITY: 2, ACCESS: 3}
+
+
+@pytest.mark.parametrize(
+    ("status", "passed"),
+    (
+        ("killed", True),
+        ("survived", False),
+        ("no tests", False),
+        ("timeout", False),
+        ("suspicious", False),
+        ("not checked", False),
+    ),
+)
+def test_result_requires_every_selected_mutant_to_be_killed(
+    status: str, passed: bool
+) -> None:
+    """Verify result status as well as per-target coverage."""
+    module = AUTHORITY.removesuffix(".py").replace("/", ".")
+    results = f"    {module}.x_read__mutmut_1: {status}\n"
+    evidence = _resolver().verify_results({AUTHORITY: 1}, results)
+
+    assert evidence["passed"] is passed
+    assert evidence["mutants_by_target"] == {AUTHORITY: 1}
+    assert evidence["statuses"] == {status: 1}
+
+
+def test_result_rejects_duplicate_and_incomplete_mutant_evidence() -> None:
+    """A duplicate mutant cannot account for another required result."""
+    resolver = _resolver()
+    module = AUTHORITY.removesuffix(".py").replace("/", ".")
+    line = f"    {module}.x_read__mutmut_1: killed\n"
+    counts = {AUTHORITY: 2}
+
+    with pytest.raises(resolver.ScopeError, match="invalid_mutation_result"):
+        resolver.verify_results(counts, line + line)
+    with pytest.raises(resolver.ScopeError, match="incomplete_mutation_results"):
+        resolver.verify_results(counts, line)

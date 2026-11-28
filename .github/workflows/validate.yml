@@ -517,10 +517,115 @@ jobs:
           name: ci-evidence-test-install
           path: reports
 
+  mutation-focused:
+    name: mutation-focused
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: *ci_runner_image
+    steps:
+      - name: Install git for checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ env.CI_SOURCE_SHA }}
+      - *trust_workspace
+      - name: Create the declared Conda environment
+        id: tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq jq
+          mamba env create -f environment.yml
+          printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
+          conda run -n ci-skills mutmut --version
+      - name: Resolve focused mutation scope and discover mutants
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mkdir -p reports/raw
+          base_sha="$BASE_SHA"
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+            base_sha="$(git rev-parse HEAD^)"
+          fi
+          [[ "$(git rev-parse HEAD)" == "$CI_SOURCE_SHA" ]]
+          python tools/classify_changed_paths.py --root . --base "$base_sha" \
+            --head "$CI_SOURCE_SHA" --json >reports/raw/mutation-changes.json
+          workspace="$(mktemp -d "$RUNNER_TEMP/focused-mutation.XXXXXX")"
+          git archive "$CI_SOURCE_SHA" | tar -x -C "$workspace"
+          printf 'FOCUSED_WORKSPACE=%s\n' "$workspace" >>"$GITHUB_ENV"
+          python tools/skillkit/mutation_scope.py prepare \
+            --changes reports/raw/mutation-changes.json --workspace "$workspace" \
+            | tee reports/raw/mutation-scope.json
+      - name: Verify the focused baseline
+        id: baseline
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq '{applicable, reason}' reports/raw/mutation-scope.json >reports/raw/mutation-baseline.json
+            exit 0
+          fi
+          jq -er '.baseline_tests[]' reports/raw/mutation-scope.json >reports/raw/mutation-tests.txt
+          mapfile -t tests <reports/raw/mutation-tests.txt
+          python -W error -m pytest -q --junitxml=reports/raw/mutation-baseline.xml "${tests[@]}"
+      - name: Run and verify focused mutations
+        id: mutation
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq '{applicable, reason}' reports/raw/mutation-scope.json >reports/raw/mutation-result.json
+            exit 0
+          fi
+          (
+            cd "$FOCUSED_WORKSPACE"
+            mutmut run >"$GITHUB_WORKSPACE/reports/raw/mutation-run.txt" 2>&1 || {
+              tail -80 "$GITHUB_WORKSPACE/reports/raw/mutation-run.txt"
+              exit 1
+            }
+            mutmut results --all true >"$GITHUB_WORKSPACE/reports/raw/mutation-results.txt"
+          )
+          python tools/skillkit/mutation_scope.py verify \
+            --scope reports/raw/mutation-scope.json --results reports/raw/mutation-results.txt \
+            | tee reports/raw/mutation-result.json
+      - name: Verify focused evidence is complete
+        id: evidence
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq -e '.applicable == false and (.reason | length > 0)' reports/raw/mutation-baseline.json
+            jq -e '.applicable == false and (.reason | length > 0)' reports/raw/mutation-result.json
+          else
+            test -s reports/raw/mutation-baseline.xml
+            jq -e '.passed == true' reports/raw/mutation-result.json
+          fi
+      - name: Emit focused mutation evidence
+        if: always()
+        env:
+          STEP_RESULTS: >-
+            {"tools":"${{ steps.tools.outcome }}","scope":"${{ steps.scope.outcome }}",
+            "baseline":"${{ steps.baseline.outcome }}","mutation":"${{ steps.mutation.outcome }}",
+            "evidence":"${{ steps.evidence.outcome }}"}
+        run: |
+          runner_digest=${CI_RUNNER_IMAGE##*@}
+          python tools/ci_required_result.py emit \
+            --inventory inventory/ci/smoke-tests.yaml \
+            --binding standards-binding.yaml \
+            --job mutation-focused \
+            --commit "$CI_SOURCE_SHA" \
+            --pipeline-id "$GITHUB_RUN_ID" \
+            --runner-digest "$runner_digest" \
+            --step-results "$STEP_RESULTS" \
+            --output-dir reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-evidence-mutation-focused
+          path: reports
+          if-no-files-found: error
   required-result:
     name: required-result
     if: always()
-    needs: [validate, gate-ci-skills-endpoints, test-install]
+    needs: [validate, gate-ci-skills-endpoints, test-install, mutation-focused]
     runs-on: ubuntu-latest
     container:
       image: *ci_runner_image
