@@ -103,7 +103,15 @@ def _load_scope(changes: Path) -> tuple[dict, list[str], Scope]:
             ]
         )
     )
-    return config, changed, resolve_scope(policy, changed, targets)
+    changed_targets = set(changed)
+    # The classifier keeps old rename and deletion paths for test ownership.
+    # Only changed paths absent from the candidate are ineligible for discovery.
+    discoverable = [
+        target
+        for target in targets
+        if target not in changed_targets or Path(target).is_file()
+    ]
+    return config, changed, resolve_scope(policy, changed, discoverable)
 
 
 def _import_path(path: str) -> Path:

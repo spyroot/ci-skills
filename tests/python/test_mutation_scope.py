@@ -104,6 +104,33 @@ def test_real_scope_includes_test_only_and_reusable_tool_owners(
         assert evidence["selected_targets"] == [expected]
 
 
+@pytest.mark.parametrize("old", (AUTHORITY, f"{AGENT_DIR}/removed.py"))
+@pytest.mark.parametrize("renamed", (False, True), ids=("deleted", "renamed"))
+def test_absent_source_stays_in_change_evidence_but_not_mutation_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, renamed: bool
+) -> None:
+    """Keep the old path for classification and run only the surviving module."""
+    changed = [old]
+    expected = []
+    if renamed:
+        new = f"{AGENT_DIR}/renamed.py"
+        destination = tmp_path / new
+        destination.parent.mkdir(parents=True)
+        destination.write_text("def example():\n    return 1\n", encoding="utf-8")
+        changed.append(new)
+        expected.append(new)
+    (tmp_path / CONFIG).write_bytes((REPO_ROOT / CONFIG).read_bytes())
+    changes = tmp_path / "changes.json"
+    changes.write_text(json.dumps({"changed": changed}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    _config, observed, selection = _resolver()._load_scope(changes)
+
+    assert observed == changed
+    assert selection["selected_targets"] == expected
+    assert selection["applicable"] is renamed
+
+
 def test_scratch_copies_preserve_installed_and_import_paths(tmp_path: Path) -> None:
     """Prove Mutmut can scan packages and consumers see instrumented bytes."""
     (tmp_path / "lib/bash").mkdir(parents=True)
