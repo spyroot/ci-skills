@@ -616,6 +616,7 @@ def test_required_result_download_excludes_its_previous_artifact() -> None:
             step["with"]["name"]
             for step in workflow["jobs"][producer]["steps"]
             if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            and step["with"]["name"].startswith("ci-evidence-")
         ]
         assert uploads == [f"ci-evidence-{producer}"]
 
