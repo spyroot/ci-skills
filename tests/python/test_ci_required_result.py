@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import pytest
+import yaml
 from conftest import REPO_ROOT, load_module
 
 GATE = load_module(
@@ -41,6 +42,15 @@ TEST_REPORTS: Final = MappingProxyType(
         ),
         TAP_REPORT: "1..1\nok 1 - native fixture\n",
     }
+)
+YAML_MAPPING: Final = (
+    "defaults: &defaults\n"
+    "  enabled: true\n"
+    "  release: 2026-10-13\n"
+    "job:\n"
+    "  <<: *defaults\n"
+    "  enabled: false\n"
+    "on: true\n"
 )
 
 
@@ -172,18 +182,29 @@ def _alter(path: Path, field: str, value: JSONValue) -> None:
     path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
 
 
-def test_yaml_loader_rejects_duplicate_explicit_mapping_keys(tmp_path: Path) -> None:
-    """Refuse YAML whose repeated key would overwrite prior evidence.
-
-    :param tmp_path: Scratch directory receiving the malformed YAML document.
-
-    :returns: None; assertions in the body validate the regression.
-    """
+@pytest.mark.parametrize(
+    "invalid",
+    (
+        YAML_MAPPING + "on: false\n",
+        YAML_MAPPING.replace(
+            "  enabled: false\n", "  enabled: false\n  enabled: true\n"
+        ),
+        YAML_MAPPING.replace("on: true\n", "[one, two]: true\n"),
+    ),
+    ids=("root-duplicate", "nested-duplicate", "unhashable-key"),
+)
+def test_yaml_loader_rejects_each_invalid_key_and_preserves_input(
+    tmp_path: Path, invalid: str
+) -> None:
+    """Mutate one key invariant of a valid document with merges and scalars."""
     source = tmp_path / "duplicate.yaml"
-    source.write_text("job: first\njob: second\n", encoding="utf-8")
+    source.write_text(invalid, encoding="utf-8")
+    original = source.read_bytes()
 
     with pytest.raises(GATE.EvidenceError, match="unreadable_evidence"):
         GATE._load_yaml_mapping(source)
+
+    assert source.read_bytes() == original
 
 
 def test_yaml_loader_keeps_valid_merges_boolean_keys_and_date_scalars(
@@ -196,16 +217,7 @@ def test_yaml_loader_keeps_valid_merges_boolean_keys_and_date_scalars(
     :returns: None; assertions in the body validate the preservation contract.
     """
     source = tmp_path / "supported.yaml"
-    source.write_text(
-        "defaults: &defaults\n"
-        "  enabled: true\n"
-        "  release: 2026-10-13\n"
-        "job:\n"
-        "  <<: *defaults\n"
-        "  enabled: false\n"
-        "on: true\n",
-        encoding="utf-8",
-    )
+    source.write_text(YAML_MAPPING, encoding="utf-8")
 
     loaded = GATE._load_yaml_mapping(source)
     job = loaded["job"]
@@ -342,18 +354,54 @@ def test_emit_cli_rejects_one_invalid_test_report_and_preserves_inputs(
         assert not path.exists()
 
 
-def test_emit_rejects_missing_required_step(tmp_path: Path) -> None:
-    """Refuse evidence that omits one required inventory step.
+@pytest.mark.parametrize(
+    ("change", "code", "reason"),
+    (
+        ("missing", 2, f"step_results_missing:{MUTATION_STEP}"),
+        ("wrong-type", 2, "step_results_invalid"),
+        ("malformed-json", 2, "step_results_invalid"),
+        ("wrong-root", 2, "step_results_invalid"),
+        ("failed-step", 1, f"step_{MUTATION_STEP}_failure"),
+    ),
+)
+def test_emit_rejects_one_invalid_step_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    code: int,
+    reason: str,
+) -> None:
+    """Corrupt one required outcome and verify invalid or failed evidence."""
+    args = _emit_with_test_reports(tmp_path)
+    outcomes = json.loads(args.step_results)
+    if change == "missing":
+        del outcomes[MUTATION_STEP]
+    elif change == "wrong-type":
+        outcomes[MUTATION_STEP] = False
+    elif change == "failed-step":
+        outcomes[MUTATION_STEP] = "failure"
+    args.step_results = {
+        "malformed-json": "{",
+        "wrong-root": "[]",
+    }.get(change, json.dumps(outcomes))
+    inputs = tuple(args.junit + args.tap)
+    snapshot = tuple(path.read_bytes() for path in inputs)
 
-    :param tmp_path: Scratch output directory for the attempted receipt.
-
-    :returns: None; assertions in the body validate the regression.
-    """
-    outcomes = _success_steps("validate")
-    outcomes.pop(next(iter(outcomes)))
-
-    with pytest.raises(GATE.EvidenceError, match="step_results_missing"):
-        GATE.emit(_emit_args("validate", outcomes, tmp_path))
+    assert _run_cli("emit", args, monkeypatch) == code
+    if code == 2:
+        assert reason in capsys.readouterr().err
+        assert not args.output_dir.exists()
+    else:
+        ci = json.loads((args.output_dir / FOCUSED_RECEIPT).read_bytes())
+        smoke_path = args.output_dir / "smoke" / FOCUSED_RECEIPT.name
+        smoke = json.loads(smoke_path.read_bytes())
+        assert ci["status"] == smoke["status"] == "failed"
+        assert ci["blocking_reasons"] == [reason]
+        assert ci["step_results"] == outcomes
+        assert smoke["checks"]["negative_path"] == "failed"
+        assert smoke["checks"]["cleanup"] == "passed"
+    assert tuple(path.read_bytes() for path in inputs) == snapshot
 
 
 def test_aggregate_rejects_warning_or_skipped_evidence(tmp_path: Path) -> None:
@@ -452,6 +500,8 @@ class FocusedReceiptChange(StrEnum):
     MISSING_STEP = "missing-step"
     FAILED_STEP = "failed-step"
     UNSANITIZED = "unsanitized"
+    MALFORMED_DOCUMENT = "malformed-document"
+    NON_MAPPING_DOCUMENT = "non-mapping-document"
 
 
 STALE_IDENTITY: Final = MappingProxyType(
@@ -491,6 +541,131 @@ def focused_receipt_baseline(
     _complete_predecessors(root)
     assert GATE.aggregate(_aggregate_args(root)) == 0
     return _receipt_bytes(root)
+
+
+def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stage a complete new receipt while retaining the prior file on a move error."""
+    _copy_receipts(tmp_path, focused_receipt_baseline)
+    job = FOCUSED_RECEIPT.stem
+    args = _emit_args(job, _success_steps(job), tmp_path)
+    args.pipeline_id = "replacement-pipeline"
+    receipt = tmp_path / FOCUSED_RECEIPT
+    smoke = tmp_path / "smoke" / FOCUSED_RECEIPT.name
+    originals = (receipt.read_bytes(), smoke.read_bytes())
+
+    def refuse_move(staged: Path, destination: Path) -> Path:
+        assert destination == receipt
+        assert staged.parent == receipt.parent and staged != receipt
+        assert json.loads(staged.read_bytes())["pipeline_id"] == args.pipeline_id
+        raise OSError("fixture atomic replace failed")
+
+    monkeypatch.setattr(Path, "replace", refuse_move)
+
+    with pytest.raises(OSError, match="fixture atomic replace failed"):
+        GATE.emit(args)
+
+    assert (receipt.read_bytes(), smoke.read_bytes()) == originals
+
+
+@pytest.mark.parametrize(
+    ("source", "location", "replacement", "reason"),
+    (
+        ("inventory", ("schemaVersion",), "2.0", "smoke_inventory_invalid"),
+        ("inventory", ("jobs",), {}, "smoke_inventory_invalid"),
+        ("inventory", ("jobs", 0), None, "smoke_inventory_job_invalid"),
+        ("inventory", ("jobs", 0, "job"), 7, "smoke_inventory_job_invalid"),
+        (
+            "inventory",
+            ("jobs", 0, "job"),
+            "required-result",
+            "smoke_inventory_duplicate:required-result",
+        ),
+        (
+            "inventory",
+            ("jobs", 0, "aggregationJob"),
+            True,
+            "smoke_inventory_aggregation_job_invalid",
+        ),
+        (
+            "inventory",
+            ("jobs", 0, "requiredSteps"),
+            "tools",
+            "required_steps_invalid:validate",
+        ),
+        (
+            "inventory",
+            ("jobs", 0, "requiredSteps", 0),
+            None,
+            "required_steps_invalid:validate",
+        ),
+        ("workflow", ("jobs",), [], "workflow_jobs_invalid"),
+        ("workflow", ("jobs", "validate"), 7, "workflow_jobs_invalid"),
+        ("workflow", ("jobs", "validate"), None, "workflow_inventory_mismatch"),
+        ("binding", (), [], "evidence_not_mapping"),
+        ("binding", ("spec",), [], "standards_revision_invalid"),
+        ("binding", ("spec", "source"), [], "standards_revision_invalid"),
+        (
+            "binding",
+            ("spec", "source", "revision"),
+            False,
+            "standards_revision_invalid",
+        ),
+        (
+            "binding",
+            ("spec", "source", "revision"),
+            "d" * 39,
+            "standards_revision_invalid",
+        ),
+        (
+            "binding",
+            ("spec", "source", "revision"),
+            "d" * 41,
+            "standards_revision_invalid",
+        ),
+    ),
+)
+def test_aggregate_rejects_one_invalid_contract_field(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+    location: tuple[str | int, ...],
+    replacement: object,
+    reason: str,
+) -> None:
+    """Reject a malformed job, workflow, or binding without modifying evidence."""
+    _copy_receipts(tmp_path, focused_receipt_baseline)
+    args = _aggregate_args(tmp_path)
+    original = getattr(args, source)
+    baseline = original.read_bytes()
+    modified = yaml.safe_load(baseline)
+    if location:
+        cursor = modified
+        for key in location[:-1]:
+            cursor = cursor[key]
+        key = location[-1]
+        if source == "workflow" and len(location) == 2:
+            record = cursor.pop(key)
+            if replacement is not None:
+                cursor[replacement] = record
+        else:
+            cursor[key] = replacement
+    else:
+        modified = replacement
+    changed = tmp_path / original.name
+    changed.write_text(yaml.safe_dump(modified, sort_keys=False), encoding="utf-8")
+    setattr(args, source, changed)
+    before = _receipt_bytes(tmp_path)
+
+    assert _run_cli("aggregate", args, monkeypatch) == 2
+    assert reason in capsys.readouterr().err
+    assert original.read_bytes() == baseline
+    assert _receipt_bytes(tmp_path) == before
 
 
 @pytest.mark.parametrize(
@@ -560,6 +735,12 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
     elif change is FocusedReceiptChange.UNSANITIZED:
         _alter(receipt, "evidence_sanitized", False)
         code, reason = 2, "ci_schema_invalid:$.evidence_sanitized"
+    elif change is FocusedReceiptChange.MALFORMED_DOCUMENT:
+        receipt.write_text(receipt.read_text(encoding="utf-8") + "{", encoding="utf-8")
+        code, reason = 2, "unreadable_evidence"
+    elif change is FocusedReceiptChange.NON_MAPPING_DOCUMENT:
+        receipt.write_text("[]", encoding="utf-8")
+        code, reason = 2, "evidence_not_mapping"
     else:
         steps = json.loads(receipt.read_bytes())["step_results"]
         if change is FocusedReceiptChange.MISSING_STEP:

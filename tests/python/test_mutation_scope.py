@@ -121,14 +121,15 @@ def test_scope_rejects_one_invalid_ownership_invariant(
     resolver = _resolver()
     policy = {**POLICY, field: replacement}
     snapshot = dict(policy)
+    changed = (AUTHORITY_TEST, CONFIG)
 
     with pytest.raises(resolver.ScopeError, match=re.escape(reason)):
-        resolver.resolve_scope(policy, (AUTHORITY_TEST,), TARGETS)
+        resolver.resolve_scope(policy, changed, TARGETS)
 
     assert policy == snapshot
-    assert resolver.resolve_scope(POLICY, (AUTHORITY_TEST,), TARGETS)[
-        "selected_targets"
-    ] == [AUTHORITY]
+    assert resolver.resolve_scope(POLICY, changed, TARGETS)["selected_targets"] == list(
+        TARGETS
+    )
 
 
 @pytest.mark.parametrize(
@@ -242,6 +243,11 @@ def test_mutation_paths_keep_one_import_root_and_external_tools() -> None:
         Path("src/skillkit/mutation_scope.py"),
         Path(external),
     ]
+    expected = [Path(REQUIRED_RESULT), Path(external)]
+    assert _resolver()._mutation_paths((REQUIRED_RESULT, external)) == (
+        expected,
+        expected,
+    )
 
 
 def test_focused_selection_preserves_only_sandbox_deselections() -> None:
@@ -282,6 +288,8 @@ def test_focused_selection_rejects_dangling_deselect_without_editing_inputs() ->
         pytest.param("README.md", None, (), None, id="not-applicable"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "source", id="missing-source"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "profile", id="invalid-profile"),
+        pytest.param(AUTHORITY_TEST, AUTHORITY, (), "roots", id="missing-roots"),
+        pytest.param(AUTHORITY_TEST, AUTHORITY, (), "tests", id="missing-selection"),
     ),
 )
 def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
@@ -312,10 +320,15 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     profile.write_bytes(original.read_bytes())
     if missing == "source":
         (workspace / AUTHORITY).unlink()
-    elif missing == "profile":
-        profile.write_text(
-            FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]"), encoding="utf-8"
-        )
+    elif missing is not None:
+        scratch = {
+            "profile": FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]"),
+            "roots": FIXTURE_PROFILE.replace(
+                'source_paths = ["ci-skills/lib/python/"]\n', ""
+            ),
+            "tests": FIXTURE_PROFILE.split("pytest_add_cli_args_test_selection", 1)[0],
+        }[missing]
+        profile.write_text(scratch, encoding="utf-8")
     changes = tmp_path / "changes.json"
     changes.write_text(json.dumps({"changed": [changed]}), encoding="utf-8")
     profile_before = profile.read_bytes()
@@ -432,7 +445,10 @@ def test_discovery_rejects_one_empty_target_before_mutation(
     before = dict(counts)
     invocations: list[list[str]] = []
 
-    assert resolver.validate_discovery(list(TARGETS), baseline) == list(TARGETS)
+    expected = list(reversed(TARGETS))
+    declared = expected.copy()
+    assert resolver.validate_discovery(declared, baseline) == expected
+    assert declared == expected
     reason = re.escape(f"zero_mutants:{AUTHORITY}")
     with pytest.raises(resolver.ScopeError, match=reason):
         invocations.append(resolver.validate_discovery(list(TARGETS), counts))
@@ -472,6 +488,45 @@ def _verify_inputs(root: Path, results: str) -> tuple[Path, Path]:
     scope.write_text(json.dumps({"discovery": {AUTHORITY: 2}}), encoding="utf-8")
     output.write_text(results, encoding="utf-8")
     return scope, output
+
+
+@pytest.mark.parametrize(
+    ("command", "missing"),
+    (
+        ("prepare", "--changes"),
+        ("prepare", "--workspace"),
+        ("verify", "--scope"),
+        ("verify", "--results"),
+    ),
+)
+def test_mutation_cli_rejects_one_missing_required_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, missing: str
+) -> None:
+    """Check argument rejection before reading or preparing any evidence."""
+    scope, results = _verify_inputs(tmp_path, "".join(KILLED_RESULTS))
+    changes = tmp_path / "changes.json"
+    changes.write_text('{"changed": ["README.md"]}', encoding="utf-8")
+    # Unrelated preparation needs only the exact configuration, not a scratch copy.
+    options = {
+        "prepare": (("--changes", changes), ("--workspace", tmp_path / "candidate")),
+        "verify": (("--scope", scope), ("--results", results)),
+    }
+    argv = [command]
+    for option, value in options[command]:
+        if option != missing:
+            argv.extend((option, str(value)))
+    inputs = (scope, results, changes)
+    snapshot = tuple(path.read_bytes() for path in inputs)
+
+    with pytest.raises(SystemExit) as rejected:
+        _resolver().main(argv)
+
+    assert rejected.value.code == 2
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    assert missing in streams.err
+    assert tuple(path.read_bytes() for path in inputs) == snapshot
+    assert not (tmp_path / "candidate").exists()
 
 
 @pytest.mark.parametrize(("status", "exit_code"), (("killed", 0), ("survived", 1)))
