@@ -175,7 +175,9 @@ def valid_wire(
         PROBE: b"probe\n",
         LIBRARY: b"library\n",
     }
-    portable_library = tmp_path / LIBRARY
+    producer_dir = tmp_path / "producers"
+    producer_dir.mkdir()
+    portable_library = producer_dir / LIBRARY
     portable_library.write_bytes(payloads[LIBRARY])
     monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", portable_library)
     files = tuple(
