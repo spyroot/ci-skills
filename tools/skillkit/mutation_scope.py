@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -117,13 +118,16 @@ def _import_path(path: str) -> Path:
 
 
 def _bind_import_roots(workspace: Path) -> None:
-    """Share instrumented files with consumers using installed-layout paths."""
+    """Stage scannable packages and bind consumers to instrumented copies."""
     sandbox = workspace / "mutants"
     (workspace / MUTMUT_SOURCE_ROOT).mkdir(exist_ok=True)
     for repository_path, import_root in IMPORT_ROOTS.items():
         staged = MUTMUT_SOURCE_ROOT / import_root
-        (workspace / staged).symlink_to(
-            Path("..") / repository_path, target_is_directory=True
+        shutil.copytree(
+            workspace / repository_path,
+            workspace / staged,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            symlinks=True,
         )
         (sandbox / staged).mkdir(parents=True, exist_ok=True)
         installed = sandbox / repository_path
