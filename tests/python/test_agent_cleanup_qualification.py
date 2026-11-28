@@ -98,6 +98,8 @@ SERIES: Final = (
 CONNECT_KEY: Final = f"{CONNECT}-{STATUS.APPLIED}"
 REPEAT_KEY: Final = f"{DELETE}-{STATUS.NO_OP}"
 NAMESPACE_KIND: Final = "Namespace"
+SERIES_START: Final = datetime(2026, 1, 1, tzinfo=UTC)
+STAGE_MINUTES: Final = MappingProxyType({"after": 3.5, "repeat": 4.5})
 FILES: Final = MappingProxyType(
     {
         "connect": "connect.json",
@@ -224,6 +226,10 @@ def test_stage_reads_both_404s_and_every_owned_row(borrowed: bool) -> None:
     ]
     assert [r["observed_uid"] for r in stage["resources"]] == [
         None if row["created"] else row["uid"] for row in rows
+    ]
+    keys = ("kind", "name", "namespace", "uid")
+    assert [tuple(row[key] for key in keys) for row in stage["resources"]] == [
+        tuple(row[key] for key in keys) for row in rows
     ]
 
 
@@ -473,18 +479,31 @@ def _reason(capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
     return line[CLI.STATUS_FIELD], line.get(CLI.REASON_FIELD, "")
 
 
+@pytest.mark.parametrize(
+    ("repeat_minutes", "capture_minutes"),
+    ((4.5, 5.0), (4.0, 5.0), (4.5, 4.5)),
+    ids=("strict-order", "repeat-at-receipt", "repeat-at-capture"),
+)
 def test_attach_writes_a_record_the_series_check_accepts(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    repeat_minutes: float,
+    capture_minutes: float,
 ) -> None:
     """The adapter's attach output completes the five-receipt series."""
-    start = datetime.now(UTC) - timedelta(hours=1)
+    start = SERIES_START
+    now = start + timedelta(minutes=capture_minutes)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = now
+    monkeypatch.setattr(CLI, "datetime", clock)
     receipts = _series(start)
     connect = receipts[CONNECT_KEY]
     paths = _attach_files(
         tmp_path,
         receipts,
-        _stage(connect, start + timedelta(minutes=3, seconds=30)),
-        _stage(connect, start + timedelta(minutes=4, seconds=30)),
+        _stage(connect, start + timedelta(minutes=STAGE_MINUTES["after"])),
+        _stage(connect, start + timedelta(minutes=repeat_minutes)),
     )
     input_keys = ("connect", "after", "repeat", "receipt")
     sources = {key: paths[key].read_bytes() for key in input_keys}
@@ -492,58 +511,84 @@ def test_attach_writes_a_record_the_series_check_accepts(
     code = _attach(paths)
 
     captured = capsys.readouterr()
+    clock.now.assert_called_once_with(UTC)
     assert code == STATUS.exit_code(STATUS.PASS)
     assert captured.err == ""
-    assert json.loads(captured.out) == {
+    status = {
         CLI.STATUS_FIELD: STATUS.PASS,
         CLI.OUT_FIELD: str(paths["out"]),
     }
-    payload = paths["out"].read_bytes()
-    assert payload.endswith(b"\n")
+    assert captured.out == json.dumps(status, sort_keys=True) + "\n"
     assert {key: paths[key].read_bytes() for key in sources} == sources
+    payload = paths["out"].read_bytes()
     attached = json.loads(payload)
+    assert payload == (json.dumps(attached, indent=2, sort_keys=True) + "\n").encode()
     SCHEMA.validate_specification(attached, RESULT_SCHEMA)
+    assert attached["smoke_cleanup"]["captured_at"] == now.isoformat()
     complete = [*(r for k, r in receipts.items() if k != REPEAT_KEY), attached]
-    assert EVIDENCE.check_agent_series(complete, now=datetime.now(UTC)) == ()
-    assert EVIDENCE.check_agent_series(
-        list(receipts.values()), now=datetime.now(UTC)
-    ) == ("agent_series_cleanup_unverified",)
+    assert EVIDENCE.check_agent_series(complete, now=now) == ()
+    assert EVIDENCE.check_agent_series(list(receipts.values()), now=now) == (
+        "agent_series_cleanup_unverified",
+    )
 
 
 @pytest.mark.parametrize(
-    ("after_minutes", "repeat_minutes", "reason"),
+    ("stage", "changed_minutes"),
     (
-        (4.5, 4.5, "agent_cleanup_stage_order_invalid"),
-        (3.5, 3.5, "agent_cleanup_stage_order_invalid"),
-        (4.5, 5.5, "agent_cleanup_stage_order_invalid"),
+        ("after", 4.0),
+        ("after", 4.5),
+        ("repeat", 3.5),
     ),
-    ids=("after-read-after-repeat", "repeat-read-before-repeat", "both-after-repeat"),
+    ids=("after-equals-receipt", "after-read-after-receipt", "repeat-before-receipt"),
 )
 def test_attach_refuses_stages_out_of_order(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    after_minutes: float,
-    repeat_minutes: float,
-    reason: str,
+    stage: str,
+    changed_minutes: float,
 ) -> None:
     """The after read must precede the repeat receipt and the repeat read follow it."""
     start = datetime.now(UTC) - timedelta(hours=1)
     receipts = _series(start)
     connect = receipts[CONNECT_KEY]
-    paths = _attach_files(
-        tmp_path,
-        receipts,
-        _stage(connect, start + timedelta(minutes=after_minutes)),
-        _stage(connect, start + timedelta(minutes=repeat_minutes)),
+    minutes = {**STAGE_MINUTES, stage: changed_minutes}
+    after, repeat = (
+        _stage(connect, start + timedelta(minutes=m)) for m in minutes.values()
     )
+    paths = _attach_files(tmp_path, receipts, after, repeat)
+    before = {path: path.read_bytes() for path in tmp_path.iterdir()}
 
     code = _attach(paths)
 
     assert (code, _reason(capsys)) == (
         STATUS.exit_code(STATUS.BLOCKED),
-        (STATUS.BLOCKED, reason),
+        (STATUS.BLOCKED, "agent_cleanup_stage_order_invalid"),
     )
-    assert not paths["out"].exists()
+    assert {path: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("kind", ("missing", "not-an-array", "empty", "duplicate"))
+def test_connect_requires_one_ownership_record(kind: str) -> None:
+    """Reject one altered records field on the captured connect receipt."""
+    baseline = CONNECT_FIXTURE.read_bytes()
+    receipt = json.loads(baseline)
+    records = receipt[CLEANUP.RECORDS_KEY]
+    if kind == "missing":
+        del receipt[CLEANUP.RECORDS_KEY]
+    else:
+        receipt[CLEANUP.RECORDS_KEY] = {
+            "not-an-array": records[0],
+            "empty": [],
+            "duplicate": records * 2,
+        }[kind]
+    before = json.dumps(receipt)
+
+    with pytest.raises(CLEANUP.AgentCleanupError) as refused:
+        CLEANUP.connect_ownership(receipt)
+
+    assert str(refused.value) == "agent_cleanup_connect_receipt_invalid"
+    assert json.dumps(receipt) == before
+    assert CONNECT_FIXTURE.read_bytes() == baseline
 
 
 @pytest.mark.parametrize("change", ("run", "digest", "present", "out-exists"))
@@ -1051,19 +1096,29 @@ def test_file_module_loads_the_status_file_outside_sys_modules() -> None:
     assert CLI.REPOSITORY_STATUS_NAME not in sys.modules
 
 
-def test_file_module_refuses_a_file_without_a_python_loader(tmp_path: Path) -> None:
+@pytest.mark.parametrize("spec_without_loader", (False, True))
+def test_file_module_refuses_a_file_without_a_python_loader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spec_without_loader: bool
+) -> None:
     """A path whose suffix has no import loader raises ImportError naming the module.
 
     ``file_module`` accepts any path, and ``importlib`` has no source loader for
     a path without a Python suffix.
     """
     source = tmp_path / NOT_PYTHON_FILE
-    source.write_text(
-        CLI.REPOSITORY_STATUS_FILE.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    before = CLI.REPOSITORY_STATUS_FILE.read_bytes()
+    source.write_bytes(before)
+    if spec_without_loader:
+        spec = SimpleNamespace(loader=None)
+        location = Mock(return_value=spec)
+        monkeypatch.setattr(
+            INSTALLED_COPY, "util", SimpleNamespace(spec_from_file_location=location)
+        )
 
     with pytest.raises(ImportError) as refused:
         INSTALLED_COPY.file_module(CLI.REPOSITORY_STATUS_NAME, source)
 
     assert refused.value.name == CLI.REPOSITORY_STATUS_NAME
+    assert str(refused.value) == str(source)
+    assert source.read_bytes() == before
     assert CLI.REPOSITORY_STATUS_NAME not in sys.modules

@@ -11,7 +11,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Final
@@ -76,6 +78,18 @@ CONSUMER_DIR: Final = "consumer"
 TOOLS_DIR: Final = "bin"
 PROOF_SCHEMA: Final = "gitlab-agent-ci-access.schema.json"
 JOB_TIMEOUT: Final = 30
+CLIENT_TIMEOUT: Final = 10
+CLIENT_CLOCK_START: Final = 50.25
+CLIENT_STREAM_FD: Final = 9
+READ_TIME: Final = datetime(2026, 1, 1, 1, 2, 3, tzinfo=UTC)
+CONTEXT_PROJECTION: Final = (
+    'jsonpath={.current-context}{"\\n"}{.clusters[0].cluster.server}'
+)
+NAMESPACE_PROJECTION: Final = 'jsonpath={.metadata.name}{"\\n"}{.metadata.uid}'
+READ_FAILURE_MESSAGE: Final = "Agent CI read-back failed."
+KUBE_OS_ERROR: Final = "kubernetes_read_failed"
+NATIVE_FAILURE_DETAIL: Final = "fixture transport detail"
+PRODUCER_BYTES_AT_BOUND: Final = b"bytes at bound"
 CONTEXT: Final = f"{PROJECT_PATH}:{AGENT_NAME}"
 OTHER_NAMESPACE: Final = "default"
 OTHER_DIGEST: Final = "e" * 64
@@ -488,6 +502,12 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
     assert json.dumps(wire) == before
 
 
+@pytest.mark.parametrize("boundary", (1, UNSAFE_ID - 1), ids=("first", "last"))
+def test_ci_access_accepts_the_inclusive_native_id_bounds(boundary: int) -> None:
+    """Allow the smallest positive and largest losslessly represented provider ID."""
+    assert CI_ACCESS._native_id(boundary) == boundary
+
+
 def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
     """Verify trusts the installed kit bytes at the paths the consumer stages."""
     kit = KIT
@@ -834,8 +854,41 @@ def test_probe_adapter_validates_artifact_and_exit_in_process(
         )
 
 
+@pytest.mark.parametrize(
+    ("option", "code", "message"),
+    (
+        ("--help", 0, "Native ID from verified Agent connect"),
+        ("not-an-id", 2, "invalid int value"),
+    ),
+)
+def test_probe_describes_and_validates_the_process_agent_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    code: int,
+    message: str,
+) -> None:
+    """The adapter reports usage before it reads job state or writes evidence."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "ci_access_proof", PROOF)
+    probe = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_probe")
+    monkeypatch.setattr(sys, "argv", [PROBE, option])
+    collect = Mock()
+    monkeypatch.setattr(probe, "collect_ci_access", collect)
+
+    with pytest.raises(SystemExit) as exited:
+        probe.main()
+
+    captured = capsys.readouterr()
+    assert exited.value.code == code
+    assert message in (captured.err if code else captured.out)
+    collect.assert_not_called()
+    assert not tuple(tmp_path.iterdir())
+
+
 @pytest.fixture
-def agent_job(tmp_path: Path, fake_bin: Path) -> dict[str, str]:
+def agent_job(tmp_path: Path, fake_bin: Path) -> Mapping[str, str]:
     """Give the probe the job variables, a kubeconfig file and the fake-bin PATH.
 
     :param tmp_path: Pytest temporary directory holding the kubeconfig file.
@@ -844,22 +897,27 @@ def agent_job(tmp_path: Path, fake_bin: Path) -> dict[str, str]:
     """
     kubeconfig = tmp_path / KUBECONFIG_FILE
     kubeconfig.write_text("", encoding="utf-8")
-    return {
-        **JOB_VARIABLES,
-        PATH_VARIABLE: os.pathsep.join((str(fake_bin), os.defpath)),
-        KUBECONFIG_VARIABLE: str(kubeconfig),
-    }
+    return MappingProxyType(
+        {
+            **JOB_VARIABLES,
+            PATH_VARIABLE: os.pathsep.join((str(fake_bin), os.defpath)),
+            KUBECONFIG_VARIABLE: str(kubeconfig),
+        }
+    )
 
 
-def _collect(environment: Mapping[str, str]) -> dict[str, object]:
+def _collect(
+    environment: Mapping[str, str], *, agent_id: int = AGENT_ID
+) -> dict[str, object]:
     """Run the proof library in-process on the installed producer files.
 
     :param environment: Job environment for the probe.
+    :param agent_id: Native registration ID passed by the adapter.
     :returns: Artifact document the job would upload.
     """
     return PROOF.collect_ci_access(
         environment,
-        agent_id=AGENT_ID,
+        agent_id=agent_id,
         definition=KIT / INSTALLED[DEFINITION],
         probe=KIT / INSTALLED[PROBE],
         library=KIT / INSTALLED[LIBRARY],
@@ -875,13 +933,239 @@ def _assert_blocked(artifact: Mapping[str, object], code: str, kept: int) -> Non
     """
     SCHEMA.validate_specification(artifact, PROOF_SCHEMA)
     assert artifact["status"] == BLOCKED
-    assert [error["code"] for error in artifact["errors"]] == [code]
+    assert artifact["errors"] == [{"code": code, "message": READ_FAILURE_MESSAGE}]
     assert tuple(artifact[key] for key in OBSERVED_KEYS) == (
         OBSERVED_VALUES[:kept] + (None,) * (len(OBSERVED_KEYS) - kept)
     )
     assert artifact["producer"] == {
         key: blob.sha256 for key, blob in CI_ACCESS.staged_producers().items()
     }
+
+
+@pytest.mark.parametrize("failure", (None, KUBE_OS_ERROR))
+def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
+    agent_job: Mapping[str, str],
+    fake_bin: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
+    failure: str | None,
+) -> None:
+    """Bind all reads to the same config, context and scoped client environment."""
+    _fake_kubectl(fake_bin, CONTEXT)
+    config = Path(agent_job[KUBECONFIG_VARIABLE])
+    before = config.read_bytes()
+    read = Mock(
+        side_effect=(
+            OSError(NATIVE_FAILURE_DETAIL)
+            if failure
+            else (
+                f"{CONTEXT}\n{KAS_PROXY}",
+                f"{CLUSTER_NAMESPACE}\n{CLUSTER_UID}",
+                f"{NAMESPACE}\n{NAMESPACE_UID}",
+            )
+        )
+    )
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = READ_TIME
+    monkeypatch.setattr(PROOF, "_run_client", read)
+    monkeypatch.setattr(PROOF, "datetime", clock)
+
+    artifact = _collect(agent_job)
+
+    arguments = (
+        str(fake_bin / KUBECTL),
+        "--kubeconfig",
+        str(config),
+        "--context",
+        CONTEXT,
+        f"--request-timeout={CLIENT_TIMEOUT}s",
+    )
+    calls = [
+        call(
+            (*arguments, "config", "view", "--minify", "-o", CONTEXT_PROJECTION),
+            agent_job,
+            CONTEXT_READ_FAILED,
+        ),
+        *(
+            call(
+                (*arguments, "get", "namespace", name, "-o", NAMESPACE_PROJECTION),
+                agent_job,
+                NAMESPACE_READ_FAILED,
+            )
+            for name in (CLUSTER_NAMESPACE, NAMESPACE)
+        ),
+    ]
+    clock.now.assert_called_once_with(UTC)
+    assert artifact["captured_at"] == READ_TIME.isoformat()
+    assert config.read_bytes() == before
+    if failure:
+        assert read.call_args_list == calls[:1]
+        _assert_blocked(artifact, failure, NONE_KEPT)
+        return
+    assert read.call_args_list == calls
+    _, baseline = valid_wire
+    expected = json.loads(baseline)[ARTIFACT]
+    expected["captured_at"] = READ_TIME.isoformat()
+    expected["producer"] = {
+        key: hashlib.sha256((KIT / name).read_bytes()).hexdigest()
+        for key, name in zip(PRODUCER_KEYS, INSTALLED.values(), strict=True)
+    }
+    assert artifact == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    (
+        ("CI_AGENT_RUN_ID", None),
+        ("CI_AGENT_RUN_ID", f"{RUN_ID}-"),
+        ("CI_AGENT_NAME", AGENT_NAME.upper()),
+        ("CI_AGENT_NAMESPACE", "a" * 64),
+        ("CI_PROJECT_PATH", PROJECT_PATH.replace("/", "-")),
+        ("CI_PROJECT_ID", str(UNSAFE_ID)),
+        ("CI_PIPELINE_ID", f"0{PIPELINE_ID}"),
+        ("CI_JOB_ID", "0"),
+        ("CI_COMMIT_SHA", CONSUMER_SHA.upper()),
+        ("CI_AGENT_EXPECTED_REVISION", SKILL_REVISION[:-1]),
+        ("CI_AGENT_EXPECTED_FUNCTIONAL_DIGEST", OTHER_SHA),
+        (None, True),
+        (None, 0),
+        (None, UNSAFE_ID),
+    ),
+)
+def test_probe_refuses_one_invalid_native_input_before_any_client_read(
+    agent_job: Mapping[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    key: str | None,
+    value: str | int | None,
+) -> None:
+    """Reject malformed job identity without invoking kubectl or writing proof."""
+    client = Mock()
+    monkeypatch.setattr(PROOF, "_run_client", client)
+    environment = dict(agent_job)
+    agent_id = AGENT_ID
+    if key is None:
+        assert isinstance(value, int)
+        agent_id = value
+    elif value is None:
+        del environment[key]
+    else:
+        assert isinstance(value, str)
+        environment[key] = value
+    before = dict(environment)
+
+    with pytest.raises(PROOF.ProofError) as refused:
+        _collect(environment, agent_id=agent_id)
+
+    expected = f"invalid_{key.lower()}" if key else "agent_id_invalid"
+    assert str(refused.value) == expected
+    client.assert_not_called()
+    assert environment == before
+
+
+@pytest.mark.parametrize("expired", (False, True), ids=("reply", "deadline"))
+def test_client_keeps_projected_output_and_kills_at_the_deadline(
+    agent_job: Mapping[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    expired: bool,
+) -> None:
+    """Fence input and diagnostics, share one deadline, and reap a stalled read."""
+    argv = (KUBECTL, "config", "view")
+    reply = f"{CONTEXT}\n{KAS_PROXY}".encode()
+    stdout = Mock()
+    stdout.fileno.return_value = CLIENT_STREAM_FD
+    child = Mock(stdout=stdout)
+    child.wait.return_value = 0
+    child.poll.return_value = None if expired else 0
+    event = PROOF.selectors.EVENT_READ
+    selector = Mock()
+    selector.select.return_value = [(stdout, event)]
+    start = CLIENT_CLOCK_START
+    deadline = start + CLIENT_TIMEOUT
+    clock = Mock(
+        side_effect=(start, deadline if expired else start + 1, start + 2, start + 3)
+    )
+    open_process = Mock(return_value=nullcontext(child))
+    open_selector = Mock(return_value=nullcontext(selector))
+    read = Mock(side_effect=(reply, b""))
+    monkeypatch.setattr(PROOF, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(PROOF, "os", SimpleNamespace(read=read))
+    monkeypatch.setattr(
+        PROOF,
+        "subprocess",
+        SimpleNamespace(
+            Popen=open_process,
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
+    monkeypatch.setattr(
+        PROOF,
+        "selectors",
+        SimpleNamespace(DefaultSelector=open_selector, EVENT_READ=event),
+    )
+
+    if expired:
+        with pytest.raises(PROOF.ProofError, match=f"^{CONTEXT_READ_FAILED}$"):
+            PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED)
+        selector.select.assert_not_called()
+        child.wait.assert_not_called()
+        read.assert_not_called()
+        child.kill.assert_called_once_with()
+    else:
+        assert PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED) == reply.decode()
+        assert selector.select.call_args_list == [
+            call(CLIENT_TIMEOUT - 1),
+            call(CLIENT_TIMEOUT - 2),
+        ]
+        limit = PROOF._MAX_CLIENT_BYTES + 1
+        assert read.call_args_list == [
+            call(CLIENT_STREAM_FD, limit),
+            call(CLIENT_STREAM_FD, limit - len(reply)),
+        ]
+        child.wait.assert_called_once_with(timeout=CLIENT_TIMEOUT - 3)
+        child.kill.assert_not_called()
+    open_process.assert_called_once_with(
+        argv,
+        env=agent_job,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    open_selector.assert_called_once_with()
+    selector.register.assert_called_once_with(stdout, event)
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    (
+        (PRODUCER_BYTES_AT_BOUND, None),
+        (PRODUCER_BYTES_AT_BOUND + b"+", "producer_file_size_invalid"),
+        (b"", "producer_file_size_invalid"),
+        (None, "producer_file_unavailable"),
+    ),
+    ids=("at-bound", "over-bound", "empty", "unavailable"),
+)
+def test_probe_hashes_only_readable_producer_bytes_in_range(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes | None,
+    reason: str | None,
+) -> None:
+    """Read an immutable producer at the exact limit and reject invalid copies."""
+    source = tmp_path / INSTALLED[LIBRARY]
+    baseline = PRODUCER_BYTES_AT_BOUND
+    monkeypatch.setattr(PROOF, "_MAX_PRODUCER_BYTES", len(baseline))
+    if content is not None:
+        source.write_bytes(content)
+
+    if reason is None:
+        assert PROOF._producer_hash(source) == hashlib.sha256(baseline).hexdigest()
+    else:
+        with pytest.raises(PROOF.ProofError) as rejected:
+            PROOF._producer_hash(source)
+        assert str(rejected.value) == reason
+    assert (source.read_bytes() if source.exists() else None) == content
 
 
 def _padded(prefix: str, length: int) -> str:
@@ -942,7 +1226,7 @@ def _padded(prefix: str, length: int) -> str:
     ),
 )
 def test_probe_blocks_on_a_failed_client_read_or_namespace_identity(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     replies: Mapping[str, str],
     code: str,
@@ -969,6 +1253,9 @@ INVALID_PROXIES: Final = MappingProxyType(
         "query": f"{KAS_PROXY}?agent={AGENT_ID}",
         "fragment": f"{KAS_PROXY}#{AGENT_NAME}",
         "no-host": "https:///k8s-proxy",
+        "space": f"{KAS_PROXY}/has space",
+        "control-character": f"{KAS_PROXY}/\x01",
+        "broken-ipv6-host": "https://[::1/k8s-proxy",
         "over-length": _padded(KAS_PROXY, MAX_URL + 1),
     }
 )
@@ -978,7 +1265,7 @@ INVALID_PROXIES: Final = MappingProxyType(
     "url", tuple(INVALID_PROXIES.values()), ids=tuple(INVALID_PROXIES)
 )
 def test_probe_blocks_a_proxy_url_it_cannot_report(
-    agent_job: dict[str, str], fake_bin: Path, url: str
+    agent_job: Mapping[str, str], fake_bin: Path, url: str
 ) -> None:
     """A proxy URL with credentials or extra parts blocks before any namespace read.
 
@@ -1007,7 +1294,7 @@ def test_probe_blocks_a_proxy_url_it_cannot_report(
     ids=("uid-at-bound", "url-at-bound"),
 )
 def test_probe_accepts_a_uid_and_proxy_url_at_their_length_bounds(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     replies: Mapping[str, str],
     key: str,
@@ -1032,7 +1319,7 @@ def test_probe_accepts_a_uid_and_proxy_url_at_their_length_bounds(
     ids=("reply-at-limit", "reply-one-byte-over"),
 )
 def test_probe_bounds_each_client_reply_to_the_byte_limit(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     monkeypatch: pytest.MonkeyPatch,
     spare: int,
@@ -1069,7 +1356,7 @@ def test_probe_bounds_each_client_reply_to_the_byte_limit(
     ids=("never-writes", "replies-then-never-exits"),
 )
 def test_probe_stops_a_client_at_the_read_deadline(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     monkeypatch: pytest.MonkeyPatch,
     replies: Mapping[str, str],
@@ -1128,7 +1415,7 @@ def _no_kubectl(tmp_path: Path) -> dict[str, str]:
     ids=("relative-path", "path-list", "directory", "no-kubectl-on-path"),
 )
 def test_probe_requires_one_absolute_kubeconfig_file_and_kubectl(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

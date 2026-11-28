@@ -68,7 +68,9 @@ PRIVATE_SELECTION: Final = (
         ("source_file", UNRESOLVED, 0),
         ("target_reference", UNRESOLVED, 0),
         ("installed_revision", "agent_candidate_unverified", 1),
+        ("numeric_revision_flag", "agent_candidate_unverified", 1),
         ("project_access", "agent_project_access_unverified", 3),
+        ("boolean_project_id", "JSON integer required", 3),
         ("canonical_path", "agent_project_identity_mismatch", 5),
         ("bound_skill", "agent_candidate_changed", 7),
         ("expired", CLI_API.REQUEST_DEADLINE_EXCEEDED, 9),
@@ -93,8 +95,12 @@ def test_observe_agent_authorities(
         selected = replace(selected, target=replace(selected.target, **{changed: None}))
     elif changed == "installed_revision":
         skill["revision"]["verified"] = False
+    elif changed == "numeric_revision_flag":
+        skill["revision"]["verified"] = 1
     elif changed == "project_access":
         access["status"] = "BLOCKED"
+    elif changed == "boolean_project_id":
+        access["target"]["id"] = True
     elif changed == "canonical_path":
         project = replace(project, path="consumer/replaced")
     elif changed == "bound_skill":
@@ -151,7 +157,9 @@ def test_observe_agent_authorities(
     prior = target_file.read_bytes()
 
     if reason is not None:
-        with pytest.raises((AUTHORITY.TargetError, AUTHORITY.APIError), match=reason):
+        with pytest.raises(
+            (AUTHORITY.TargetError, AUTHORITY.APIError, TypeError), match=f"^{reason}$"
+        ):
             AUTHORITY.observe_authorities(
                 selected, revision=REVISION, deadline=deadline
             )
