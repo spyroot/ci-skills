@@ -745,7 +745,7 @@ def test_kubernetes_chain_binds_chart_without_selecting_a_podman_worker(
     ) == (
         "0.94.4",
         "19.5.4",
-        url,
+        CHAIN_MODEL.portable(url),
         "a" * 64,
     )
 
