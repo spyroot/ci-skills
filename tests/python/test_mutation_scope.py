@@ -99,17 +99,20 @@ def test_real_scope_includes_test_only_and_reusable_tool_owners(
 
 def test_scratch_aliases_preserve_installed_and_import_paths(tmp_path: Path) -> None:
     """Prove both layouts see the same instrumented package bytes."""
+    (tmp_path / "lib/bash").mkdir(parents=True)
     (tmp_path / "ci-skills/lib").mkdir(parents=True)
     (tmp_path / "tools/skillkit").mkdir(parents=True)
     resolver = _resolver()
     resolver._bind_import_roots(tmp_path)
 
     for source, alias in resolver.IMPORT_ROOTS.items():
-        assert (tmp_path / alias).resolve() == (tmp_path / source).resolve()
-        instrumented = tmp_path / "mutants" / alias / "evidence.py"
+        staged = resolver.MUTMUT_SOURCE_ROOT / alias
+        assert (tmp_path / staged).resolve() == (tmp_path / source).resolve()
+        instrumented = tmp_path / "mutants" / staged / "evidence.py"
         instrumented.write_bytes(b"instrumented")
         installed = tmp_path / "mutants" / source / instrumented.name
         assert installed.read_bytes() == b"instrumented"
+    assert (tmp_path / "lib/bash").is_dir()
 
 
 @pytest.mark.parametrize("operation", ("delete", "rename"))

@@ -31,6 +31,8 @@ IMPORT_ROOTS = {
     Path("ci-skills/lib"): Path("lib"),
     Path("tools/skillkit"): Path("skillkit"),
 }
+# Mutmut recognizes this import root and strips it from mutant names.
+MUTMUT_SOURCE_ROOT = Path("src")
 
 
 def resolve_scope(
@@ -108,19 +110,25 @@ def _import_path(path: str) -> Path:
     source = Path(path)
     for repository_path, import_root in IMPORT_ROOTS.items():
         if source.is_relative_to(repository_path):
-            return import_root / source.relative_to(repository_path)
+            return (
+                MUTMUT_SOURCE_ROOT / import_root / source.relative_to(repository_path)
+            )
     return source
 
 
 def _bind_import_roots(workspace: Path) -> None:
     """Share instrumented files with consumers using installed-layout paths."""
     sandbox = workspace / "mutants"
+    (workspace / MUTMUT_SOURCE_ROOT).mkdir(exist_ok=True)
     for repository_path, import_root in IMPORT_ROOTS.items():
-        (workspace / import_root).symlink_to(repository_path, target_is_directory=True)
-        (sandbox / import_root).mkdir(parents=True, exist_ok=True)
+        staged = MUTMUT_SOURCE_ROOT / import_root
+        (workspace / staged).symlink_to(
+            Path("..") / repository_path, target_is_directory=True
+        )
+        (sandbox / staged).mkdir(parents=True, exist_ok=True)
         installed = sandbox / repository_path
         installed.parent.mkdir(parents=True, exist_ok=True)
-        installed.symlink_to(Path("..") / import_root, target_is_directory=True)
+        installed.symlink_to(Path("..") / staged, target_is_directory=True)
 
 
 def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
@@ -195,7 +203,10 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
 def verify_results(counts: Mapping[str, int], results: str) -> dict[str, object]:
     """Require every discovered mutant to appear once with a killed result."""
     selected = {
-        ".".join(_import_path(path).with_suffix("").parts): path for path in counts
+        ".".join(_import_path(path).with_suffix("").parts).removeprefix(
+            f"{MUTMUT_SOURCE_ROOT}."
+        ): path
+        for path in counts
     }
     observed = dict.fromkeys(counts, 0)
     statuses: dict[str, int] = {}

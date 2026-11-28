@@ -636,6 +636,59 @@ def test_staged_job_writes_the_artifact_verify_reads(
         ) == (client, KAS_PROXY, CLUSTER_UID, NAMESPACE_UID)
 
 
+@pytest.mark.parametrize(
+    ("status", "failure"),
+    (
+        ("PASS", None),
+        ("BLOCKED", None),
+        ("PASS", "collect"),
+        ("PASS", "existing-artifact"),
+    ),
+)
+def test_probe_adapter_validates_artifact_and_exit_in_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    failure: str | None,
+) -> None:
+    """Exercise the staged adapter with the same module identity Mutmut tracks."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "ci_access_proof", PROOF)
+    probe = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_probe")
+    payload = {"status": status, "agent_id": AGENT_ID}
+    collect = Mock(return_value=payload)
+    monkeypatch.setattr(probe, "collect_ci_access", collect)
+    artifact = tmp_path / PROOF.CI_ACCESS_ARTIFACT
+    if failure == "collect":
+        collect.side_effect = PROOF.ProofError("invalid_fixture")
+    if failure == "existing-artifact":
+        artifact.write_text("existing", encoding="utf-8")
+
+    assert probe.main([str(AGENT_ID)]) == (0 if status == "PASS" and not failure else 1)
+    installed = Path(probe.__file__).resolve()
+    collect.assert_called_once_with(
+        os.environ,
+        agent_id=AGENT_ID,
+        definition=Path(PROOF.CI_ACCESS_DEFINITION),
+        probe=installed,
+        library=installed.with_name(PROOF.CI_ACCESS_LIBRARY),
+    )
+    output = capsys.readouterr()
+    assert output.out == ""
+    if failure == "collect":
+        assert output.err == "Agent CI proof unavailable: invalid_fixture\n"
+        assert not artifact.exists()
+    elif failure == "existing-artifact":
+        assert output.err == "Agent CI proof artifact could not be written.\n"
+        assert artifact.read_text(encoding="utf-8") == "existing"
+    else:
+        assert output.err == ""
+        assert (
+            artifact.read_text(encoding="utf-8") == json.dumps(payload, indent=2) + "\n"
+        )
+
+
 @pytest.fixture
 def agent_job(tmp_path: Path, fake_bin: Path) -> dict[str, str]:
     """Give the probe the job variables, a kubeconfig file and the fake-bin PATH.
