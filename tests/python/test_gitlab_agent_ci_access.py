@@ -165,11 +165,21 @@ def _read_calls(session: SimpleNamespace) -> list[object]:
     ]
 
 
-@pytest.fixture(scope="module")
-def valid_wire() -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
-    """Supply immutable baseline replies and independently measured producer bytes."""
+@pytest.fixture
+def valid_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
+    """Supply immutable replies and small independently measured producer bytes."""
+    payloads = {
+        DEFINITION: b"definition\n",
+        PROBE: b"probe\n",
+        LIBRARY: b"library\n",
+    }
+    portable_library = tmp_path / LIBRARY
+    portable_library.write_bytes(payloads[LIBRARY])
+    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", portable_library)
     files = tuple(
-        (key, path, (KIT / INSTALLED[path]).read_bytes())
+        (key, path, payloads[path])
         for key, path in zip(PRODUCER_KEYS, (DEFINITION, PROBE, LIBRARY), strict=True)
     )
     producers = MappingProxyType(
@@ -259,7 +269,7 @@ def _bound_service(
     return SESSION.GitLabService(api, session, PROJECT_ID), api, session, artifact_text
 
 
-def test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes(
+def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
     valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
 ) -> None:
     """Accept the selected job only after its artifact and producer reads agree."""
@@ -366,13 +376,18 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
     assert api.mock_calls == _read_calls(session)[:reads]
 
 
-def test_staged_producers_name_consumer_paths_and_installed_bytes(
-    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
-) -> None:
+def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
     """Verify trusts the installed kit bytes at the paths the consumer stages."""
-    expected, _ = valid_wire
+    files = tuple(
+        (key, path, (KIT / INSTALLED[path]).read_bytes())
+        for key, path in zip(PRODUCER_KEYS, (DEFINITION, PROBE, LIBRARY), strict=True)
+    )
+    expected = {
+        key: CI_ACCESS.ProducerBlob(path, hashlib.sha256(content).hexdigest())
+        for key, path, content in files
+    }
 
-    assert dict(CI_ACCESS.staged_producers()) == dict(expected.producers)
+    assert dict(CI_ACCESS.staged_producers()) == expected
 
 
 @pytest.mark.parametrize("missing", tuple(INSTALLED.values()))
