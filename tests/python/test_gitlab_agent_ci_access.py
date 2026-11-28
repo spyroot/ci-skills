@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Final
+from typing import Any, Final
 from unittest.mock import Mock, call, create_autospec
 from urllib.parse import quote
 
@@ -59,6 +59,9 @@ INSTALLED: Final = MappingProxyType(
 )
 PRODUCER_KEYS: Final = ("definition_sha256", "probe_sha256", "library_sha256")
 PICKED_URL: Final = "selected_url"
+BOUND: Final = "bound"
+SESSION_SKILL: Final = "skill"
+REVISION: Final = "revision"
 NATIVE: Final = "native"
 ARTIFACT: Final = "artifact"
 ENCODING: Final = "base64"
@@ -111,6 +114,17 @@ CLUSTER_KEPT: Final = 3
 # Length bounds of a namespace UID and of the proxy URL (schema maxLength).
 MAX_UID: Final = 128
 MAX_URL: Final = 2048
+UNSAFE_ID: Final = 2**53
+MAX_JOB_ID_DIGITS: Final = 16
+NON_ASCII_JOB_ID: Final = "٧٣"
+JOB_URL_PREFIX: Final = JOB_URL.removesuffix(str(JOB_ID))
+SELECTED_PROJECT_MISMATCH: Final = "agent_ci_selected_project_mismatch"
+UNVERIFIED_CANDIDATE: Final = "agent_ci_candidate_unverified"
+JOB_URL_INVALID: Final = "agent_ci_job_url_invalid"
+JOB_PROJECT_MISMATCH: Final = "agent_ci_job_project_mismatch"
+NATIVE_ID_INVALID: Final = "agent_ci_native_id_invalid"
+JOB_IDENTITY_MISMATCH: Final = "agent_ci_job_identity_mismatch"
+PIPELINE_IDENTITY_MISMATCH: Final = "agent_ci_pipeline_identity_mismatch"
 LONGEST_UID: Final = "u" * MAX_UID
 # Fake client replies: a failing exit, bytes that are not UTF-8, and two hangs.
 HANG_SECONDS: Final = 5
@@ -204,6 +218,14 @@ def valid_wire(
     return expected, json.dumps(
         {
             PICKED_URL: JOB_URL,
+            BOUND: {
+                "target_kind": "project",
+                "target_id": PROJECT_ID,
+                SESSION_SKILL: {
+                    REVISION: {"verified": True, "value": SKILL_REVISION},
+                    "functional_digest": FUNCTIONAL_DIGEST,
+                },
+            },
             NATIVE: {
                 JOB_ROUTE: {
                     "id": JOB_ID,
@@ -253,22 +275,19 @@ def valid_wire(
 
 
 def _bound_service(
-    wire: dict[str, object],
+    wire: Mapping[str, Any],
 ) -> tuple[SESSION.GitLabService, Mock, SimpleNamespace, str]:
     """Bind the selected project with only scripted transport responses."""
+    bound = wire[BOUND]
     session = SimpleNamespace(
-        target_kind="project",
-        host=HOST,
-        skill={
-            "revision": {"verified": True, "value": SKILL_REVISION},
-            "functional_digest": FUNCTIONAL_DIGEST,
-        },
+        target_kind=bound["target_kind"], host=HOST, skill=bound[SESSION_SKILL]
     )
     api = create_autospec(API.GlabAPIClient, instance=True)
-    artifact_text = json.dumps(wire[ARTIFACT])
+    artifact_text = json.dumps(wire[ARTIFACT], ensure_ascii=False)
     api.get_json.side_effect = lambda _session, endpoint: wire[NATIVE][endpoint]
     api.get_text.return_value = artifact_text
-    return SESSION.GitLabService(api, session, PROJECT_ID), api, session, artifact_text
+    service = SESSION.GitLabService(api, session, bound["target_id"])
+    return service, api, session, artifact_text
 
 
 def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
@@ -296,14 +315,14 @@ def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
         (
             (PICKED_URL,),
             JOB_URL.replace(PROJECT_PATH, "other/repo"),
-            "agent_ci_job_project_mismatch",
+            JOB_PROJECT_MISMATCH,
             0,
         ),
-        ((NATIVE, JOB_ROUTE, "id"), JOB_ID + 1, "agent_ci_job_identity_mismatch", 1),
+        ((NATIVE, JOB_ROUTE, "id"), JOB_ID + 1, JOB_IDENTITY_MISMATCH, 1),
         (
             (NATIVE, PIPELINE_ROUTE, "project_id"),
             PROJECT_ID + 1,
-            "agent_ci_pipeline_identity_mismatch",
+            PIPELINE_IDENTITY_MISMATCH,
             2,
         ),
         (
@@ -342,6 +361,68 @@ def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
             "agent_ci_readback_invalid",
             4,
         ),
+        ((BOUND, "target_kind"), "group", SELECTED_PROJECT_MISMATCH, 0),
+        ((BOUND, "target_id"), PROJECT_ID + 1, SELECTED_PROJECT_MISMATCH, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "verified"), 1, UNVERIFIED_CANDIDATE, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "value"), None, UNVERIFIED_CANDIDATE, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "value"), "a", UNVERIFIED_CANDIDATE, 0),
+        (
+            (BOUND, SESSION_SKILL, "functional_digest"),
+            OTHER_SHA,
+            UNVERIFIED_CANDIDATE,
+            0,
+        ),
+        ((PICKED_URL,), "", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + " ", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + "\0", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + "1" * MAX_URL, JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL_PREFIX + NON_ASCII_JOB_ID, JOB_PROJECT_MISMATCH, 0),
+        (
+            (PICKED_URL,),
+            JOB_URL_PREFIX + "1" * (MAX_JOB_ID_DIGITS + 1),
+            JOB_PROJECT_MISMATCH,
+            0,
+        ),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}0", NATIVE_ID_INVALID, 0),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}0{JOB_ID}", NATIVE_ID_INVALID, 0),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}{UNSAFE_ID}", NATIVE_ID_INVALID, 0),
+        ((NATIVE, JOB_ROUTE, "name"), "unrelated-job", JOB_IDENTITY_MISMATCH, 1),
+        ((NATIVE, JOB_ROUTE, "status"), "failed", JOB_IDENTITY_MISMATCH, 1),
+        ((NATIVE, JOB_ROUTE, "web_url"), None, JOB_IDENTITY_MISMATCH, 1),
+        (
+            (NATIVE, JOB_ROUTE, "web_url"),
+            f"{JOB_URL_PREFIX}{JOB_ID + 1}",
+            JOB_IDENTITY_MISMATCH,
+            1,
+        ),
+        ((NATIVE, JOB_ROUTE, "commit", "id"), "a", "agent_ci_job_commit_invalid", 1),
+        ((NATIVE, JOB_ROUTE, "commit", "id"), 1, "agent_ci_job_commit_invalid", 1),
+        ((NATIVE, PIPELINE_ROUTE, "sha"), OTHER_SHA, PIPELINE_IDENTITY_MISMATCH, 2),
+        (
+            (NATIVE, PIPELINE_ROUTE, "id"),
+            PIPELINE_ID + 1,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
+            (ARTIFACT, "captured_at"),
+            "2026-01-01T01:02:03",
+            "agent_ci_artifact_timestamp_invalid",
+            3,
+        ),
+        ((ARTIFACT, "captured_at"), "\ufffd", "agent_ci_artifact_encoding_invalid", 3),
+        (
+            (NATIVE, _blob_route(DEFINITION), "content"),
+            None,
+            "agent_ci_producer_blob_unavailable",
+            4,
+        ),
+        (
+            (NATIVE, _blob_route(DEFINITION), "content"),
+            "!",
+            "agent_ci_producer_blob_encoding_invalid",
+            4,
+        ),
     ),
     ids=(
         "foreign-job-url",
@@ -353,6 +434,33 @@ def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
         "artifact-producer-digest",
         "native-producer-bytes",
         "native-producer-commit",
+        "bound-group",
+        "bound-foreign-project",
+        "revision-verified-is-not-boolean",
+        "revision-absent",
+        "revision-malformed",
+        "candidate-digest-malformed",
+        "empty-job-url",
+        "whitespace-job-url",
+        "control-character-job-url",
+        "oversize-job-url",
+        "non-ascii-job-id",
+        "oversize-job-id",
+        "zero-job-id",
+        "non-canonical-job-id",
+        "unsafe-job-id",
+        "native-job-name",
+        "native-job-failed",
+        "native-job-url-missing",
+        "native-job-url-foreign-id",
+        "native-job-commit-malformed",
+        "native-job-commit-non-string",
+        "native-pipeline-foreign-sha",
+        "native-pipeline-foreign-id",
+        "artifact-naive-timestamp",
+        "artifact-replacement-character",
+        "native-producer-content-unavailable",
+        "native-producer-content-invalid-base64",
     ),
 )
 def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
@@ -369,6 +477,7 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
     for key in path[:-1]:
         target = target[key]
     target[path[-1]] = value
+    before = json.dumps(wire)
     service, api, session, _ = _bound_service(wire)
 
     with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
@@ -376,6 +485,7 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
 
     assert str(rejected.value) == reason
     assert api.mock_calls == _read_calls(session)[:reads]
+    assert json.dumps(wire) == before
 
 
 def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
@@ -470,13 +580,24 @@ PRODUCER_CHANGES: Final[
             },
             PRODUCERS_INVALID,
         ),
-        "parent-path": (
-            lambda blobs: {
-                **blobs,
-                PROBE_KEY: replace(blobs[PROBE_KEY], path=f"../{PROBE}"),
-            },
-            PRODUCERS_INVALID,
-        ),
+        **{
+            name: (
+                lambda blobs, path=bad_path: {
+                    **blobs,
+                    PROBE_KEY: replace(blobs[PROBE_KEY], path=path),
+                },
+                PRODUCERS_INVALID,
+            )
+            for name, bad_path in (
+                ("empty-path", ""),
+                ("empty-path-component", f"{PROBE}/"),
+                ("current-directory-path", f"./{PROBE}"),
+                ("parent-path", f"../{PROBE}"),
+                ("git-directory-path", f".git/{PROBE}"),
+                ("backslash-path", f"directory\\{PROBE}"),
+                ("control-character-path", f"{PROBE}\t"),
+            )
+        },
         "library-digest": (
             lambda blobs: {
                 **blobs,
@@ -504,6 +625,7 @@ def test_verify_refuses_trusted_producers_before_any_native_read(
     """
     expected, baseline = valid_wire
     wire = json.loads(baseline)
+    before = tuple(expected.producers.items())
     service, api, _, _ = _bound_service(wire)
     changed = replace(expected, producers=change(expected.producers))
 
@@ -512,6 +634,7 @@ def test_verify_refuses_trusted_producers_before_any_native_read(
 
     assert str(rejected.value) == reason
     assert api.mock_calls == []
+    assert tuple(expected.producers.items()) == before
 
 
 def test_verify_refuses_when_the_installed_library_is_unreadable(

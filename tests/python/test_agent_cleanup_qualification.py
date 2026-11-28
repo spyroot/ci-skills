@@ -37,6 +37,7 @@ STATUS = import_script_module("lib.python.sys.status")
 SCHEMA = import_script_module("lib.python.core.schema")
 ENDPOINTS = import_script_module("lib.python.core.endpoints")
 CATALOG = import_script_module("lib.python.core.catalog")
+CLI_API = import_script_module("lib.python.core.cli_api")
 
 KEYS: Final = CLEANUP.AgentKeys(
     RECOVERY.CREDENTIAL, RECOVERY.CREDENTIAL_ID, PROVENANCE.DIGEST_VALUE_KEY
@@ -57,6 +58,15 @@ PROFILE_OPTION: Final = CATALOG.GITLAB_PROFILE_OPTION
 LEGACY_PROFILE: Final = "legacy-profile"
 CONNECT_RECEIPT_OPTION: Final = "--connect-receipt"
 OUT_OPTION: Final = "--out"
+AFTER_OPTION: Final = "--after"
+REPEAT_OPTION: Final = "--repeat"
+RECEIPT_OPTION: Final = "--receipt"
+TIMEOUT_OPTION: Final = "--timeout"
+DEFAULT_READ_BUDGET: Final = 300
+SHORT_READ_BUDGET: Final = 17
+READ_START: Final = 50.25
+ELAPSED: Final = 2.5
+HELP_OPTION: Final = "--help"
 OTHER_ORIGIN: Final = "https://gitlab.other.example.test"
 OTHER_RELEASE: Final = "other-agent-release"
 SCOPE_MISMATCH: Final = "agent_cleanup_scope_mismatch"
@@ -342,23 +352,119 @@ def _attach_files(
 
 def _attach(paths: Mapping[str, Path]) -> int:
     """Run the adapter's attach with the repository copy as the bound copy."""
-    return CLI.main(
-        [
-            CLI.ATTACH,
-            CLI.SKILL_OPTION,
-            str(SKILL_ROOT),
-            "--connect-receipt",
-            str(paths["connect"]),
-            "--after",
-            str(paths["after"]),
-            "--repeat",
-            str(paths["repeat"]),
-            "--receipt",
-            str(paths["receipt"]),
-            "--out",
-            str(paths["out"]),
-        ]
+    return CLI.main(_arguments(CLI.ATTACH, paths))
+
+
+def _arguments(command: str, paths: Mapping[str, Path]) -> tuple[str, ...]:
+    """Return the immutable valid argument set for one cleanup action."""
+    arguments = (
+        command,
+        CLI.SKILL_OPTION,
+        str(SKILL_ROOT),
+        CONNECT_RECEIPT_OPTION,
+        str(paths["connect"]),
+        OUT_OPTION,
+        str(paths["out"]),
     )
+    if command == CLI.ATTACH:
+        return (
+            *arguments,
+            AFTER_OPTION,
+            str(paths["after"]),
+            REPEAT_OPTION,
+            str(paths["repeat"]),
+            RECEIPT_OPTION,
+            str(paths["receipt"]),
+        )
+    return arguments
+
+
+@pytest.mark.parametrize(
+    ("command", "missing"),
+    (
+        (CLI.OBSERVE, CLI.SKILL_OPTION),
+        (CLI.OBSERVE, CONNECT_RECEIPT_OPTION),
+        (CLI.OBSERVE, OUT_OPTION),
+        (CLI.ATTACH, AFTER_OPTION),
+        (CLI.ATTACH, REPEAT_OPTION),
+        (CLI.ATTACH, RECEIPT_OPTION),
+    ),
+)
+def test_cleanup_parser_requires_each_file_argument(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    missing: str,
+) -> None:
+    """Remove a single required input from the selected action's valid argv."""
+    paths = {key: tmp_path / name for key, name in FILES.items()}
+    baseline = _arguments(command, paths)
+    index = baseline.index(missing)
+
+    with pytest.raises(SystemExit) as rejected:
+        CLI.build_parser().parse_args((*baseline[:index], *baseline[index + 2 :]))
+
+    captured = capsys.readouterr()
+    assert rejected.value.code == 2
+    assert "required" in captured.err and missing in captured.err
+    assert captured.out == ""
+    assert not tuple(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code", "fragments"),
+    (
+        (
+            (HELP_OPTION,),
+            0,
+            ("Write the cleanup record", "read one cleanup stage", "attach the record"),
+        ),
+        (
+            (CLI.OBSERVE, HELP_OPTION),
+            0,
+            (
+                "installed skill directory",
+                "connect APPLIED receipt",
+                "new file to write",
+                "read budget in seconds",
+                "project binding the series used",
+                "PATH",
+            ),
+        ),
+        (
+            (CLI.ATTACH, HELP_OPTION),
+            0,
+            (
+                "stage file read after the delete",
+                "stage file read after the repeat",
+                "delete NO_OP receipt",
+            ),
+        ),
+        ((), 2, ("required", "command")),
+    ),
+)
+def test_cleanup_cli_process_arguments_report_help_and_usage(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: tuple[str, ...],
+    code: int,
+    fragments: tuple[str, ...],
+) -> None:
+    """Print help and usage from process arguments before binding a skill copy."""
+    monkeypatch.setattr(sys, "argv", [Path(CLI.__file__).name, *arguments])
+
+    with pytest.raises(SystemExit) as exited:
+        CLI.main()
+
+    captured = capsys.readouterr()
+    assert exited.value.code == code
+    if code:
+        output = captured.err
+        assert captured.out == ""
+    else:
+        output = captured.out
+        assert captured.err == ""
+    assert all(fragment in " ".join(output.split()) for fragment in fragments)
 
 
 def _reason(capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
@@ -380,11 +486,22 @@ def test_attach_writes_a_record_the_series_check_accepts(
         _stage(connect, start + timedelta(minutes=3, seconds=30)),
         _stage(connect, start + timedelta(minutes=4, seconds=30)),
     )
+    input_keys = ("connect", "after", "repeat", "receipt")
+    sources = {key: paths[key].read_bytes() for key in input_keys}
 
     code = _attach(paths)
 
-    assert (code, _reason(capsys)[0]) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
-    attached = json.loads(paths["out"].read_text(encoding="utf-8"))
+    captured = capsys.readouterr()
+    assert code == STATUS.exit_code(STATUS.PASS)
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        CLI.STATUS_FIELD: STATUS.PASS,
+        CLI.OUT_FIELD: str(paths["out"]),
+    }
+    payload = paths["out"].read_bytes()
+    assert payload.endswith(b"\n")
+    assert {key: paths[key].read_bytes() for key in sources} == sources
+    attached = json.loads(payload)
     SCHEMA.validate_specification(attached, RESULT_SCHEMA)
     complete = [*(r for k, r in receipts.items() if k != REPEAT_KEY), attached]
     assert EVIDENCE.check_agent_series(complete, now=datetime.now(UTC)) == ()
@@ -512,6 +629,7 @@ def _observe(
     connect: Mapping[str, Any],
     authorities: SimpleNamespace,
     *selection: str,
+    budget: int = DEFAULT_READ_BUDGET,
 ) -> tuple[int, list[tuple[object, ...]], list[object], Path]:
     """Run the adapter's observe against fake installed reads and record the calls.
 
@@ -520,38 +638,64 @@ def _observe(
     :param connect: Connect APPLIED receipt written for ``--connect-receipt``.
     :param authorities: Value the installed ``observe_authorities`` returns.
     :param selection: Binding and GitLab selection arguments appended to argv.
+    :param budget: Expected read budget, passed explicitly when different from default.
     :returns: Exit code, resolver positional arguments, selections given to the
         logical absence read, and the stage file path.
     """
     selected: list[tuple[object, ...]] = []
     logical: list[object] = []
+    target = object()
+    deadline_type = CLI_API.RequestDeadline
+    clock = [READ_START]
+
+    def now() -> float:
+        return clock[0]
+
+    def resolve(*args: object, dry_run: bool) -> object:
+        assert not dry_run
+        selected.append(args)
+        return target
+
+    def observe(
+        actual: object, *, revision: str | None, deadline: CLI_API.RequestDeadline
+    ) -> SimpleNamespace:
+        assert actual is target
+        assert revision is None
+        assert deadline.remaining() == budget
+        clock[0] += ELAPSED
+        return authorities
+
+    def absence(
+        gitlab: object, kubernetes: object, chosen: object, *, timeout: float
+    ) -> None:
+        assert gitlab is authorities.gitlab
+        assert kubernetes is authorities.kubernetes
+        assert timeout == budget - ELAPSED
+        logical.append(chosen)
+
+    monkeypatch.setattr(CLI, "time", SimpleNamespace(monotonic=now))
     monkeypatch.setattr(
-        AUTHORITY,
-        "resolve_agent_target",
-        lambda *args, **_kwargs: selected.append(args) or SimpleNamespace(),
+        CLI_API,
+        "RequestDeadline",
+        lambda expiry: deadline_type(expiry, monotonic=now),
     )
-    monkeypatch.setattr(AUTHORITY, "observe_authorities", lambda *_a, **_k: authorities)
-    monkeypatch.setattr(
-        ABSENCE,
-        "verify_agent_logical_absence",
-        lambda _gitlab, _kubernetes, selection, **_kwargs: logical.append(selection),
-    )
+    monkeypatch.setattr(AUTHORITY, "resolve_agent_target", resolve)
+    monkeypatch.setattr(AUTHORITY, "observe_authorities", observe)
+    monkeypatch.setattr(ABSENCE, "verify_agent_logical_absence", absence)
     receipt = tmp_path / FILES["connect"]
-    receipt.write_text(json.dumps(connect), encoding="utf-8")
+    input_bytes = json.dumps(connect).encode("utf-8")
+    receipt.write_bytes(input_bytes)
     out = tmp_path / FILES["stage"]
+    timeout = (TIMEOUT_OPTION, str(budget)) if budget != DEFAULT_READ_BUDGET else ()
 
     code = CLI.main(
         [
-            CLI.OBSERVE,
-            CLI.SKILL_OPTION,
-            str(SKILL_ROOT),
-            CONNECT_RECEIPT_OPTION,
-            str(receipt),
-            OUT_OPTION,
-            str(out),
+            *_arguments(CLI.OBSERVE, {"connect": receipt, "out": out}),
             *selection,
+            *timeout,
         ]
     )
+    assert receipt.read_bytes() == input_bytes
     return code, selected, logical, out
 
 
@@ -713,7 +857,13 @@ def test_observe_passes_the_legacy_gitlab_profile_to_the_resolver(
     )
 
     code, selected, _, out = _observe(
-        monkeypatch, tmp_path, connect, authorities, PROFILE_OPTION, LEGACY_PROFILE
+        monkeypatch,
+        tmp_path,
+        connect,
+        authorities,
+        PROFILE_OPTION,
+        LEGACY_PROFILE,
+        budget=SHORT_READ_BUDGET,
     )
 
     ((_, binding, project, gitlab),) = selected
