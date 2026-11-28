@@ -113,11 +113,15 @@ def test_focused_mutation_supplies_required_exact_candidate_evidence() -> None:
     assert all(step.get("continue-on-error") in (None, False) for step in required)
 
     (checkout,) = [
-        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
     assert checkout["with"]["ref"] == "${{ env.CI_SOURCE_SHA }}"
     (emitter,) = [
-        step for step in steps if "ci_required_result.py emit" in str(step.get("run", ""))
+        step
+        for step in steps
+        if "ci_required_result.py emit" in str(step.get("run", ""))
     ]
     assert emitter["if"] == "always()"
     assert json.loads(emitter["env"]["STEP_RESULTS"]) == {
