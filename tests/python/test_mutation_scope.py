@@ -131,6 +131,23 @@ def test_mutation_paths_keep_one_import_root_and_external_tools() -> None:
     ]
 
 
+def test_focused_selection_preserves_only_sandbox_deselections() -> None:
+    """Keep owner tests narrow while retaining Mutmut-only exclusions."""
+    broad = (
+        "tests/python/",
+        "--deselect",
+        "tests/python/test_exact_bytes.py",
+        "--deselect=tests/python/test_provenance.py",
+    )
+
+    assert _resolver()._focused_test_selection((AUTHORITY_TEST,), broad) == [
+        AUTHORITY_TEST,
+        "--deselect",
+        "tests/python/test_exact_bytes.py",
+        "--deselect=tests/python/test_provenance.py",
+    ]
+
+
 @pytest.mark.parametrize("operation", ("delete", "rename"))
 def test_old_test_path_keeps_owner_after_delete_or_rename(
     tmp_path: Path, operation: str
