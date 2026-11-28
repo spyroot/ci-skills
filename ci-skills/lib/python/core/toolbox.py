@@ -72,7 +72,9 @@ SPEC_PATH: Final = "/opt/ci-skills/toolbox-spec.json"
 CONDA_PATH: Final = "/opt/ci-skills/conda-environment.yml"
 CONDA_INSTALL_ROOT: Final = "/opt/ci-skills/miniforge"
 MINIFORGE_VERSION: Final = "26.9.4-2"
-MINIFORGE_RELEASE_URL: Final = "https://github.com/conda-forge/miniforge/releases/download"
+MINIFORGE_RELEASE_URL: Final = (
+    "https://github.com/conda-forge/miniforge/releases/download"
+)
 MINIFORGE_ARCHIVES: Final = (
     (
         "amd64",
@@ -1090,7 +1092,9 @@ def _conda_bootstrap() -> str:
         download = install.download_operation(artifact)
         command = install.install_operation(artifact)
         installers.append(f"          {architecture}) {download}; {command} ;; \\\n")
-    packages = package_install_operation(("bash", "bzip2", "ca-certificates", "curl"), ())
+    packages = package_install_operation(
+        ("bash", "bzip2", "ca-certificates", "curl"), ()
+    )
     return (
         "    if ! command -v conda >/dev/null 2>&1; then \\\n"
         "        . /etc/os-release; \\\n"

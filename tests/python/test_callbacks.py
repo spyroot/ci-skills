@@ -467,9 +467,7 @@ def test_conda_bootstraps_only_when_missing_with_checksum_verified_installer() -
     assert "debian|ubuntu)" in instruction
     assert 'case "$(dpkg --print-architecture)" in' in instruction
     for architecture, asset_architecture, digest in TOOLBOX.MINIFORGE_ARCHIVES:
-        installer = next(
-            line for line in lines if line.startswith(f"{architecture}) ")
-        )
+        installer = next(line for line in lines if line.startswith(f"{architecture}) "))
         assert f"Linux-{asset_architecture}.sh" in installer
         assert digest in installer
         assert installer.index("sha256sum -c -") < installer.index("bash /tmp/")
