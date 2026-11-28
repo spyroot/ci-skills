@@ -36,7 +36,7 @@ CI/provider wait time is recorded separately.
 | --- | --- | --- | --- | --- |
 | CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
 | CP1 | Replace #163 | CP0 | Mutation clean; merged | NOT_STARTED |
-| CP2 | Shared live smoke | CP1 | Cases and budgets merged | BLOCKED_BY_CP1 |
+| CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
 | CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 |
 | CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | BLOCKED_BY_CP3 |
 | CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | BLOCKED_BY_CP4 |
@@ -52,16 +52,30 @@ change is accounted for.
 Build the #163 replacement from current `main`. Retain Mutmut 3.x, Conda and the 80% coverage gate; do not restore the
 old Mutmut 2.5 workflow, runner image or separate test-list owner.
 
-Add one reusable mutation-scope resolver:
+Add `tools/skillkit/mutation_scope.py` as one reusable mutation-scope resolver:
 
 - Changed source selects its owning module.
+- A changed module-specific test selects the module it tests; test-only assertion changes are never unrelated.
 - Mutation configuration or shared-test changes select all declared targets.
 - Unrelated changes emit an explicit not-applicable result.
 - A declared target that resolves to no mutants fails preflight.
 
-The job publishes selected modules, tool version, baseline result and mutation statistics. Survivors, timeouts, missing
-tests, suspicious results and unchecked mutants fail. A proven equivalent mutant may use only the narrowest supported
-line-level exclusion with its equivalence stated next to the code.
+Use the following automatic wiring:
+
+| Job | Trigger | Order | File |
+| --- | --- | --- | --- |
+| `mutation-focused` | PR + protected push | Before `required-result` | `.github/workflows/validate.yml` |
+| `mutation-broad` | Schedule + manual | Independent | `.github/workflows/mutation.yml` |
+
+| Gate | Class | Pass | Fail closed | Owner |
+| --- | --- | --- | --- | --- |
+| `mutation-focused` | Required | Clean or valid N/A | Missing, stale or incomplete | Scope resolver |
+
+The focused job publishes selected modules, tool version, baseline result and mutation statistics. Add it to
+`required-result.needs` and aggregate its exact-SHA evidence. Survivors, timeouts, missing tests, suspicious results,
+unchecked mutants and missing or stale evidence fail. A proven equivalent mutant may use only the narrowest supported
+line-level exclusion with its equivalence stated next to the code. The broad job records untouched legacy gaps but does
+not replace the required focused result.
 
 Kill the original Agent survivors with behavioral tests. Rejection matrices use one parameterized test over an
 immutable valid baseline, change one invariant per row, and assert rejection plus preservation or cleanup. Merge only
@@ -88,7 +102,11 @@ tools/live-smoke-cases/<component>/run.py
 ```
 
 Each runner delegates lifecycle work to the shared state machine. Each schema-validated case declares its operation
-class, inventory target, reason, evidence, concurrency key and hard time budget.
+class, availability, inventory target, reason, evidence, concurrency key and hard time budget.
+
+CP2 makes `access-readback`, `agent-lifecycle` and `mirror-lifecycle` runnable. It records `offline-discovery` as
+pending until CP3 and `kubernetes-executor` as pending until CP4. A pending case cannot apply or emit a passing receipt.
+Its owning checkpoint changes it to runnable only when the capability and its tests exist on that candidate.
 
 Operation classes have different required steps:
 
@@ -127,9 +145,10 @@ Extend the existing chart-selection, Helm-values and Helm-deployment tests. Incl
 runner-manager module in coverage and focused mutation. Test version selection, overrides, values, Secret references,
 concurrent installation, partial state, repeated cleanup and borrowed-namespace preservation.
 
-The `kubernetes-executor` row deploys the exact candidate, runs one minimal consumer job, reads back runner and Pod
-identity plus toolbox digest, and proves planned cleanup and repeat-delete no-op within ten minutes. It never deletes a
-borrowed namespace or the reusable repository.
+The `kubernetes-executor` row deploys the exact candidate and runs one minimal consumer job. It reads back the job, Pod,
+image/toolbox digest, selected runner protection and actual tags. Workload cleanup must leave the manager and borrowed
+namespaces present. Final teardown then removes only run-owned manager and Helm resources, proves absence, and repeats
+cleanup as a no-op within ten minutes. It never deletes a borrowed namespace or the reusable repository.
 
 ## CP5: PR #164
 
