@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Mapping, MutableMapping
 from datetime import date
 from enum import StrEnum
@@ -86,6 +87,25 @@ def _aggregate_args(output: Path, *, commit: str = COMMIT) -> argparse.Namespace
         input_dir=output,
         dry_run=False,
     )
+
+
+def _run_cli(
+    mode: str, args: argparse.Namespace, monkeypatch: pytest.MonkeyPatch
+) -> int:
+    """Invoke the real adapter using the existing evidence arguments."""
+    argv = ["ci_required_result.py", mode]
+    for name, value in vars(args).items():
+        option = "--" + name.replace("_", "-")
+        if isinstance(value, bool):
+            if value:
+                argv.append(option)
+        elif isinstance(value, list):
+            for item in value:
+                argv.extend((option, str(item)))
+        else:
+            argv.extend((option, str(value)))
+    monkeypatch.setattr(sys, "argv", argv)
+    return GATE.main()
 
 
 def _success_steps(job: str) -> Mapping[str, str]:
@@ -172,17 +192,52 @@ def test_yaml_loader_keeps_valid_merges_boolean_keys_and_date_scalars(
 
 
 def test_complete_required_evidence_aggregates_only_when_every_job_matches(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Accept a closed set of matching successful predecessor receipts.
 
     :param tmp_path: Scratch evidence directory for all inventoried jobs.
+    :param monkeypatch: Set the real aggregate adapter's arguments.
 
     :returns: None; assertions in the body validate the regression.
     """
     _complete_predecessors(tmp_path)
 
-    assert GATE.aggregate(_aggregate_args(tmp_path)) == 0
+    assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 0
+
+
+@pytest.mark.parametrize("dry_run", (False, True), ids=("write", "dry-run"))
+def test_emit_cli_validates_receipts_with_or_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Validate the same successful evidence in emit and dry-run modes."""
+    job = FOCUSED_RECEIPT.stem
+    steps = _success_steps(job)
+    reports = tmp_path / "reports"
+    args = _emit_args(job, steps, reports)
+    args.dry_run = dry_run
+    junit = tmp_path / "suite.xml"
+    tap = tmp_path / "suite.tap"
+    junit.write_text('<testsuite tests="1" skipped="0"/>', encoding="utf-8")
+    tap.write_text("1..1\nok 1 - native fixture\n", encoding="utf-8")
+    args.junit = [junit]
+    args.tap = [tap]
+
+    assert _run_cli("emit", args, monkeypatch) == 0
+    if dry_run:
+        assert not reports.exists()
+        return
+
+    for path in (FOCUSED_RECEIPT, Path("smoke") / FOCUSED_RECEIPT.name):
+        record = json.loads((reports / path).read_bytes())
+        assert record["job"] == job
+        assert record["commit"] == COMMIT
+        assert record["pipeline_id"] == PIPELINE_ID
+        assert record["runner_digest"] == RUNNER_DIGEST
+        assert record["status"] == "passed"
+        assert record["skipped_required_tests"] == 0
+    ci_result = json.loads((reports / FOCUSED_RECEIPT).read_bytes())
+    assert ci_result["step_results"] == steps
 
 
 def test_emit_rejects_missing_required_step(tmp_path: Path) -> None:
@@ -317,6 +372,8 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
     tmp_path: Path,
     focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
     change: FocusedReceiptChange,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Reject one bad focused invariant while preserving all input evidence."""
     for relative, content in focused_receipt_baseline:
@@ -342,8 +399,8 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
 
     before = _receipt_bytes(tmp_path)
     if change is FocusedReceiptChange.MISSING_RECEIPT:
-        with pytest.raises(GATE.EvidenceError, match="unreadable_evidence"):
-            GATE.aggregate(_aggregate_args(tmp_path))
+        assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 2
+        assert "unreadable_evidence" in capsys.readouterr().err
     else:
-        assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+        assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 1
     assert _receipt_bytes(tmp_path) == before

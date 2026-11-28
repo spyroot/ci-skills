@@ -181,18 +181,15 @@ def _focused_test_selection(
 ) -> list[str]:
     """Keep focused owners plus the broad profile's sandbox deselections."""
     selection = list(tests)
-    index = 0
-    while index < len(broad_selection):
-        argument = broad_selection[index]
+    arguments = iter(broad_selection)
+    for argument in arguments:
         if argument == "--deselect":
-            if index + 1 >= len(broad_selection):
+            value = next(arguments, None)
+            if value is None:
                 raise ScopeError("invalid_mutmut_deselect")
-            selection.extend((argument, broad_selection[index + 1]))
-            index += 2
-            continue
-        if argument.startswith("--deselect="):
+            selection.extend((argument, value))
+        elif argument.startswith("--deselect="):
             selection.append(argument)
-        index += 1
     return selection
 
 
