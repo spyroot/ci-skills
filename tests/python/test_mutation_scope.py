@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
 from types import MappingProxyType, ModuleType, SimpleNamespace
@@ -41,10 +42,17 @@ FIXTURE_SOURCE: Final = "def observe():\n    return True\n"
 RESULT_MODULE: Final = (
     AUTHORITY.removeprefix("ci-skills/").removesuffix(".py").replace("/", ".")
 )
+ACCESS_RESULT_MODULE: Final = (
+    ACCESS.removeprefix("ci-skills/").removesuffix(".py").replace("/", ".")
+)
 KILLED_RESULTS: Final = (
     f"    {RESULT_MODULE}.x_read__mutmut_1: killed\n",
     f"    {RESULT_MODULE}.x_read__mutmut_2: killed\n",
+    f"    {ACCESS_RESULT_MODULE}.x_fetch__mutmut_1: killed\n",
 )
+RESULT_COUNTS: Final = MappingProxyType({AUTHORITY: 2, ACCESS: 1})
+NEW_TOOL: Final = "tools/skillkit/fixture_helper.py"
+PACKAGE_INIT: Final = f"{AGENT_DIR}/__init__.py"
 IMPORT_BINDINGS: Final = (("ci-skills/lib", "lib"), ("tools/skillkit", "skillkit"))
 FIXTURE_PROFILE: Final = f"""[tool.ci-skills.focused-mutation]
 targets = {json.dumps(TARGETS)}
@@ -52,6 +60,9 @@ shared_paths = []
 
 [tool.ci-skills.focused-mutation.test_owners]
 {json.dumps(AUTHORITY_TEST)} = {json.dumps((AUTHORITY,))}
+
+[tool.pytest.ini_options]
+addopts = "-ra"
 
 [tool.mutmut]
 source_paths = ["ci-skills/lib/python/"]
@@ -87,6 +98,8 @@ def _resolver() -> ModuleType:
         pytest.param((CONFIG,), TARGETS, id="mutation-config"),
         pytest.param((WORKFLOW,), TARGETS, id="workflow"),
         pytest.param(("README.md",), (), id="unrelated-docs"),
+        pytest.param(("tests/python/notes.md",), (), id="test-directory-docs"),
+        pytest.param(("docs/example.py",), (), id="python-outside-test-directory"),
     ),
 )
 def test_scope_selects_sorted_targets_or_explains_inapplicability(
@@ -285,11 +298,14 @@ def test_focused_selection_rejects_dangling_deselect_without_editing_inputs() ->
             AUTHORITY_TEST, AUTHORITY, (AUTHORITY_TEST,), None, id="owned-test"
         ),
         pytest.param(ACCESS, ACCESS, BROAD_SELECTION, None, id="broad-fallback"),
+        pytest.param(NEW_TOOL, NEW_TOOL, BROAD_SELECTION, None, id="reusable-tool"),
         pytest.param("README.md", None, (), None, id="not-applicable"),
+        pytest.param(PACKAGE_INIT, None, (), None, id="package-initializer"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "source", id="missing-source"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "profile", id="invalid-profile"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "roots", id="missing-roots"),
         pytest.param(AUTHORITY_TEST, AUTHORITY, (), "tests", id="missing-selection"),
+        pytest.param(AUTHORITY_TEST, AUTHORITY, (), "configured", id="already-scoped"),
     ),
 )
 def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
@@ -307,20 +323,24 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     resolver = _resolver()
     monkeypatch.chdir(tmp_path)
     original = tmp_path / CONFIG
-    original.write_text(FIXTURE_PROFILE, encoding="utf-8")
+    original_text = FIXTURE_PROFILE
+    if missing == "configured":
+        original_text = FIXTURE_PROFILE.replace(
+            "[tool.mutmut]\n", "[tool.mutmut]\nonly_mutate = []\n"
+        )
+    original.write_text(original_text, encoding="utf-8")
     workspace = tmp_path / "candidate"
     # Scope checks source availability before preparing the scratch copy.
     for root in (tmp_path, workspace):
-        for path in TARGETS:
+        for path in (*TARGETS, NEW_TOOL, PACKAGE_INIT):
             source = root / path
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(FIXTURE_SOURCE, encoding="utf-8")
-    (workspace / "tools/skillkit").mkdir(parents=True)
     profile = workspace / CONFIG
     profile.write_bytes(original.read_bytes())
     if missing == "source":
         (workspace / AUTHORITY).unlink()
-    elif missing is not None:
+    elif missing is not None and missing != "configured":
         scratch = {
             "profile": FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]"),
             "roots": FIXTURE_PROFILE.replace(
@@ -351,7 +371,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     )
     streams = capsys.readouterr()
     assert changes.read_bytes() == changes_before
-    assert original.read_text(encoding="utf-8") == FIXTURE_PROFILE
+    assert original.read_text(encoding="utf-8") == original_text
     if missing is not None:
         reason = (
             f"zero_mutants:{AUTHORITY}"
@@ -389,9 +409,11 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     assert discovery == [(target, FIXTURE_SOURCE)]
     prepared = tomllib.loads(profile.read_text(encoding="utf-8"))["tool"]
     assert prepared["ci-skills"] == tomllib.loads(FIXTURE_PROFILE)["tool"]["ci-skills"]
+    assert prepared["pytest"] == {"ini_options": {"addopts": "-ra"}}
     focused = prepared["mutmut"]
     assert focused["source_paths"] == ["src"]
-    assert focused["only_mutate"] == [f"src/{target.removeprefix('ci-skills/')}"]
+    path = target.removeprefix("ci-skills/").removeprefix("tools/")
+    assert focused["only_mutate"] == [f"src/{path}"]
     expected = (*tests, *BROAD_SELECTION[1:]) if target == AUTHORITY else tests
     assert focused["pytest_add_cli_args_test_selection"] == list(expected)
 
@@ -429,15 +451,17 @@ def test_old_test_path_keeps_owner_after_delete_or_rename(
 
 
 @pytest.mark.parametrize(
-    "invalid_count", (0, -1, True, None), ids=("zero", "negative", "boolean", "missing")
+    "invalid_count",
+    (0, -1, True, 1.5, None),
+    ids=("zero", "negative", "boolean", "non-integer", "missing"),
 )
 def test_discovery_rejects_one_empty_target_before_mutation(
-    invalid_count: int | None,
+    invalid_count: float | None,
 ) -> None:
     """Reject an empty owner despite valid discovery for another owner."""
     resolver = _resolver()
     baseline = MappingProxyType({AUTHORITY: 2, ACCESS: 3})
-    counts = dict(baseline)
+    counts: dict[str, int | float] = dict(baseline)
     if invalid_count is None:
         del counts[AUTHORITY]
     else:
@@ -485,7 +509,7 @@ def _verify_inputs(root: Path, results: str) -> tuple[Path, Path]:
     """Write the scope and results consumed by the real verify command."""
     scope = root / "scope.json"
     output = root / "mutants.txt"
-    scope.write_text(json.dumps({"discovery": {AUTHORITY: 2}}), encoding="utf-8")
+    scope.write_text(json.dumps({"discovery": dict(RESULT_COUNTS)}), encoding="utf-8")
     output.write_text(results, encoding="utf-8")
     return scope, output
 
@@ -529,12 +553,50 @@ def test_mutation_cli_rejects_one_missing_required_input(
     assert not (tmp_path / "candidate").exists()
 
 
+@pytest.mark.parametrize(
+    ("argv", "exit_code", "expected"),
+    (
+        ((), 2, ("required", "command")),
+        (
+            ("--help",),
+            0,
+            ("resolve scope and prepare Mutmut", "check every selected mutant result"),
+        ),
+        (("prepare", "--help"), 0, ("--changes", "--workspace")),
+        (("verify", "--help"), 0, ("--scope", "--results")),
+    ),
+)
+def test_mutation_cli_explains_prepare_and_verify_without_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    exit_code: int,
+    expected: tuple[str, ...],
+) -> None:
+    """Discover the CLI modes without opening config, scope, or artifacts."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [SCOPE_SOURCE, *argv])
+
+    with pytest.raises(SystemExit) as stopped:
+        _resolver().main()
+
+    assert stopped.value.code == exit_code
+    stdout, stderr = capsys.readouterr()
+    observed, other = (stdout, stderr) if exit_code == 0 else (stderr, stdout)
+    help_text = " ".join(observed.split())
+    assert all(fragment in help_text for fragment in expected)
+    assert other == ""
+    assert not tuple(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(("status", "exit_code"), (("killed", 0), ("survived", 1)))
 def test_verify_cli_reports_complete_results_and_exit_status(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str, exit_code: int
 ) -> None:
     """Expose the actual verdict and observed counts for complete evidence."""
-    results = KILLED_RESULTS[0] + KILLED_RESULTS[1].replace("killed", status)
+    first, second, third = KILLED_RESULTS
+    results = first + second.replace("killed", status) + third
     scope, output = _verify_inputs(tmp_path, results)
 
     assert (
@@ -544,35 +606,60 @@ def test_verify_cli_reports_complete_results_and_exit_status(
     report = json.loads(capsys.readouterr().out)
     assert report == {
         "passed": exit_code == 0,
-        "mutants_by_target": {AUTHORITY: 2},
-        "statuses": {"killed": 2} if exit_code == 0 else {"killed": 1, "survived": 1},
+        "mutants_by_target": RESULT_COUNTS,
+        "statuses": {"killed": 3} if exit_code == 0 else {"killed": 2, "survived": 1},
     }
 
 
 @pytest.mark.parametrize(
-    ("second_line", "reason"),
+    ("field", "replacement", "reason"),
     (
-        pytest.param(KILLED_RESULTS[0], "invalid_mutation_result", id="duplicate"),
-        pytest.param("", "incomplete_mutation_results", id="missing"),
         pytest.param(
+            "line", KILLED_RESULTS[0], "invalid_mutation_result", id="duplicate"
+        ),
+        pytest.param("line", "", "incomplete_mutation_results", id="missing-line"),
+        pytest.param(
+            "line",
             KILLED_RESULTS[1].replace(": ", ":"),
             "invalid_mutation_result",
             id="malformed-separator",
         ),
         pytest.param(
+            "line",
             KILLED_RESULTS[1].replace(RESULT_MODULE, "unselected.module"),
             "invalid_mutation_result",
             id="foreign-owner",
         ),
+        pytest.param(
+            "line",
+            KILLED_RESULTS[1].replace(RESULT_MODULE, ACCESS_RESULT_MODULE),
+            "incomplete_mutation_results",
+            id="wrong-per-target-totals",
+        ),
+        pytest.param("scope", "{}", "'discovery'", id="missing-discovery"),
+        pytest.param("results", None, "mutants.txt", id="missing-results-file"),
     ),
 )
 def test_verify_cli_rejects_one_invalid_result_without_rewriting_inputs(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], second_line: str, reason: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    replacement: str | None,
+    reason: str,
 ) -> None:
-    """Corrupt one line of an immutable, complete killed-result baseline."""
-    results = KILLED_RESULTS[0] + second_line
-    scope, output = _verify_inputs(tmp_path, results)
-    before = (scope.read_bytes(), output.read_bytes())
+    """Change one result or input invariant of a complete killed-result baseline."""
+    scope, output = _verify_inputs(tmp_path, "".join(KILLED_RESULTS))
+    if field == "line":
+        assert replacement is not None
+        output.write_text(
+            KILLED_RESULTS[0] + replacement + KILLED_RESULTS[2], encoding="utf-8"
+        )
+    elif field == "scope":
+        scope.write_text(str(replacement), encoding="utf-8")
+    else:
+        output.unlink()
+    inputs = (scope, output)
+    before = tuple(path.read_bytes() if path.exists() else None for path in inputs)
 
     assert (
         _resolver().main(["verify", "--scope", str(scope), "--results", str(output)])
@@ -580,5 +667,7 @@ def test_verify_cli_rejects_one_invalid_result_without_rewriting_inputs(
     )
     observed = capsys.readouterr()
     assert observed.out == ""
+    assert observed.err.startswith("Focused mutation blocked: ")
     assert reason in observed.err
-    assert (scope.read_bytes(), output.read_bytes()) == before
+    after = tuple(path.read_bytes() if path.exists() else None for path in inputs)
+    assert after == before

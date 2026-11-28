@@ -33,6 +33,7 @@ MUTATION_STEP: Final = "mutation"
 JUNIT_SINGLE: Final = "suite.xml"
 JUNIT_NESTED: Final = "suites.xml"
 TAP_REPORT: Final = "suite.tap"
+TAP_SECOND: Final = "second.tap"
 TEST_REPORTS: Final = MappingProxyType(
     {
         JUNIT_SINGLE: '<testsuite tests="3" skipped="0"/>',
@@ -41,6 +42,7 @@ TEST_REPORTS: Final = MappingProxyType(
             '<testsuite name="other" tests="3"/></testsuites>'
         ),
         TAP_REPORT: "1..1\nok 1 - native fixture\n",
+        TAP_SECOND: "1..1\nok 1 - second fixture\n",
     }
 )
 YAML_MAPPING: Final = (
@@ -149,7 +151,7 @@ def _emit_with_test_reports(root: Path) -> argparse.Namespace:
     job = FOCUSED_RECEIPT.stem
     args = _emit_args(job, _success_steps(job), root / "reports")
     args.junit = [root / JUNIT_SINGLE, root / JUNIT_NESTED]
-    args.tap = [root / TAP_REPORT]
+    args.tap = [root / TAP_REPORT, root / TAP_SECOND]
     return args
 
 
@@ -243,12 +245,20 @@ def test_complete_required_evidence_aggregates_only_when_every_job_matches(
     assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 0
 
 
-@pytest.mark.parametrize("dry_run", (False, True), ids=("write", "dry-run"))
+@pytest.mark.parametrize(
+    ("dry_run", "include_reports"),
+    (
+        pytest.param(False, True, id="write"),
+        pytest.param(True, True, id="dry-run"),
+        pytest.param(False, False, id="default-without-test-reports"),
+    ),
+)
 def test_emit_cli_validates_receipts_with_or_without_writing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     dry_run: bool,
+    include_reports: bool,
 ) -> None:
     """Validate the same successful evidence in emit and dry-run modes."""
     job = FOCUSED_RECEIPT.stem
@@ -257,15 +267,27 @@ def test_emit_cli_validates_receipts_with_or_without_writing(
     reports = args.output_dir
     args.dry_run = dry_run
     args.log_format = "json"
+    args.log_file = tmp_path / "emission.jsonl"
+    args.run_id = PIPELINE_ID
+    if not include_reports:
+        args.junit = []
+        args.tap = []
 
     assert _run_cli("emit", args, monkeypatch) == 0
-    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    diagnostic = capsys.readouterr()
+    assert diagnostic.out == ""
+    assert args.log_file.read_text(encoding="utf-8") == diagnostic.err
+    events = [json.loads(line) for line in diagnostic.err.splitlines()]
     assert [(event["event"], event["result"]) for event in events] == [
         ("start", "PASS"),
         ("finish", "PASS"),
     ]
     assert all(event["component"] == "ci_required_result" for event in events)
     assert all(event["operation"] == "emit" for event in events)
+    assert all(
+        event["run_id"] == PIPELINE_ID and event["level"] == "info" for event in events
+    )
+    assert all(event["error_class"] is None for event in events)
     assert all(event["mode"] == ("dry_run" if dry_run else "live") for event in events)
     if dry_run:
         assert not reports.exists()
@@ -362,6 +384,7 @@ def test_emit_cli_rejects_one_invalid_test_report_and_preserves_inputs(
         ("malformed-json", 2, "step_results_invalid"),
         ("wrong-root", 2, "step_results_invalid"),
         ("failed-step", 1, f"step_{MUTATION_STEP}_failure"),
+        ("unlisted-job", 2, "job_not_in_smoke_inventory:unlisted-job"),
     ),
 )
 def test_emit_rejects_one_invalid_step_outcome(
@@ -377,6 +400,8 @@ def test_emit_rejects_one_invalid_step_outcome(
     outcomes = json.loads(args.step_results)
     if change == "missing":
         del outcomes[MUTATION_STEP]
+    elif change == "unlisted-job":
+        args.job = "unlisted-job"
     elif change == "wrong-type":
         outcomes[MUTATION_STEP] = False
     elif change == "failed-step":
@@ -543,10 +568,12 @@ def focused_receipt_baseline(
     return _receipt_bytes(root)
 
 
-def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
+@pytest.mark.parametrize("replace_fails", (False, True), ids=("replace", "move-fails"))
+def test_emit_preserves_or_atomically_replaces_prior_receipts(
     tmp_path: Path,
     focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
     monkeypatch: pytest.MonkeyPatch,
+    replace_fails: bool,
 ) -> None:
     """Stage a complete new receipt while retaining the prior file on a move error."""
     _copy_receipts(tmp_path, focused_receipt_baseline)
@@ -555,7 +582,7 @@ def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
     args.pipeline_id = "replacement-pipeline"
     receipt = tmp_path / FOCUSED_RECEIPT
     smoke = tmp_path / "smoke" / FOCUSED_RECEIPT.name
-    originals = (receipt.read_bytes(), smoke.read_bytes())
+    originals = _receipt_bytes(tmp_path)
 
     def refuse_move(staged: Path, destination: Path) -> Path:
         assert destination == receipt
@@ -563,12 +590,26 @@ def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
         assert json.loads(staged.read_bytes())["pipeline_id"] == args.pipeline_id
         raise OSError("fixture atomic replace failed")
 
-    monkeypatch.setattr(Path, "replace", refuse_move)
+    if replace_fails:
+        monkeypatch.setattr(Path, "replace", refuse_move)
+        with pytest.raises(OSError, match="fixture atomic replace failed"):
+            GATE.emit(args)
+        assert all(
+            (tmp_path / path).read_bytes() == content for path, content in originals
+        )
+        return
 
-    with pytest.raises(OSError, match="fixture atomic replace failed"):
-        GATE.emit(args)
-
-    assert (receipt.read_bytes(), smoke.read_bytes()) == originals
+    assert GATE.emit(args) == 0
+    replaced = dict(_receipt_bytes(tmp_path))
+    assert replaced.keys() == dict(originals).keys()
+    for path, before in originals:
+        after = replaced[path]
+        if tmp_path / path in (receipt, smoke):
+            assert after.endswith(b"\n")
+            expected = {**json.loads(before), "pipeline_id": args.pipeline_id}
+            assert json.loads(after) == expected
+        else:
+            assert after == before
 
 
 @pytest.mark.parametrize(
@@ -602,6 +643,18 @@ def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
             None,
             "required_steps_invalid:validate",
         ),
+        (
+            "inventory",
+            ("jobs", 0, "smokeChecks"),
+            [],
+            "smoke_checks_invalid:validate",
+        ),
+        (
+            "inventory",
+            ("jobs", 0, "smokeChecks", "cleanup"),
+            False,
+            "smoke_checks_invalid:validate",
+        ),
         ("workflow", ("jobs",), [], "workflow_jobs_invalid"),
         ("workflow", ("jobs", "validate"), 7, "workflow_jobs_invalid"),
         ("workflow", ("jobs", "validate"), None, "workflow_inventory_mismatch"),
@@ -628,7 +681,7 @@ def test_emit_preserves_prior_receipt_when_atomic_replacement_fails(
         ),
     ),
 )
-def test_aggregate_rejects_one_invalid_contract_field(
+def test_required_result_cli_rejects_one_invalid_contract_field(
     tmp_path: Path,
     focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
     monkeypatch: pytest.MonkeyPatch,
@@ -640,7 +693,12 @@ def test_aggregate_rejects_one_invalid_contract_field(
 ) -> None:
     """Reject a malformed job, workflow, or binding without modifying evidence."""
     _copy_receipts(tmp_path, focused_receipt_baseline)
-    args = _aggregate_args(tmp_path)
+    if "smokeChecks" in location:
+        mode = "emit"
+        args = _emit_args("validate", _success_steps("validate"), tmp_path)
+    else:
+        mode = "aggregate"
+        args = _aggregate_args(tmp_path)
     original = getattr(args, source)
     baseline = original.read_bytes()
     modified = yaml.safe_load(baseline)
@@ -662,7 +720,7 @@ def test_aggregate_rejects_one_invalid_contract_field(
     setattr(args, source, changed)
     before = _receipt_bytes(tmp_path)
 
-    assert _run_cli("aggregate", args, monkeypatch) == 2
+    assert _run_cli(mode, args, monkeypatch) == 2
     assert reason in capsys.readouterr().err
     assert original.read_bytes() == baseline
     assert _receipt_bytes(tmp_path) == before
@@ -708,6 +766,51 @@ def test_cli_rejects_one_missing_required_argument_before_using_evidence(
     assert rejected.value.code == 2
     assert "--" + missing.replace("_", "-") in capsys.readouterr().err
     assert _receipt_bytes(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    ("argv", "exit_code", "expected"),
+    (
+        ((), 2, ("required", "mode")),
+        (
+            ("--help",),
+            0,
+            ("emit --job validate", "aggregate --input-dir reports"),
+        ),
+        (
+            ("emit", "--help"),
+            0,
+            ("--junit", "--tap", "--output-dir", "without writing evidence"),
+        ),
+        (
+            ("aggregate", "--help"),
+            0,
+            ("--workflow", "--input-dir", "--runner-digest"),
+        ),
+    ),
+)
+def test_cli_discloses_modes_and_evidence_inputs_in_help(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    exit_code: int,
+    expected: tuple[str, ...],
+) -> None:
+    """Keep help available before opening the requested evidence or configuration."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["ci_required_result.py", *argv])
+
+    with pytest.raises(SystemExit) as stopped:
+        GATE.main()
+
+    assert stopped.value.code == exit_code
+    stdout, stderr = capsys.readouterr()
+    observed, other = (stdout, stderr) if exit_code == 0 else (stderr, stdout)
+    help_text = " ".join(observed.split())
+    assert all(fragment in help_text for fragment in expected)
+    assert other == ""
+    assert not tuple(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("change", FocusedReceiptChange)
