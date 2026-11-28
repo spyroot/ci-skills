@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -32,11 +33,14 @@ FOCUSED_RECEIPT: Final = Path("ci/mutation-focused.json")
 MUTATION_STEP: Final = "mutation"
 JUNIT_SINGLE: Final = "suite.xml"
 JUNIT_NESTED: Final = "suites.xml"
+JUNIT_DEFAULT: Final = "default.xml"
 TAP_REPORT: Final = "suite.tap"
 TAP_SECOND: Final = "second.tap"
+DELETE_FIELD: Final = object()
 TEST_REPORTS: Final = MappingProxyType(
     {
         JUNIT_SINGLE: '<testsuite tests="3" skipped="0"/>',
+        JUNIT_DEFAULT: '<testsuite tests="1"/>',
         JUNIT_NESTED: (
             '<testsuites><testsuite tests="1" skipped="0"/>'
             '<testsuite name="other" tests="3"/></testsuites>'
@@ -150,7 +154,7 @@ def _emit_with_test_reports(root: Path) -> argparse.Namespace:
         (root / name).write_text(content, encoding="utf-8")
     job = FOCUSED_RECEIPT.stem
     args = _emit_args(job, _success_steps(job), root / "reports")
-    args.junit = [root / JUNIT_SINGLE, root / JUNIT_NESTED]
+    args.junit = [root / JUNIT_SINGLE, root / JUNIT_DEFAULT, root / JUNIT_NESTED]
     args.tap = [root / TAP_REPORT, root / TAP_SECOND]
     return args
 
@@ -203,9 +207,19 @@ def test_yaml_loader_rejects_each_invalid_key_and_preserves_input(
     source.write_text(invalid, encoding="utf-8")
     original = source.read_bytes()
 
-    with pytest.raises(GATE.EvidenceError, match="unreadable_evidence"):
+    with pytest.raises(GATE.EvidenceError, match="unreadable_evidence") as rejected:
         GATE._load_yaml_mapping(source)
 
+    cause = rejected.value.__cause__
+    assert isinstance(cause, yaml.constructor.ConstructorError)
+    if not invalid.endswith("[one, two]: true\n"):
+        assert cause.problem == "duplicate_yaml_key"
+        assert cause.problem_mark is not None
+        assert (
+            invalid.splitlines()[cause.problem_mark.line]
+            .lstrip()
+            .startswith(("on:", "enabled:"))
+        )
     assert source.read_bytes() == original
 
 
@@ -228,6 +242,27 @@ def test_yaml_loader_keeps_valid_merges_boolean_keys_and_date_scalars(
     assert job["enabled"] is False
     assert job["release"] == date(2026, 10, 13)
     assert loaded[True] is True
+
+
+@pytest.mark.parametrize("deep", (None, True))
+def test_yaml_loader_preserves_safe_constructor_depth(
+    monkeypatch: pytest.MonkeyPatch, deep: bool | None
+) -> None:
+    """Forward explicit deep construction and retain the default shallow call."""
+    document = "one: value\n"
+    loader = GATE.UniqueKeySafeLoader(document)
+    node = yaml.compose(document)
+    keys = Mock(wraps=loader.construct_object)
+    parent = Mock(return_value={"one": "value"})
+    monkeypatch.setattr(loader, "construct_object", keys)
+    monkeypatch.setattr(yaml.SafeLoader, "construct_mapping", parent)
+    options = {} if deep is None else {"deep": deep}
+    try:
+        assert loader.construct_mapping(node, **options) == {"one": "value"}
+        keys.assert_called_once_with(node.value[0][0], deep=bool(deep))
+        parent.assert_called_once_with(node, deep=bool(deep))
+    finally:
+        loader.dispose()
 
 
 def test_complete_required_evidence_aggregates_only_when_every_job_matches(
@@ -273,7 +308,10 @@ def test_emit_cli_validates_receipts_with_or_without_writing(
         args.junit = []
         args.tap = []
 
+    collect_skips = Mock(wraps=GATE._skip_count)
+    monkeypatch.setattr(GATE, "_skip_count", collect_skips)
     assert _run_cli("emit", args, monkeypatch) == 0
+    collect_skips.assert_called_once_with(args.junit, args.tap)
     diagnostic = capsys.readouterr()
     assert diagnostic.out == ""
     assert args.log_file.read_text(encoding="utf-8") == diagnostic.err
@@ -377,9 +415,43 @@ def test_emit_cli_rejects_one_invalid_test_report_and_preserves_inputs(
 
 
 @pytest.mark.parametrize(
+    ("name", "source"),
+    (
+        (JUNIT_SINGLE, TEST_REPORTS[JUNIT_SINGLE].replace('"0"', '"-1"')),
+        (
+            JUNIT_NESTED,
+            TEST_REPORTS[JUNIT_NESTED].replace('"0"', '"-1"'),
+        ),
+    ),
+)
+def test_negative_junit_count_cannot_cancel_a_real_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    source: str,
+) -> None:
+    """Reject one negative suite count even when the report total would be zero."""
+    args = _emit_with_test_reports(tmp_path)
+    args.tap[0].write_text(
+        TEST_REPORTS[TAP_REPORT].rstrip() + " # SKIP unavailable\n",
+        encoding="utf-8",
+    )
+    changed = tmp_path / name
+    changed.write_text(source, encoding="utf-8")
+    before = _receipt_bytes(tmp_path)
+
+    assert _run_cli("emit", args, monkeypatch) == 2
+    assert f"junit_negative_skipped:{changed}" in capsys.readouterr().err.splitlines()
+    assert _receipt_bytes(tmp_path) == before
+    assert not args.output_dir.exists()
+
+
+@pytest.mark.parametrize(
     ("change", "code", "reason"),
     (
         ("missing", 2, f"step_results_missing:{MUTATION_STEP}"),
+        ("missing-group", 2, "step_results_missing:baseline,mutation"),
         ("wrong-type", 2, "step_results_invalid"),
         ("malformed-json", 2, "step_results_invalid"),
         ("wrong-root", 2, "step_results_invalid"),
@@ -400,6 +472,9 @@ def test_emit_rejects_one_invalid_step_outcome(
     outcomes = json.loads(args.step_results)
     if change == "missing":
         del outcomes[MUTATION_STEP]
+    elif change == "missing-group":
+        for step in ("baseline", MUTATION_STEP):
+            del outcomes[step]
     elif change == "unlisted-job":
         args.job = "unlisted-job"
     elif change == "wrong-type":
@@ -415,7 +490,7 @@ def test_emit_rejects_one_invalid_step_outcome(
 
     assert _run_cli("emit", args, monkeypatch) == code
     if code == 2:
-        assert reason in capsys.readouterr().err
+        assert reason in capsys.readouterr().err.splitlines()
         assert not args.output_dir.exists()
     else:
         ci = json.loads((args.output_dir / FOCUSED_RECEIPT).read_bytes())
@@ -429,24 +504,22 @@ def test_emit_rejects_one_invalid_step_outcome(
     assert tuple(path.read_bytes() for path in inputs) == snapshot
 
 
-def test_aggregate_rejects_warning_or_skipped_evidence(tmp_path: Path) -> None:
-    """Fail aggregate when CI or smoke evidence has warnings or skips.
-
-    :param tmp_path: Scratch evidence directory modified between checks.
-
-    :returns: None; assertions in the body validate the regression.
-    """
-    _complete_predecessors(tmp_path)
-    for kind in ("ci", "smoke"):
-        _alter(tmp_path / kind / "validate.json", "warnings", 1)
-
+@pytest.mark.parametrize("kind", ("ci", "smoke"))
+@pytest.mark.parametrize("field", ("warnings", "skipped_required_tests"))
+def test_aggregate_rejects_warning_or_skipped_evidence(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    field: str,
+) -> None:
+    """Reject one warning or skip count without rewriting the predecessor set."""
+    _copy_receipts(tmp_path, focused_receipt_baseline)
+    _alter(tmp_path / kind / "validate.json", field, 1)
+    before = _receipt_bytes(tmp_path)
     assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
-
-    _complete_predecessors(tmp_path)
-    for kind in ("ci", "smoke"):
-        _alter(tmp_path / kind / "validate.json", "skipped_required_tests", 1)
-
-    assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+    assert capsys.readouterr().err == f"{kind}:validate:warnings_or_skips\n"
+    assert _receipt_bytes(tmp_path) == before
 
 
 @pytest.mark.parametrize(
@@ -457,25 +530,35 @@ def test_aggregate_rejects_warning_or_skipped_evidence(tmp_path: Path) -> None:
     ),
 )
 def test_aggregate_rejects_failed_cleanup_despite_passed_top_status(
-    tmp_path: Path, kind: str, path: Path, field: str
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    path: str,
+    field: str,
 ) -> None:
     """Fail aggregate for nested cleanup failure beneath a PASS receipt.
 
     :param tmp_path: Scratch evidence directory for predecessor jobs.
+    :param focused_receipt_baseline: Immutable bytes for the valid predecessor set.
+    :param capsys: Captured aggregator diagnostics.
     :param kind: CI or smoke receipt branch to corrupt.
     :param path: Parent object containing the nested cleanup field.
     :param field: Nested status key changed to failed.
 
     :returns: None; assertions in the body validate the regression.
     """
-    _complete_predecessors(tmp_path)
+    _copy_receipts(tmp_path, focused_receipt_baseline)
     record = json.loads((tmp_path / kind / "validate.json").read_text(encoding="utf-8"))
     record[path][field] = "failed"
     (tmp_path / kind / "validate.json").write_text(
         json.dumps(record, sort_keys=True), encoding="utf-8"
     )
 
+    before = _receipt_bytes(tmp_path)
     assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+    assert capsys.readouterr().err == f"{kind}:validate:cleanup_not_passed\n"
+    assert _receipt_bytes(tmp_path) == before
 
 
 def test_aggregate_rejects_wrong_runtime_identity(tmp_path: Path) -> None:
@@ -490,26 +573,47 @@ def test_aggregate_rejects_wrong_runtime_identity(tmp_path: Path) -> None:
     assert GATE.aggregate(_aggregate_args(tmp_path, commit="d" * 40)) == 1
 
 
-def test_aggregate_rejects_missing_or_extra_inventoried_job(tmp_path: Path) -> None:
-    """Reject both absent required jobs and undeclared extra receipts.
+@pytest.mark.parametrize(
+    "fault", ("missing", "extra", "unknown-aggregator", "non-aggregator", "directory")
+)
+def test_aggregate_rejects_missing_or_extra_inventoried_job(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    """Reject one staging or job-selection fault without touching input receipts."""
+    _copy_receipts(tmp_path, focused_receipt_baseline)
+    directory = tmp_path / "ci"
+    args = _aggregate_args(tmp_path)
+    if fault == "missing":
+        path = directory / "test-install.json"
+        path.unlink()
+        reason = f"unreadable_evidence:{path}"
+    elif fault == "extra":
+        source = directory / "validate.json"
+        (directory / "unexpected.json").write_bytes(source.read_bytes())
+    elif fault == "directory":
 
-    :param tmp_path: Scratch evidence directory modified between checks.
+        def refuse_glob(path: Path, _pattern: str) -> None:
+            assert path == directory
+            raise OSError("unreadable fixture directory")
 
-    :returns: None; assertions in the body validate the regression.
-    """
-    _complete_predecessors(tmp_path)
-    for kind in ("ci", "smoke"):
-        (tmp_path / kind / "test-install.json").unlink()
-
-    with pytest.raises(GATE.EvidenceError, match="unreadable_evidence"):
-        GATE.aggregate(_aggregate_args(tmp_path))
-
-    _complete_predecessors(tmp_path)
-    for kind in ("ci", "smoke"):
-        source = tmp_path / kind / "validate.json"
-        (tmp_path / kind / "unexpected.json").write_text(source.read_text())
-
-    assert GATE.aggregate(_aggregate_args(tmp_path)) == 1
+        monkeypatch.setattr(Path, "glob", refuse_glob)
+        reason = f"evidence_directory_unreadable:{directory}"
+    else:
+        args.job = "unexpected" if fault == "unknown-aggregator" else "validate"
+        reason = f"aggregation_job_invalid:{args.job}"
+    before = _receipt_bytes(tmp_path)
+    if fault == "extra":
+        assert GATE.aggregate(args) == 1
+        assert capsys.readouterr().err == "ci:closed_world_inventory_mismatch\n"
+    else:
+        with pytest.raises(GATE.EvidenceError) as rejected:
+            GATE.aggregate(args)
+        assert str(rejected.value) == reason
+    assert _receipt_bytes(tmp_path) == before
 
 
 class FocusedReceiptChange(StrEnum):
@@ -586,7 +690,7 @@ def test_emit_preserves_or_atomically_replaces_prior_receipts(
 
     def refuse_move(staged: Path, destination: Path) -> Path:
         assert destination == receipt
-        assert staged.parent == receipt.parent and staged != receipt
+        assert staged == receipt.with_suffix(".json.tmp")
         assert json.loads(staged.read_bytes())["pipeline_id"] == args.pipeline_id
         raise OSError("fixture atomic replace failed")
 
@@ -605,9 +709,9 @@ def test_emit_preserves_or_atomically_replaces_prior_receipts(
     for path, before in originals:
         after = replaced[path]
         if tmp_path / path in (receipt, smoke):
-            assert after.endswith(b"\n")
             expected = {**json.loads(before), "pipeline_id": args.pipeline_id}
-            assert json.loads(after) == expected
+            expected_bytes = json.dumps(expected, indent=2, sort_keys=True) + "\n"
+            assert after == expected_bytes.encode()
         else:
             assert after == before
 
@@ -618,6 +722,12 @@ def test_emit_preserves_or_atomically_replaces_prior_receipts(
         ("inventory", ("schemaVersion",), "2.0", "smoke_inventory_invalid"),
         ("inventory", ("jobs",), {}, "smoke_inventory_invalid"),
         ("inventory", ("jobs", 0), None, "smoke_inventory_job_invalid"),
+        (
+            "inventory",
+            ("jobs", 0, "notes"),
+            date(2026, 10, 13),
+            "smoke_inventory_job_invalid",
+        ),
         ("inventory", ("jobs", 0, "job"), 7, "smoke_inventory_job_invalid"),
         (
             "inventory",
@@ -654,6 +764,12 @@ def test_emit_preserves_or_atomically_replaces_prior_receipts(
             ("jobs", 0, "smokeChecks", "cleanup"),
             False,
             "smoke_checks_invalid:validate",
+        ),
+        (
+            "inventory",
+            ("jobs", 0, "smokeChecks", "cleanup"),
+            DELETE_FIELD,
+            "smoke_schema_invalid:$.checks",
         ),
         ("workflow", ("jobs",), [], "workflow_jobs_invalid"),
         ("workflow", ("jobs", "validate"), 7, "workflow_jobs_invalid"),
@@ -711,6 +827,8 @@ def test_required_result_cli_rejects_one_invalid_contract_field(
             record = cursor.pop(key)
             if replacement is not None:
                 cursor[replacement] = record
+        elif replacement is DELETE_FIELD:
+            del cursor[key]
         else:
             cursor[key] = replacement
     else:
@@ -721,7 +839,7 @@ def test_required_result_cli_rejects_one_invalid_contract_field(
     before = _receipt_bytes(tmp_path)
 
     assert _run_cli(mode, args, monkeypatch) == 2
-    assert reason in capsys.readouterr().err
+    assert reason in capsys.readouterr().err.splitlines()
     assert original.read_bytes() == baseline
     assert _receipt_bytes(tmp_path) == before
 
@@ -809,6 +927,19 @@ def test_cli_discloses_modes_and_evidence_inputs_in_help(
     observed, other = (stdout, stderr) if exit_code == 0 else (stderr, stdout)
     help_text = " ".join(observed.split())
     assert all(fragment in help_text for fragment in expected)
+    if argv == ("--help",):
+        assert (
+            "Emit or aggregate required CI and smoke evidence." in observed.splitlines()
+        )
+        assert help_text.endswith(
+            "Examples: emit one job with 'emit --job validate ...'; validate "
+            "the closed world with 'aggregate --input-dir reports ...'."
+        )
+    if argv == ("emit", "--help"):
+        assert (
+            "--dry-run validate inputs without writing evidence or publishing state"
+            in help_text
+        )
     assert other == ""
     assert not tuple(tmp_path.iterdir())
 
@@ -861,6 +992,7 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
     assert any(reason in line for line in diagnostics if not line.startswith("{"))
     terminal = json.loads(diagnostics[-1])
     assert terminal["operation"] == "aggregate"
+    assert terminal["component"] == "ci_required_result"
     assert terminal["event"] == "finish"
     assert terminal["result"] == "BLOCKED"
     assert terminal["error_class"] == (

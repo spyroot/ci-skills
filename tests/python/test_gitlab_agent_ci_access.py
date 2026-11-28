@@ -419,6 +419,18 @@ def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
             2,
         ),
         (
+            (NATIVE, JOB_ROUTE, "pipeline", "project_id"),
+            PROJECT_ID + 1,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
+            (NATIVE, JOB_ROUTE, "pipeline", "sha"),
+            OTHER_SHA,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
             (ARTIFACT, "captured_at"),
             "2026-01-01T01:02:03",
             "agent_ci_artifact_timestamp_invalid",
@@ -471,6 +483,8 @@ def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
         "native-job-commit-non-string",
         "native-pipeline-foreign-sha",
         "native-pipeline-foreign-id",
+        "embedded-pipeline-foreign-project",
+        "embedded-pipeline-foreign-sha",
         "artifact-naive-timestamp",
         "artifact-replacement-character",
         "native-producer-content-unavailable",
@@ -506,6 +520,66 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
 def test_ci_access_accepts_the_inclusive_native_id_bounds(boundary: int) -> None:
     """Allow the smallest positive and largest losslessly represented provider ID."""
     assert CI_ACCESS._native_id(boundary) == boundary
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    (
+        ("provider_404", "agent_ci_producer_blob_unavailable"),
+        ("provider_503", "agent_ci_native_read_failed:provider_503"),
+    ),
+)
+def test_ci_access_stops_after_one_failed_producer_read(
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str], failure: str, reason: str
+) -> None:
+    """A failed provider read never advances to later producers."""
+    expected, baseline = valid_wire
+    wire = json.loads(baseline)
+    service, api, session, _ = _bound_service(wire)
+    reply = api.get_json.side_effect
+
+    def failed_read(bound: object, route: str) -> object:
+        if route == _blob_route(DEFINITION):
+            raise API.GitLabApiError(failure)
+        return reply(bound, route)
+
+    api.get_json.side_effect = failed_read
+    with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
+        CI_ACCESS.verify_ci_access(service, wire[PICKED_URL], expected)
+    assert str(rejected.value) == reason
+    assert api.mock_calls == _read_calls(session)[:4]
+    assert wire == json.loads(baseline)
+
+
+@pytest.mark.parametrize(
+    ("size", "reason"),
+    ((1, "agent_ci_readback_invalid"), (MAX_URL, None), (MAX_URL + 1, JOB_URL_INVALID)),
+)
+def test_selected_job_url_uses_its_exact_length_bound(
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
+    size: int,
+    reason: str | None,
+) -> None:
+    """Read no provider state before the selected URL's own length check."""
+    expected, baseline = valid_wire
+    wire = json.loads(baseline)
+    service, api, _, _ = _bound_service(wire)
+    project = expected.project
+    if size == 1:
+        url = "a"
+    else:
+        project = replace(project, path=PROJECT_PATH + "a" * (size - len(JOB_URL)))
+        url = JOB_URL.replace(PROJECT_PATH, project.path)
+    if reason == "agent_ci_readback_invalid":
+        with pytest.raises(ValueError, match="exact selected GitLab FQDN"):
+            CI_ACCESS._selected_job_id(url, service, project)
+    elif reason:
+        with pytest.raises(CI_ACCESS.CiAccessError, match=f"^{reason}$"):
+            CI_ACCESS._selected_job_id(url, service, project)
+    else:
+        assert CI_ACCESS._selected_job_id(url, service, project) == JOB_ID
+    api.assert_not_called()
+    assert api.mock_calls == []
 
 
 def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
@@ -883,6 +957,10 @@ def test_probe_describes_and_validates_the_process_agent_id(
     captured = capsys.readouterr()
     assert exited.value.code == code
     assert message in (captured.err if code else captured.out)
+    if code == 0:
+        help_text = " ".join(captured.out.split())
+        assert "Write the selected project's Agent CI proof artifact." in help_text
+        assert "agent_id Native ID from verified Agent connect" in help_text
     collect.assert_not_called()
     assert not tuple(tmp_path.iterdir())
 
@@ -942,7 +1020,9 @@ def _assert_blocked(artifact: Mapping[str, object], code: str, kept: int) -> Non
     }
 
 
-@pytest.mark.parametrize("failure", (None, KUBE_OS_ERROR))
+@pytest.mark.parametrize(
+    "failure", (None, KUBE_OS_ERROR, CONTEXT_MISMATCH, PROXY_INVALID)
+)
 def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
     agent_job: Mapping[str, str],
     fake_bin: Path,
@@ -954,15 +1034,17 @@ def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
     _fake_kubectl(fake_bin, CONTEXT)
     config = Path(agent_job[KUBECONFIG_VARIABLE])
     before = config.read_bytes()
+    first_reply = {
+        CONTEXT_MISMATCH: f"{PROJECT_PATH}:other-agent\n{KAS_PROXY}",
+        PROXY_INVALID: f"{CONTEXT}\n{KAS_PROXY}\nextra",
+    }.get(failure, f"{CONTEXT}\n{KAS_PROXY}")
     read = Mock(
-        side_effect=(
-            OSError(NATIVE_FAILURE_DETAIL)
-            if failure
-            else (
-                f"{CONTEXT}\n{KAS_PROXY}",
-                f"{CLUSTER_NAMESPACE}\n{CLUSTER_UID}",
-                f"{NAMESPACE}\n{NAMESPACE_UID}",
-            )
+        side_effect=OSError(NATIVE_FAILURE_DETAIL)
+        if failure == KUBE_OS_ERROR
+        else (
+            first_reply,
+            f"{CLUSTER_NAMESPACE}\n{CLUSTER_UID}",
+            f"{NAMESPACE}\n{NAMESPACE_UID}",
         )
     )
     clock = Mock(wraps=datetime)
@@ -1021,6 +1103,7 @@ def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
         ("CI_AGENT_NAME", AGENT_NAME.upper()),
         ("CI_AGENT_NAMESPACE", "a" * 64),
         ("CI_PROJECT_PATH", PROJECT_PATH.replace("/", "-")),
+        ("CI_PROJECT_PATH", PROJECT_PATH + "a" * (1025 - len(PROJECT_PATH))),
         ("CI_PROJECT_ID", str(UNSAFE_ID)),
         ("CI_PIPELINE_ID", f"0{PIPELINE_ID}"),
         ("CI_JOB_ID", "0"),
@@ -1062,27 +1145,46 @@ def test_probe_refuses_one_invalid_native_input_before_any_client_read(
     assert environment == before
 
 
-@pytest.mark.parametrize("expired", (False, True), ids=("reply", "deadline"))
+@pytest.mark.parametrize("identifier", (1, UNSAFE_ID - 1))
+def test_probe_accepts_first_and_last_safe_native_ids(
+    agent_job: Mapping[str, str], fake_bin: Path, identifier: int
+) -> None:
+    """Accept each exact native ID endpoint without rounding or substituting it."""
+    _fake_kubectl(fake_bin, CONTEXT)
+    environment = {**agent_job, "CI_PROJECT_ID": str(identifier)}
+    artifact = _collect(environment, agent_id=identifier)
+    assert artifact["status"] == PASSED
+    assert artifact["agent_id"] == artifact["project_id"] == identifier
+
+
+@pytest.mark.parametrize("fault", (None, "deadline", "eof-deadline", "no-stdout"))
 def test_client_keeps_projected_output_and_kills_at_the_deadline(
     agent_job: Mapping[str, str],
     monkeypatch: pytest.MonkeyPatch,
-    expired: bool,
+    fault: str | None,
 ) -> None:
     """Fence input and diagnostics, share one deadline, and reap a stalled read."""
     argv = (KUBECTL, "config", "view")
     reply = f"{CONTEXT}\n{KAS_PROXY}".encode()
     stdout = Mock()
     stdout.fileno.return_value = CLIENT_STREAM_FD
-    child = Mock(stdout=stdout)
+    child = Mock(stdout=None if fault == "no-stdout" else stdout)
     child.wait.return_value = 0
-    child.poll.return_value = None if expired else 0
+    child.poll.return_value = None if fault else 0
+    if fault == "eof-deadline":
+        child.wait.side_effect = subprocess.TimeoutExpired(argv, 0)
     event = PROOF.selectors.EVENT_READ
     selector = Mock()
     selector.select.return_value = [(stdout, event)]
     start = CLIENT_CLOCK_START
     deadline = start + CLIENT_TIMEOUT
     clock = Mock(
-        side_effect=(start, deadline if expired else start + 1, start + 2, start + 3)
+        side_effect=(
+            start,
+            deadline if fault == "deadline" else start + 1,
+            start + 2,
+            deadline if fault == "eof-deadline" else start + 3,
+        )
     )
     open_process = Mock(return_value=nullcontext(child))
     open_selector = Mock(return_value=nullcontext(selector))
@@ -1105,13 +1207,16 @@ def test_client_keeps_projected_output_and_kills_at_the_deadline(
         SimpleNamespace(DefaultSelector=open_selector, EVENT_READ=event),
     )
 
-    if expired:
+    if fault:
         with pytest.raises(PROOF.ProofError, match=f"^{CONTEXT_READ_FAILED}$"):
             PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED)
-        selector.select.assert_not_called()
-        child.wait.assert_not_called()
-        read.assert_not_called()
         child.kill.assert_called_once_with()
+        if fault == "eof-deadline":
+            child.wait.assert_called_once_with(timeout=0)
+        else:
+            selector.select.assert_not_called()
+            child.wait.assert_not_called()
+            read.assert_not_called()
     else:
         assert PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED) == reply.decode()
         assert selector.select.call_args_list == [
@@ -1132,8 +1237,11 @@ def test_client_keeps_projected_output_and_kills_at_the_deadline(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    open_selector.assert_called_once_with()
-    selector.register.assert_called_once_with(stdout, event)
+    if fault == "no-stdout":
+        open_selector.assert_not_called()
+    else:
+        open_selector.assert_called_once_with()
+        selector.register.assert_called_once_with(stdout, event)
 
 
 @pytest.mark.parametrize(
@@ -1159,12 +1267,25 @@ def test_probe_hashes_only_readable_producer_bytes_in_range(
     if content is not None:
         source.write_bytes(content)
 
-    if reason is None:
-        assert PROOF._producer_hash(source) == hashlib.sha256(baseline).hexdigest()
-    else:
+    if content is None:
         with pytest.raises(PROOF.ProofError) as rejected:
             PROOF._producer_hash(source)
         assert str(rejected.value) == reason
+    else:
+        with source.open("rb") as stream:
+            reads = Mock(wraps=stream.read)
+            open_producer = Mock(return_value=nullcontext(SimpleNamespace(read=reads)))
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "open", open_producer)
+                if reason is None:
+                    actual = PROOF._producer_hash(source)
+                    assert actual == hashlib.sha256(baseline).hexdigest()
+                else:
+                    with pytest.raises(PROOF.ProofError) as rejected:
+                        PROOF._producer_hash(source)
+                    assert str(rejected.value) == reason
+            open_producer.assert_called_once_with("rb")
+            reads.assert_called_once_with(len(baseline) + 1)
     assert (source.read_bytes() if source.exists() else None) == content
 
 
@@ -1290,8 +1411,14 @@ def test_probe_blocks_a_proxy_url_it_cannot_report(
             PROXY_URL_KEY,
             _padded(KAS_PROXY, MAX_URL),
         ),
+        (
+            {VIEW_REPLY: _lines(CONTEXT, KAS_PROXY.replace("https:", "http:"))},
+            PROXY_URL_KEY,
+            KAS_PROXY.replace("https:", "http:"),
+        ),
+        ({CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, "u")}, CLUSTER_UID_KEY, "u"),
     ),
-    ids=("uid-at-bound", "url-at-bound"),
+    ids=("uid-at-bound", "url-at-bound", "http-scheme", "one-character-uid"),
 )
 def test_probe_accepts_a_uid_and_proxy_url_at_their_length_bounds(
     agent_job: Mapping[str, str],
@@ -1404,6 +1531,16 @@ def _no_kubectl(tmp_path: Path) -> dict[str, str]:
     return {PATH_VARIABLE: str(empty)}
 
 
+def _missing_kubeconfig(_tmp_path: Path) -> dict[str, None]:
+    """Omit the kubeconfig variable from the job environment."""
+    return {KUBECONFIG_VARIABLE: None}
+
+
+def _missing_path(_tmp_path: Path) -> dict[str, None]:
+    """Omit the search path from the job environment."""
+    return {PATH_VARIABLE: None}
+
+
 @pytest.mark.parametrize(
     ("change", "code"),
     (
@@ -1411,15 +1548,24 @@ def _no_kubectl(tmp_path: Path) -> dict[str, str]:
         (_kubeconfig_list, NO_KUBECONFIG),
         (_kubeconfig_directory, NO_KUBECONFIG),
         (_no_kubectl, NO_KUBECTL),
+        (_missing_kubeconfig, NO_KUBECONFIG),
+        (_missing_path, NO_KUBECTL),
     ),
-    ids=("relative-path", "path-list", "directory", "no-kubectl-on-path"),
+    ids=(
+        "relative-path",
+        "path-list",
+        "directory",
+        "no-kubectl-on-path",
+        "missing-kubeconfig",
+        "missing-path",
+    ),
 )
 def test_probe_requires_one_absolute_kubeconfig_file_and_kubectl(
     agent_job: Mapping[str, str],
     fake_bin: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    change: Callable[[Path], dict[str, str]],
+    change: Callable[[Path], Mapping[str, str | None]],
     code: str,
 ) -> None:
     """The probe binds exactly one kubeconfig file and a kubectl from the job PATH.
@@ -1432,4 +1578,14 @@ def test_probe_requires_one_absolute_kubeconfig_file_and_kubectl(
     monkeypatch.chdir(tmp_path)
     _fake_kubectl(fake_bin, CONTEXT)
 
-    _assert_blocked(_collect({**agent_job, **change(tmp_path)}), code, NONE_KEPT)
+    environment = {
+        key: value
+        for key, value in {**agent_job, **change(tmp_path)}.items()
+        if value is not None
+    }
+    which = Mock(return_value=None)
+    if PATH_VARIABLE not in environment:
+        monkeypatch.setattr(PROOF, "shutil", SimpleNamespace(which=which))
+    _assert_blocked(_collect(environment), code, NONE_KEPT)
+    if PATH_VARIABLE not in environment:
+        which.assert_called_once_with(KUBECTL, path=os.defpath)

@@ -7,6 +7,7 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -51,6 +52,8 @@ KILLED_RESULTS: Final = (
     f"    {ACCESS_RESULT_MODULE}.x_fetch__mutmut_1: killed\n",
 )
 RESULT_COUNTS: Final = MappingProxyType({AUTHORITY: 2, ACCESS: 1})
+FIXTURE_VARIANTS: Final = ("x_observe__mutmut_2", "x_observe__mutmut_1")
+UNOWNED_TEST: Final = "tests/python/test_without_owner.py"
 NEW_TOOL: Final = "tools/skillkit/fixture_helper.py"
 PACKAGE_INIT: Final = f"{AGENT_DIR}/__init__.py"
 IMPORT_BINDINGS: Final = (("ci-skills/lib", "lib"), ("tools/skillkit", "skillkit"))
@@ -69,15 +72,28 @@ source_paths = ["ci-skills/lib/python/"]
 pytest_add_cli_args_test_selection = [
     {", ".join(json.dumps(argument) for argument in BROAD_SELECTION)},
 ]
+
+[tool.fixture]
+marker = "[tool.mutmut]"
 """
 POLICY: Final = MappingProxyType(
     {
         "test_owners": MappingProxyType(
-            {AUTHORITY_TEST: (AUTHORITY,), ACCESS_TEST: TARGETS}
+            {
+                AUTHORITY_TEST: (AUTHORITY,),
+                ACCESS_TEST: TARGETS,
+                UNOWNED_TEST: (ACCESS,),
+            }
         ),
         "shared_paths": (SHARED_TEST, CONFIG, WORKFLOW),
     }
 )
+
+
+def _result_digest(*names: str) -> str:
+    """Calculate the independent expected fingerprint of a fixed name set."""
+    ordered = "".join(f"{name}\n" for name in sorted(names))
+    return hashlib.sha256(ordered.encode()).hexdigest()
 
 
 def _resolver() -> ModuleType:
@@ -110,7 +126,11 @@ def test_scope_selects_sorted_targets_or_explains_inapplicability(
 
     assert evidence["selected_targets"] == list(expected)
     assert evidence["applicable"] is bool(expected)
-    assert isinstance(evidence["reason"], str) and evidence["reason"].strip()
+    if any(path in POLICY["shared_paths"] for path in changed):
+        reason = "shared_input_changed"
+    else:
+        reason = "owned_input_changed" if expected else "no_owned_input_changed"
+    assert evidence["reason"] == reason
     assert json.loads(json.dumps(evidence)) == evidence
 
 
@@ -122,7 +142,7 @@ def test_scope_selects_sorted_targets_or_explains_inapplicability(
         (
             "test_owners",
             MappingProxyType({ACCESS_TEST: TARGETS}),
-            f"missing_test_owner:{AUTHORITY_TEST}",
+            f"missing_test_owner:{AUTHORITY_TEST},{UNOWNED_TEST}",
         ),
     ),
     ids=("owner-map", "shared-list", "unowned-test"),
@@ -134,9 +154,9 @@ def test_scope_rejects_one_invalid_ownership_invariant(
     resolver = _resolver()
     policy = {**POLICY, field: replacement}
     snapshot = dict(policy)
-    changed = (AUTHORITY_TEST, CONFIG)
+    changed = (UNOWNED_TEST, AUTHORITY_TEST, CONFIG)
 
-    with pytest.raises(resolver.ScopeError, match=re.escape(reason)):
+    with pytest.raises(resolver.ScopeError, match=f"^{re.escape(reason)}$"):
         resolver.resolve_scope(policy, changed, TARGETS)
 
     assert policy == snapshot
@@ -284,7 +304,7 @@ def test_focused_selection_rejects_dangling_deselect_without_editing_inputs() ->
     tests = (AUTHORITY_TEST,)
     broad = BROAD_SELECTION[:-1]
 
-    with pytest.raises(resolver.ScopeError, match="invalid_mutmut_deselect"):
+    with pytest.raises(resolver.ScopeError, match="^invalid_mutmut_deselect$"):
         resolver._focused_test_selection(tests, broad)
 
     assert tests == (AUTHORITY_TEST,)
@@ -342,7 +362,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
         (workspace / AUTHORITY).unlink()
     elif missing is not None and missing != "configured":
         scratch = {
-            "profile": FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]"),
+            "profile": FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]", 1),
             "roots": FIXTURE_PROFILE.replace(
                 'source_paths = ["ci-skills/lib/python/"]\n', ""
             ),
@@ -357,7 +377,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
 
     def generate(name: str, source: str) -> SimpleNamespace:
         discovery.append((name, source))
-        return SimpleNamespace(mutant_names=("fixture_first", "fixture_second"))
+        return SimpleNamespace(mutant_names=FIXTURE_VARIANTS)
 
     def version(distribution: str) -> str:
         assert distribution == "mutmut"
@@ -390,6 +410,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     assert status == 0
     assert streams.err == ""
     result = json.loads(streams.out)
+    assert streams.out == json.dumps(result, sort_keys=True) + "\n"
     assert result["changed"] == [changed]
     assert result["mutmut_version"] == FIXTURE_VERSION
     assert isinstance(result["reason"], str) and result["reason"].strip()
@@ -397,6 +418,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
         assert result["applicable"] is False
         assert result["selected_targets"] == []
         assert "discovery" not in result
+        assert "name_digests" not in result
         assert "baseline_tests" not in result
         assert discovery == []
         assert profile.read_bytes() == original.read_bytes()
@@ -405,11 +427,17 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     assert result["applicable"] is True
     assert result["selected_targets"] == [target]
     assert result["discovery"] == {target: 2}
+    module = target.removeprefix("ci-skills/").removeprefix("tools/")
+    module = module.removesuffix(".py").replace("/", ".")
+    assert result["name_digests"] == {
+        target: _result_digest(*(f"{module}.{name}" for name in FIXTURE_VARIANTS))
+    }
     assert result["baseline_tests"] == list(tests)
     assert discovery == [(target, FIXTURE_SOURCE)]
     prepared = tomllib.loads(profile.read_text(encoding="utf-8"))["tool"]
     assert prepared["ci-skills"] == tomllib.loads(FIXTURE_PROFILE)["tool"]["ci-skills"]
     assert prepared["pytest"] == {"ini_options": {"addopts": "-ra"}}
+    assert prepared["fixture"] == {"marker": "[tool.mutmut]"}
     focused = prepared["mutmut"]
     assert focused["source_paths"] == ["src"]
     path = target.removeprefix("ci-skills/").removeprefix("tools/")
@@ -460,7 +488,7 @@ def test_discovery_rejects_one_empty_target_before_mutation(
 ) -> None:
     """Reject an empty owner despite valid discovery for another owner."""
     resolver = _resolver()
-    baseline = MappingProxyType({AUTHORITY: 2, ACCESS: 3})
+    baseline = MappingProxyType({AUTHORITY: 1, ACCESS: 3})
     counts: dict[str, int | float] = dict(baseline)
     if invalid_count is None:
         del counts[AUTHORITY]
@@ -479,7 +507,7 @@ def test_discovery_rejects_one_empty_target_before_mutation(
 
     assert invocations == []
     assert counts == before
-    assert dict(baseline) == {AUTHORITY: 2, ACCESS: 3}
+    assert dict(baseline) == {AUTHORITY: 1, ACCESS: 3}
 
 
 @pytest.mark.parametrize(
@@ -491,14 +519,18 @@ def test_discovery_rejects_one_empty_target_before_mutation(
         ("timeout", False),
         ("suspicious", False),
         ("not checked", False),
+        ("survived: killed", False),
     ),
 )
 def test_result_requires_every_selected_mutant_to_be_killed(
     status: str, passed: bool
 ) -> None:
     """Verify result status as well as per-target coverage."""
-    results = f"    {RESULT_MODULE}.x_read__mutmut_1: {status}\n"
-    evidence = _resolver().verify_results({AUTHORITY: 1}, results)
+    name = f"{RESULT_MODULE}.x_read__mutmut_1"
+    results = f"    {name}: {status}\n"
+    evidence = _resolver().verify_results(
+        {AUTHORITY: 1}, {AUTHORITY: _result_digest(name)}, results
+    )
 
     assert evidence["passed"] is passed
     assert evidence["mutants_by_target"] == {AUTHORITY: 1}
@@ -509,7 +541,19 @@ def _verify_inputs(root: Path, results: str) -> tuple[Path, Path]:
     """Write the scope and results consumed by the real verify command."""
     scope = root / "scope.json"
     output = root / "mutants.txt"
-    scope.write_text(json.dumps({"discovery": dict(RESULT_COUNTS)}), encoding="utf-8")
+    first, second, third = (line.strip().partition(": ")[0] for line in KILLED_RESULTS)
+    scope.write_text(
+        json.dumps(
+            {
+                "discovery": dict(RESULT_COUNTS),
+                "name_digests": {
+                    AUTHORITY: _result_digest(first, second),
+                    ACCESS: _result_digest(third),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     output.write_text(results, encoding="utf-8")
     return scope, output
 
@@ -586,6 +630,16 @@ def test_mutation_cli_explains_prepare_and_verify_without_evidence(
     observed, other = (stdout, stderr) if exit_code == 0 else (stderr, stdout)
     help_text = " ".join(observed.split())
     assert all(fragment in help_text for fragment in expected)
+    if argv == ("--help",):
+        assert "Select changed mutation targets and verify focused Mutmut results." in (
+            observed.splitlines()
+        )
+        assert "prepare resolve scope and prepare Mutmut" in (
+            " ".join(line.split()) for line in observed.splitlines()
+        )
+        assert "verify check every selected mutant result" in (
+            " ".join(line.split()) for line in observed.splitlines()
+        )
     assert other == ""
     assert not tuple(tmp_path.iterdir())
 
@@ -596,14 +650,16 @@ def test_verify_cli_reports_complete_results_and_exit_status(
 ) -> None:
     """Expose the actual verdict and observed counts for complete evidence."""
     first, second, third = KILLED_RESULTS
-    results = first + second.replace("killed", status) + third
+    results = third + second.replace("killed", status) + first
     scope, output = _verify_inputs(tmp_path, results)
 
     assert (
         _resolver().main(["verify", "--scope", str(scope), "--results", str(output)])
         == exit_code
     )
-    report = json.loads(capsys.readouterr().out)
+    output_text = capsys.readouterr().out
+    report = json.loads(output_text)
+    assert output_text == json.dumps(report, sort_keys=True) + "\n"
     assert report == {
         "passed": exit_code == 0,
         "mutants_by_target": RESULT_COUNTS,
@@ -636,7 +692,19 @@ def test_verify_cli_reports_complete_results_and_exit_status(
             "incomplete_mutation_results",
             id="wrong-per-target-totals",
         ),
+        pytest.param(
+            "line",
+            KILLED_RESULTS[1].replace("x_read__mutmut_2", "x_read__mutmut_99"),
+            "mutation_result_names_mismatch",
+            id="same-count-foreign-name",
+        ),
         pytest.param("scope", "{}", "'discovery'", id="missing-discovery"),
+        pytest.param(
+            "scope",
+            json.dumps({"discovery": dict(RESULT_COUNTS)}),
+            "'name_digests'",
+            id="missing-name-digests",
+        ),
         pytest.param("results", None, "mutants.txt", id="missing-results-file"),
     ),
 )
@@ -669,5 +737,7 @@ def test_verify_cli_rejects_one_invalid_result_without_rewriting_inputs(
     assert observed.out == ""
     assert observed.err.startswith("Focused mutation blocked: ")
     assert reason in observed.err
+    if reason in {"incomplete_mutation_results", "mutation_result_names_mismatch"}:
+        assert observed.err == f"Focused mutation blocked: {reason}\n"
     after = tuple(path.read_bytes() if path.exists() else None for path in inputs)
     assert after == before

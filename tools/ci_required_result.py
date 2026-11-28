@@ -81,7 +81,8 @@ class UniqueKeySafeLoader(yaml.SafeLoader):
                 if isinstance(key, Hashable):
                     if key in seen:
                         raise yaml.constructor.ConstructorError(
-                            None, None, "duplicate_yaml_key", key_node.start_mark
+                            problem="duplicate_yaml_key",
+                            problem_mark=key_node.start_mark,
                         )
                     seen.add(key)
         return super().construct_mapping(node, deep=deep)
@@ -99,7 +100,7 @@ def _load_mapping(path: Path) -> JSONObject:
     :raises EvidenceError: If bytes are unreadable, invalid JSON, or the root is not an object.
     """
     try:
-        value = response_decoder().decode(path.read_text(encoding="utf-8"))
+        value = response_decoder().decode(path.read_bytes().decode())
     except (OSError, ValueError, RecursionError) as exc:
         raise EvidenceError(f"unreadable_evidence:{path}") from exc
     if not isinstance(value, Mapping):
@@ -117,7 +118,7 @@ def _load_yaml_mapping(path: Path) -> YAMLObject:
     """
     try:
         value: YAMLValue = yaml.load(
-            path.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader
+            path.read_bytes().decode(), Loader=UniqueKeySafeLoader
         )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise EvidenceError(f"unreadable_evidence:{path}") from exc
@@ -175,8 +176,8 @@ def _standards_revision(path: Path) -> str:
     :returns: Forty-character standards commit.
     :raises EvidenceError: The binding does not declare an exact revision.
     """
-    spec = _load_yaml_mapping(path).get("spec", {})
-    source = spec.get("source", {}) if isinstance(spec, Mapping) else {}
+    spec = _load_yaml_mapping(path).get("spec")
+    source = spec.get("source") if isinstance(spec, Mapping) else None
     revision = source.get("revision") if isinstance(source, Mapping) else None
     if not isinstance(revision, str) or len(revision) != 40:
         raise EvidenceError("standards_revision_invalid")
@@ -189,7 +190,8 @@ def _skip_count(junit_paths: Sequence[Path], tap_paths: Sequence[Path]) -> int:
     :param junit_paths: JUnit XML files produced by pytest.
     :param tap_paths: TAP files produced by Bats.
     :returns: Total skipped test count.
-    :raises EvidenceError: If a declared XML/TAP evidence file cannot be read or parsed.
+    :raises EvidenceError: If an XML/TAP file cannot be read or parsed, or a
+        JUnit suite declares a negative skipped count.
     :raises ValueError: If an XML skipped count is not a decimal integer.
     :raises UnicodeError: If TAP evidence is not valid UTF-8.
     """  # noqa: DOC503 - Integer conversion and TAP decoding propagate their failures.
@@ -199,16 +201,15 @@ def _skip_count(junit_paths: Sequence[Path], tap_paths: Sequence[Path]) -> int:
             root = ET.parse(path).getroot()
         except (OSError, ET.ParseError) as exc:
             raise EvidenceError(f"junit_unreadable:{path}") from exc
-        if root.tag == "testsuite":
-            skipped += int(root.attrib.get("skipped", "0"))
-        else:
-            skipped += sum(
-                int(suite.attrib.get("skipped", "0"))
-                for suite in root.findall("testsuite")
-            )
+        suites = (root,) if root.tag == "testsuite" else root.findall("testsuite")
+        for suite in suites:
+            count = int(suite.attrib.get("skipped", "0"))
+            if count < 0:
+                raise EvidenceError(f"junit_negative_skipped:{path}")
+            skipped += count
     for path in tap_paths:
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = path.read_bytes().decode().splitlines()
         except OSError as exc:
             raise EvidenceError(f"tap_unreadable:{path}") from exc
         skipped += sum("# skip" in line.lower() for line in lines)
@@ -241,9 +242,7 @@ def _write(path: Path, value: JSONObject) -> None:
     """  # noqa: DOC502 - Filesystem writes and JSON serialization propagate failures.
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    temporary.write_bytes((json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
     temporary.replace(path)
 
 

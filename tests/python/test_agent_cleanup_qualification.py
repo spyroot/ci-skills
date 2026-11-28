@@ -68,6 +68,7 @@ READ_START: Final = 50.25
 ELAPSED: Final = 2.5
 HELP_OPTION: Final = "--help"
 OTHER_ORIGIN: Final = "https://gitlab.other.example.test"
+MIXED_CASE_ORIGIN: Final = f"{OTHER_ORIGIN}X"
 OTHER_RELEASE: Final = "other-agent-release"
 SCOPE_MISMATCH: Final = "agent_cleanup_scope_mismatch"
 RELEASE_MISMATCH: Final = "agent_cleanup_release_mismatch"
@@ -278,15 +279,31 @@ def test_stage_refuses_a_present_object_before_the_logical_read(
     assert logical == []
 
 
-def test_stage_refuses_a_borrowed_object_replaced_under_the_same_name() -> None:
+@pytest.mark.parametrize("metadata_missing", (False, True))
+def test_stage_refuses_a_borrowed_object_replaced_under_the_same_name(
+    monkeypatch: pytest.MonkeyPatch, metadata_missing: bool
+) -> None:
     """A borrowed row must still hold its recorded UID."""
     ownership = _borrowed(_ownership())
-    live = {key: OTHER_UID for key in _live_borrowed(ownership)}
+    live = _live_borrowed(ownership)
+    ((key, _uid),) = live.items()
+    objects = Objects(live)
+    read = objects.read
 
+    def changed(*query: str) -> object:
+        if query == key:
+            return {} if metadata_missing else {"metadata": {"uid": OTHER_UID}}
+        return read(*query)
+
+    monkeypatch.setattr(objects, "read", changed)
+    before = json.dumps(ownership)
+    absence = Mock()
     with pytest.raises(CLEANUP.AgentCleanupError) as refused:
-        CLEANUP.observe_stage(Agents(), Objects(live), ownership, lambda: None, KEYS)
+        CLEANUP.observe_stage(Agents(), objects, ownership, absence, KEYS)
 
     assert str(refused.value).startswith("agent_cleanup_borrowed_resource_changed")
+    assert json.dumps(ownership) == before
+    absence.assert_not_called()
 
 
 def test_stage_refuses_an_ownership_row_without_a_created_flag() -> None:
@@ -423,7 +440,11 @@ def test_cleanup_parser_requires_each_file_argument(
         (
             (HELP_OPTION,),
             0,
-            ("Write the cleanup record", "read one cleanup stage", "attach the record"),
+            (
+                "Write the cleanup record of one GitLab Agent qualification series.",
+                "read one cleanup stage",
+                "attach the record to the repeat receipt",
+            ),
         ),
         (
             (CLI.OBSERVE, HELP_OPTION),
@@ -433,8 +454,7 @@ def test_cleanup_parser_requires_each_file_argument(
                 "connect APPLIED receipt",
                 "new file to write",
                 "read budget in seconds",
-                "project binding the series used",
-                "PATH",
+                "PATH project binding the series used",
             ),
         ),
         (
@@ -449,18 +469,21 @@ def test_cleanup_parser_requires_each_file_argument(
         ((), 2, ("required", "command")),
     ),
 )
+@pytest.mark.parametrize("explicit", (False, True))
 def test_cleanup_cli_process_arguments_report_help_and_usage(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     arguments: tuple[str, ...],
     code: int,
     fragments: tuple[str, ...],
+    explicit: bool,
 ) -> None:
     """Print help and usage from process arguments before binding a skill copy."""
-    monkeypatch.setattr(sys, "argv", [Path(CLI.__file__).name, *arguments])
+    process_args = ("unexpected",) if explicit else arguments
+    monkeypatch.setattr(sys, "argv", [Path(CLI.__file__).name, *process_args])
 
     with pytest.raises(SystemExit) as exited:
-        CLI.main()
+        CLI.main(arguments if explicit else None)
 
     captured = capsys.readouterr()
     assert exited.value.code == code
@@ -470,7 +493,13 @@ def test_cleanup_cli_process_arguments_report_help_and_usage(
     else:
         output = captured.out
         assert captured.err == ""
-    assert all(fragment in " ".join(output.split()) for fragment in fragments)
+    if code:
+        assert all(fragment in " ".join(output.split()) for fragment in fragments)
+    else:
+        lines = [" ".join(line.split()) for line in output.splitlines()]
+        assert all(
+            any(line.endswith(fragment) for line in lines) for fragment in fragments
+        )
 
 
 def _reason(capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
@@ -697,7 +726,7 @@ def _observe(
         return clock[0]
 
     def resolve(*args: object, dry_run: bool) -> object:
-        assert not dry_run
+        assert dry_run is False
         selected.append(args)
         return target
 
@@ -719,6 +748,9 @@ def _observe(
         logical.append(chosen)
 
     monkeypatch.setattr(CLI, "time", SimpleNamespace(monotonic=now))
+    timestamp = Mock(wraps=datetime)
+    timestamp.now.return_value = SERIES_START
+    monkeypatch.setattr(CLI, "datetime", timestamp)
     monkeypatch.setattr(
         CLI_API,
         "RequestDeadline",
@@ -741,10 +773,14 @@ def _observe(
         ]
     )
     assert receipt.read_bytes() == input_bytes
+    if code == STATUS.exit_code(STATUS.PASS):
+        timestamp.now.assert_called_once_with(UTC)
     return code, selected, logical, out
 
 
-@pytest.mark.parametrize("case", ("recorded", "other-cluster", "other-copy"))
+@pytest.mark.parametrize(
+    "case", ("recorded", "mixed-case-origin", "other-cluster", "other-copy")
+)
 def test_observe_binds_the_series_target_and_copy(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -753,6 +789,8 @@ def test_observe_binds_the_series_target_and_copy(
 ) -> None:
     """Observe passes the series' selection through and refuses another cluster or copy."""
     connect = _fixture(CONNECT_FIXTURE)
+    if case == "mixed-case-origin":
+        connect["records"][0]["ownership"]["origin"] = MIXED_CASE_ORIGIN
     ownership = CLEANUP.connect_ownership(connect)
     authorities = _authorities(
         connect,
@@ -780,7 +818,7 @@ def test_observe_binds_the_series_target_and_copy(
         ownership["project_path"],
         PUBLIC,
     )
-    if case != "recorded":
+    if case not in {"recorded", "mixed-case-origin"}:
         assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
         assert (
             reason
@@ -795,7 +833,13 @@ def test_observe_binds_the_series_target_and_copy(
     assert (code, status) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
     stage = json.loads(out.read_text(encoding="utf-8"))
     assert [item.release for item in logical] == [ownership["release"]]
-    assert logical[0].scope.run_id == ownership["run_id"]
+    (observed,) = logical
+    assert observed.project is authorities.project
+    assert observed.agent_name == ownership["agent_name"]
+    assert observed.scope.run_id == ownership["run_id"]
+    assert observed.scope.namespace == ownership["namespace"]
+    assert observed.scope.owns_namespace is ownership["created"]["namespace"]
+    assert stage["captured_at"] == SERIES_START.isoformat()
     assert stage["run_id"] == ownership["run_id"]
     assert stage["skill_digest"] == connect["skill"][KEYS.digest]
     assert len(stage["observation"]["resources"]) == len(ownership["resources"])
@@ -1025,8 +1069,11 @@ def test_installed_module_refuses_a_module_loaded_from_another_copy(
     assert str(refused.value) == f"{LIB_SHADOWED}:{PROBE_MODULE}"
 
 
+@pytest.mark.parametrize("absent_attribute", (False, True))
 def test_installed_module_refuses_a_namespace_package_without_a_file(
-    probe_copies: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    probe_copies: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    absent_attribute: bool,
 ) -> None:
     """A namespace package has no ``__file__``; it never counts as the bound copy.
 
@@ -1038,7 +1085,11 @@ def test_installed_module_refuses_a_namespace_package_without_a_file(
     monkeypatch.chdir(copy)
     INSTALLED_COPY.bind_skill(other)
     try:
-        assert getattr(import_module(NAMESPACE_PROBE), "__file__", None) is None
+        module = import_module(NAMESPACE_PROBE)
+        assert getattr(module, "__file__", None) is None
+        if absent_attribute:
+            monkeypatch.delattr(module, "__file__", raising=False)
+            assert not hasattr(module, "__file__")
 
         with pytest.raises(INSTALLED_COPY.InstalledCopyError) as refused:
             INSTALLED_COPY.installed_module(copy, NAMESPACE_PROBE)
@@ -1046,6 +1097,25 @@ def test_installed_module_refuses_a_namespace_package_without_a_file(
         sys.modules.pop(NAMESPACE_PROBE, None)
 
     assert str(refused.value) == f"{LIB_SHADOWED}:{NAMESPACE_PROBE}"
+
+
+def test_qualification_binds_and_reports_the_same_installed_root(
+    probe_copies: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Place the chosen root first and bind every dependency to it."""
+    copy, _ = probe_copies
+    load = Mock(return_value=STATUS)
+    monkeypatch.setattr(CLI, "installed_module", load)
+
+    installed = CLI.bind_installed(copy)
+
+    assert sys.path[0] == str(copy)
+    assert installed.skill == copy
+    assert tuple(installed.modules) == CLI.MODULES
+    assert all(module is STATUS for module in installed.modules.values())
+    assert [entry.args for entry in load.call_args_list] == [
+        (copy, name) for name in CLI.MODULES
+    ]
 
 
 def test_installed_module_reports_a_module_missing_from_the_copy(

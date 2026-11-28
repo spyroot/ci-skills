@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -72,7 +73,7 @@ def resolve_scope(
 def validate_discovery(targets: Sequence[str], counts: Mapping[str, int]) -> list[str]:
     """Reject a selected module without any generated mutants."""
     for target in targets:
-        count = counts.get(target, 0)
+        count = counts.get(target)
         if type(count) is not int or count <= 0:
             raise ScopeError(f"zero_mutants:{target}")
     return list(targets)
@@ -80,7 +81,8 @@ def validate_discovery(targets: Sequence[str], counts: Mapping[str, int]) -> lis
 
 def _load_scope(changes: Path) -> tuple[dict, list[str], Scope]:
     """Read the repository mutation policy and candidate path classification."""
-    config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]
+    with Path("pyproject.toml").open("rb") as profile:
+        config = tomllib.load(profile)["tool"]
     policy = config["ci-skills"]["focused-mutation"]
     changed = json.loads(changes.read_bytes())["changed"]
     source_roots = [
@@ -141,29 +143,45 @@ def _bind_import_roots(workspace: Path) -> None:
         # Keep the physical files inside the installed package. The skill
         # resolves its schema and reference paths from the library's real path.
         (sandbox / repository_path).mkdir(parents=True, exist_ok=True)
-        (sandbox / staged).symlink_to(
-            Path("..") / repository_path, target_is_directory=True
-        )
+        (sandbox / staged).symlink_to(Path("..") / repository_path)
 
 
-def _discover(workspace: Path, targets: Sequence[str]) -> dict[str, int]:
-    """Use Mutmut's generator to count each selected module before execution."""
+def _mutant_module(target: str) -> str:
+    """Return the dotted module name Mutmut reports for a selected source."""
+    return ".".join(_import_path(target).with_suffix("").parts).removeprefix(
+        f"{MUTMUT_SOURCE_ROOT}."
+    )
+
+
+def _name_digest(names: set[str]) -> str:
+    """Digest the sorted exact names without serializing them into the receipt."""
+    digest = hashlib.sha256()
+    for name in sorted(names):
+        digest.update(f"{name}\n".encode())
+    return digest.hexdigest()
+
+
+def _discover(
+    workspace: Path, targets: Sequence[str]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Count and fingerprint the candidates Mutmut discovers for each module."""
     from mutmut.mutation.file_mutation import mutate_file_contents
 
     counts = {}
+    digests = {}
     for target in targets:
         file = workspace / target
-        counts[target] = (
-            len(
-                mutate_file_contents(
-                    target, file.read_text(encoding="utf-8")
-                ).mutant_names
-            )
+        variants = (
+            mutate_file_contents(target, file.read_bytes().decode()).mutant_names
             if file.is_file()
-            else 0
+            else ()
         )
+        module = _mutant_module(target)
+        names = {f"{module}.{name.rsplit('.', 1)[-1]}" for name in variants}
+        counts[target] = len(names)
+        digests[target] = _name_digest(names)
     validate_discovery(targets, counts)
-    return counts
+    return counts, digests
 
 
 def _mutation_paths(targets: Sequence[str]) -> tuple[list[Path], list[Path]]:
@@ -196,7 +214,7 @@ def _focused_test_selection(
 def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     """Configure the temporary checkout and identify its baseline tests."""
     targets = selection["selected_targets"]
-    counts = _discover(workspace, targets)
+    counts, digests = _discover(workspace, targets)
     mutmut = config["mutmut"]
     policy = config["ci-skills"]["focused-mutation"]
     tests = [
@@ -215,7 +233,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     source_roots, source_paths = _mutation_paths(targets)
     _bind_import_roots(workspace)
     profile = workspace / "pyproject.toml"
-    contents = profile.read_text(encoding="utf-8")
+    contents = profile.read_bytes().decode()
     header = "[tool.mutmut]"
     before, separator, section = contents.partition(header)
     if not separator or "only_mutate" in mutmut:
@@ -237,31 +255,41 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     )
     if count != 1 or selection_count != 1:
         raise ScopeError("cannot_configure_mutmut_scope")
-    profile.write_text(before + header + section, encoding="utf-8")
-    return {"discovery": counts, "baseline_tests": tests}
+    profile.write_bytes((before + header + section).encode())
+    return {"discovery": counts, "name_digests": digests, "baseline_tests": tests}
 
 
-def verify_results(counts: Mapping[str, int], results: str) -> dict[str, object]:
-    """Require every discovered mutant to appear once with a killed result."""
-    selected = {
-        ".".join(_import_path(path).with_suffix("").parts).removeprefix(
-            f"{MUTMUT_SOURCE_ROOT}."
-        ): path
-        for path in counts
-    }
-    observed = dict.fromkeys(counts, 0)
+def verify_results(
+    counts: Mapping[str, int], name_digests: Mapping[str, str], results: str
+) -> dict[str, object]:
+    """Require the exact discovered mutant names and a killed result for each.
+
+    :param counts: Discovered mutant count per selected source.
+    :param name_digests: SHA-256 digest of the discovered names per source.
+    :param results: Mutmut's complete textual results.
+    :returns: Observed per-target counts, statuses and the gate verdict.
+    :raises ScopeError: A result is malformed or differs from discovery.
+    """
+    selected = {_mutant_module(path): path for path in counts}
+    observed_names: dict[str, set[str]] = {path: set() for path in counts}
     statuses: dict[str, int] = {}
-    seen: set[str] = set()
     for line in results.splitlines():
         name, separator, status = line.strip().partition(": ")
         module = name.rpartition(".")[0]
-        if not separator or module not in selected or name in seen:
+        if not separator or module not in selected:
             raise ScopeError(f"invalid_mutation_result:{name}")
-        seen.add(name)
-        observed[selected[module]] += 1
+        names = observed_names[selected[module]]
+        if name in names:
+            raise ScopeError(f"invalid_mutation_result:{name}")
+        names.add(name)
         statuses[status] = statuses.get(status, 0) + 1
+    observed = {path: len(names) for path, names in observed_names.items()}
     if observed != counts:
         raise ScopeError("incomplete_mutation_results")
+    if {path: _name_digest(names) for path, names in observed_names.items()} != (
+        name_digests
+    ):
+        raise ScopeError("mutation_result_names_mismatch")
     return {
         "passed": statuses == {"killed": sum(counts.values())},
         "mutants_by_target": observed,
@@ -290,7 +318,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         scope = json.loads(args.scope.read_bytes())
         report = verify_results(
-            scope["discovery"], args.results.read_text(encoding="utf-8")
+            scope["discovery"],
+            scope["name_digests"],
+            args.results.read_bytes().decode(),
         )
         print(json.dumps(report, sort_keys=True))
         return 0 if report["passed"] else 1
