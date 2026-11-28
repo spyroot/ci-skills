@@ -220,7 +220,7 @@ def _prepare(workspace: Path, selection: Scope, config: dict) -> dict:
     tests = [
         test
         for test, owners in policy["test_owners"].items()
-        if set(targets).intersection(owners)
+        if set(targets).intersection(owners) and (workspace / test).is_file()
     ]
     covered = {owner for test in tests for owner in policy["test_owners"][test]}
     if set(targets) - covered:

@@ -132,17 +132,16 @@ def test_focused_mutation_supplies_required_exact_candidate_evidence() -> None:
     assert arguments[arguments.index("--commit") + 1] == "$CI_SOURCE_SHA"
     assert arguments[arguments.index("--output-dir") + 1] == "reports"
 
-    (upload,) = [
+    upload, diagnostics = [
         step
         for step in steps
         if str(step.get("uses", "")).startswith("actions/upload-artifact@")
     ]
     assert upload["if"] == "always()"
     assert upload["with"]["name"] == f"ci-evidence-{FOCUSED_JOB}"
-    assert upload["with"]["path"].splitlines() == [
-        "reports",
-        "${{ env.FOCUSED_WORKSPACE }}/mutants",
-    ]
+    assert upload["with"]["path"] == "reports"
+    assert not diagnostics["with"]["name"].startswith("ci-evidence-")
+    assert diagnostics["with"]["path"] == "${{ env.FOCUSED_WORKSPACE }}/mutants"
 
 
 def test_validate_workflow_runs_installed_package_smoke() -> None:

@@ -625,10 +625,14 @@ jobs:
         if: always()
         with:
           name: ci-evidence-mutation-focused
-          path: |
-            reports
-            ${{ env.FOCUSED_WORKSPACE }}/mutants
+          path: reports
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && env.FOCUSED_WORKSPACE != ''
+        with:
+          name: mutation-focused-diagnostics
+          path: ${{ env.FOCUSED_WORKSPACE }}/mutants
+          if-no-files-found: ignore
   required-result:
     name: required-result
     if: always()

@@ -317,6 +317,9 @@ def test_focused_selection_rejects_dangling_deselect_without_editing_inputs() ->
         pytest.param(
             AUTHORITY_TEST, AUTHORITY, (AUTHORITY_TEST,), None, id="owned-test"
         ),
+        pytest.param(
+            AUTHORITY_TEST, AUTHORITY, BROAD_SELECTION, None, id="deleted-owner"
+        ),
         pytest.param(ACCESS, ACCESS, BROAD_SELECTION, None, id="broad-fallback"),
         pytest.param(NEW_TOOL, NEW_TOOL, BROAD_SELECTION, None, id="reusable-tool"),
         pytest.param("README.md", None, (), None, id="not-applicable"),
@@ -356,6 +359,10 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
             source = root / path
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(FIXTURE_SOURCE, encoding="utf-8")
+    if tests == (AUTHORITY_TEST,):
+        owner_test = workspace / AUTHORITY_TEST
+        owner_test.parent.mkdir(parents=True)
+        owner_test.touch()
     profile = workspace / CONFIG
     profile.write_bytes(original.read_bytes())
     if missing == "source":
@@ -442,7 +449,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     assert focused["source_paths"] == ["src"]
     path = target.removeprefix("ci-skills/").removeprefix("tools/")
     assert focused["only_mutate"] == [f"src/{path}"]
-    expected = (*tests, *BROAD_SELECTION[1:]) if target == AUTHORITY else tests
+    expected = (*tests, *BROAD_SELECTION[1:]) if tests == (AUTHORITY_TEST,) else tests
     assert focused["pytest_add_cli_args_test_selection"] == list(expected)
 
 
