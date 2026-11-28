@@ -71,6 +71,18 @@ Use the following automatic wiring:
 | --- | --- | --- | --- | --- |
 | `mutation-focused` | Required | Clean or valid N/A | Missing, stale or incomplete | Scope resolver |
 
+Register the focused job exactly once in `inventory/ci/smoke-tests.yaml`, the closed-world required-job authority:
+
+| Record | Declared smoke path | Required steps |
+| --- | --- | --- |
+| `mutation-focused` | `reports/smoke/mutation-focused.json` | tools, scope, baseline, mutation, evidence |
+
+The existing emitter also writes `reports/ci/mutation-focused.json`. A valid not-applicable selection completes every
+required step and records its reason; it does not omit or skip evidence. Extend
+`tests/python/test_ci_required_result.py` with one table-driven rejection matrix over valid evidence for missing, stale,
+failed and incomplete mutation receipts. Extend `tests/python/test_validate_workflow_policy.py` to require the
+inventory/workflow job-set match, unconditional focused job, exact-SHA emission and `required-result.needs` dependency.
+
 The focused job publishes selected modules, tool version, baseline result and mutation statistics. Add it to
 `required-result.needs` and aggregate its exact-SHA evidence. Survivors, timeouts, missing tests, suspicious results,
 unchecked mutants and missing or stale evidence fail. A proven equivalent mutant may use only the narrowest supported
