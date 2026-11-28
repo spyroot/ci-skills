@@ -754,6 +754,7 @@ def test_fingerprint_binds_the_resolved_chart_selection(
     assert chart["chart"] == "gitlab-runner"
     assert chart["chart_version"] == expected
     assert chart["requested"] == chart_version
+    assert chart["source"] == (LEGACY_CHART_URL if chart_version else CHART_URL)
     assert chart["digest"] in {CHART_DIGEST, LEGACY_CHART_DIGEST}
     assert PRIVATE_TOKEN not in json.dumps(captured[0])
 

@@ -114,3 +114,38 @@ def test_randomized_matching_minor_selection() -> None:
             f"{major}.{minor}.{rng.randint(0, 9)}{suffix}", entries
         )
         assert selected.chart_version == f"{major}.{minor}.{patch_count}"
+
+
+def test_archive_resolves_official_index_entry() -> None:
+    digest = "a96111d8f08f0e61e4cae669d7120ffd77126bcc110290695cb195a13a77cf83"
+    url = "https://gitlab-charts.s3.amazonaws.com/gitlab-runner-0.94.4.tgz"
+    entries = [{**_entry("0.94.4", "19.5.4"), "urls": [url], "digest": digest}]
+
+    selection = CHART.select_chart_version("19.5.9-ee", entries)
+    archive = CHART.chart_archive(entries, selection, CHART.DEFAULT_CHART_REPOSITORY)
+
+    assert (archive.url, archive.digest) == (url, digest)
+
+
+@pytest.mark.parametrize(
+    ("repository", "url"),
+    [
+        ("https://charts.gitlab.io", "https://other.example/gitlab-runner-0.94.4.tgz"),
+        (
+            "https://charts.example",
+            "https://gitlab-charts.s3.amazonaws.com/gitlab-runner-0.94.4.tgz",
+        ),
+        (
+            "https://charts.gitlab.io",
+            "https://gitlab-charts.s3.amazonaws.com/gitlab-runner-0.94.3.tgz",
+        ),
+    ],
+)
+def test_archive_rejects_unapproved_sources(repository: str, url: str) -> None:
+    entries = [{**_entry("0.94.4", "19.5.4"), "urls": [url], "digest": "a" * 64}]
+    selection = CHART.select_chart_version("19.5.9-ee", entries)
+
+    with pytest.raises(
+        CHART.ChartSelectionError, match="chart_archive_url_unavailable"
+    ):
+        CHART.chart_archive(entries, selection, repository)

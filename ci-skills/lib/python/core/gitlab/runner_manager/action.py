@@ -687,6 +687,7 @@ class GitLabRunnerManagerAction(WorkflowAction):
             "app_version": selection.app_version,
             "gitlab_version": selection.gitlab_version,
             "requested": selection.requested,
+            "source": selected.url,
             "digest": selected.digest,
         }
 

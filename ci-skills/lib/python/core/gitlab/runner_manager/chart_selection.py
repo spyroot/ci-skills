@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 CHART_NAME: Final = "gitlab-runner"
 DEFAULT_CHART_REPOSITORY: Final = "https://charts.gitlab.io"
+OFFICIAL_ARCHIVE_HOST: Final = "gitlab-charts.s3.amazonaws.com"
 CHART_APP_VERSION_KEYS: Final = ("appVersion", "appversion")
 CHART_DIGEST_PREFIX: Final = "sha256:"
 _VERSION_PREFIX: Final = re.compile(r"^(\d+)\.(\d+)")
@@ -222,12 +223,15 @@ def _safe_minor(app_version: str) -> Optional[tuple[int, int]]:
         return None
 
 
-def _archive_url(entry: Mapping[str, object], repository: str) -> Optional[str]:
-    """Read one HTTPS archive URL served by the selected repository.
+def _archive_url(
+    entry: Mapping[str, object], repository: str, chart_version: str
+) -> Optional[str]:
+    """Read one HTTPS archive URL published by the selected repository.
 
     :param entry: One parsed chart index entry.
     :param repository: Approved chart repository origin.
-    :returns: First exact archive URL, or absence when none is served there.
+    :param chart_version: Exact chart version selected from the index.
+    :returns: First exact archive URL, or absence when none is approved.
     :raises ChartSelectionError: The entry URL list is malformed.
     """
     urls = entry.get("urls")
@@ -242,9 +246,14 @@ def _archive_url(entry: Mapping[str, object], repository: str) -> Optional[str]:
             parsed = urlsplit(url)
         except ValueError:
             continue
+        official_archive = (
+            repository.rstrip("/") == DEFAULT_CHART_REPOSITORY
+            and parsed.netloc == OFFICIAL_ARCHIVE_HOST
+            and parsed.path == f"/{CHART_NAME}-{chart_version}.tgz"
+        )
         if (
             parsed.scheme == "https"
-            and parsed.hostname == authority
+            and (parsed.hostname == authority or official_archive)
             and parsed.username is None
             and parsed.password is None
             and not parsed.query
@@ -271,16 +280,13 @@ def chart_archive(
         version = entry.get("version")
         if not isinstance(version, str) or version.strip() != selection.chart_version:
             continue
-        url = _archive_url(entry, repository)
+        url = _archive_url(entry, repository, selection.chart_version)
         if url is None:
             raise ChartSelectionError("chart_archive_url_unavailable")
         digest = entry.get("digest")
         if not isinstance(digest, str):
             raise ChartSelectionError("chart_archive_digest_invalid")
-        expected = digest.strip()
-        if not expected.startswith(CHART_DIGEST_PREFIX):
-            raise ChartSelectionError("chart_archive_digest_invalid")
-        hexdigest = expected[len(CHART_DIGEST_PREFIX) :]
+        hexdigest = digest.strip().removeprefix(CHART_DIGEST_PREFIX)
         if _DIGEST.fullmatch(hexdigest) is None:
             raise ChartSelectionError("chart_archive_digest_invalid")
         return ChartArchive(url, hexdigest)
