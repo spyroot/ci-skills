@@ -11,6 +11,7 @@ from typing import Final, Optional
 
 RUNNER_CHART_REPOSITORY: Final = "https://charts.gitlab.io"
 RUNNER_TOKEN_SECRET_KEY: Final = "runner-token"
+RUNNER_REGISTRATION_TOKEN_KEY: Final = "runner-registration-token"
 MANAGER_CONCURRENCY: Final = 1
 
 UBI_IMAGE_REGISTRY: Final = "registry.gitlab.com"

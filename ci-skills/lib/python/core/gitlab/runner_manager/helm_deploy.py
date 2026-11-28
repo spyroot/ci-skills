@@ -73,6 +73,7 @@ from .chart_selection import (
 )
 from .helm_values import (
     RUNNER_CHART_REPOSITORY,
+    RUNNER_REGISTRATION_TOKEN_KEY,
     RUNNER_TOKEN_SECRET_KEY,
     UBI_IMAGE_REGISTRY,
     UBI_MANAGER_IMAGE,
@@ -86,6 +87,7 @@ RUNNER_JOB_POLL_SECONDS: Final = 2
 _INDEX_PATH: Final = "index.yaml"
 _SECRET_KIND: Final = "Secret"
 _SECRET_TYPE: Final = "Opaque"
+_LEGACY_TOKEN_PROJECTION: Final = "token-only"
 _DEPLOYED: Final = "deployed"
 _HELM_MANAGER: Final = "app.kubernetes.io/managed-by"
 _HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
@@ -116,8 +118,12 @@ _SECRET_FIELDS: Final = (
     "{{if not .metadata.deletionTimestamp}}live{{end}}",
     (
         "{{if .data}}"
-        f'{{{{if and (eq (len .data) 1) (index .data "{RUNNER_TOKEN_SECRET_KEY}")}}}}'
-        f"{RUNNER_TOKEN_SECRET_KEY}{{{{end}}}}{{{{end}}}}"
+        f'{{{{if index .data "{RUNNER_TOKEN_SECRET_KEY}"}}}}'
+        f"{{{{if eq (len .data) 1}}}}{_LEGACY_TOKEN_PROJECTION}"
+        "{{else if eq (len .data) 2}}{{range $key, $value := .data}}"
+        f'{{{{if and (eq $key "{RUNNER_REGISTRATION_TOKEN_KEY}") (eq $value "")}}}}'
+        f"{RUNNER_TOKEN_SECRET_KEY}{{{{end}}}}{{{{end}}}}{{{{end}}}}"
+        "{{end}}{{end}}"
     ),
 )
 _SECRET_OUTPUT: Final = "go-template=" + r'{{"\n"}}'.join((*_SECRET_FIELDS, ""))
@@ -508,7 +514,7 @@ class RunnerTokenSecret:
         self._metadata = json_object(owned["metadata"])
         self.labels = json_object(self._metadata["labels"])
 
-    def _uid(self, output: str) -> str:
+    def _uid(self, output: str, *, allow_legacy: bool = False) -> str:
         fields = output.splitlines()
         identity = ["v1", _SECRET_KIND, self._scope.namespace, self.name]
         ownership = [
@@ -518,20 +524,24 @@ class RunnerTokenSecret:
             _SECRET_TYPE,
             "true",
             "live",
-            RUNNER_TOKEN_SECRET_KEY,
         ]
+        projections = {RUNNER_TOKEN_SECRET_KEY}
+        if allow_legacy:
+            projections.add(_LEGACY_TOKEN_PROJECTION)
         if (
             len(fields) != len(_SECRET_FIELDS)
             or fields[:4] != identity
             or not fields[4].strip()
-            or fields[5:] != ownership
+            or fields[5:-1] != ownership
+            or fields[-1] not in projections
         ):
             raise KubernetesError("runner_token_secret_identity_mismatch")
         return fields[4]
 
-    def read(self) -> str | None:
+    def read(self, *, allow_legacy: bool = False) -> str | None:
         """Read the exact Secret without returning its value in command output.
 
+        :param allow_legacy: Accept the former token-only shape for cleanup.
         :returns: Verified Secret UID, or None when Kubernetes reports absence.
         :raises KubernetesError: A read failed or native ownership is inconsistent.
         """
@@ -547,7 +557,11 @@ class RunnerTokenSecret:
             )
         if result.returncode:
             raise KubernetesError("runner_token_secret_read_unconfirmed")
-        return self._uid(result.stdout) if result.stdout else None
+        return (
+            self._uid(result.stdout, allow_legacy=allow_legacy)
+            if result.stdout
+            else None
+        )
 
     def create(self, token: str) -> str:
         """Create the immutable Secret atomically and verify its identity.
@@ -562,7 +576,11 @@ class RunnerTokenSecret:
             "type": _SECRET_TYPE,
             "immutable": True,
             "metadata": self._metadata,
-            "stringData": {RUNNER_TOKEN_SECRET_KEY: token},
+            "stringData": {
+                RUNNER_TOKEN_SECRET_KEY: token,
+                # The chart projects this mandatory key even with authentication tokens.
+                RUNNER_REGISTRATION_TOKEN_KEY: "",
+            },
         }
         with execution_trace(None):
             result = self._service.command(
@@ -1025,7 +1043,9 @@ class UninstallKubernetesManagerChart(
         if read_helm_storage(self.kubernetes, first_release) is not None:
             raise KubernetesError("runner_manager_release_storage_present")
         token = RunnerTokenSecret(self.kubernetes, scope, runner.name)
-        token_removed = token.delete() if token.read() is not None else False
+        token_removed = (
+            token.delete() if token.read(allow_legacy=True) is not None else False
+        )
         pull_name = runner.name + REGISTRY_SECRET_SUFFIX
         resources = scope.resources(self.kubernetes)
         pull_removed = resources.delete(_SECRET_KIND, pull_name)

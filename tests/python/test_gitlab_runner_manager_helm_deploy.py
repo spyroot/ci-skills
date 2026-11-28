@@ -389,7 +389,14 @@ def _secret_projection(document: dict) -> str:
     metadata = document["metadata"]
     labels = metadata.get("labels", {})
     data = document.get("data", {})
-    key_line = next(iter(data)) if isinstance(data, Mapping) and len(data) == 1 else ""
+    key_line = ""
+    if isinstance(data, Mapping) and data.get(HELM_VALUES.RUNNER_TOKEN_SECRET_KEY):
+        if len(data) == 1:
+            key_line = HELM_DEPLOY._LEGACY_TOKEN_PROJECTION
+        elif (
+            len(data) == 2 and data.get(HELM_VALUES.RUNNER_REGISTRATION_TOKEN_KEY) == ""
+        ):
+            key_line = HELM_VALUES.RUNNER_TOKEN_SECRET_KEY
     lines = [
         document.get("apiVersion", "v1"),
         document["kind"],
@@ -842,7 +849,10 @@ def test_deploy_installs_release_with_run_owned_secrets(
     stored_token = cluster.read("secret", token_name, NAMESPACE)
     assert stored_token is not None
     assert stored_token["immutable"] is True
-    assert list(stored_token["data"]) == [HELM_VALUES.RUNNER_TOKEN_SECRET_KEY]
+    assert stored_token["data"] == {
+        HELM_VALUES.RUNNER_TOKEN_SECRET_KEY: PRIVATE_TOKEN,
+        HELM_VALUES.RUNNER_REGISTRATION_TOKEN_KEY: "",
+    }
     stored_pull = cluster.read("secret", pull_name, NAMESPACE)
     assert stored_pull is not None
     pull_labels = stored_pull["metadata"]["labels"]
@@ -1564,10 +1574,30 @@ def test_runner_token_secret_roundtrip_without_value_leak() -> None:
     assert owner.read() == uid
     assert owner.labels[RESOURCES.OPERATION_LABEL] == RUN_ID
     document = cluster.objects[("secret", NAMESPACE, owner.name)]
-    assert document["data"] == {HELM_VALUES.RUNNER_TOKEN_SECRET_KEY: PRIVATE_TOKEN}
+    assert document["data"] == {
+        HELM_VALUES.RUNNER_TOKEN_SECRET_KEY: PRIVATE_TOKEN,
+        HELM_VALUES.RUNNER_REGISTRATION_TOKEN_KEY: "",
+    }
     assert PRIVATE_TOKEN not in _secret_projection(document)
     assert owner.delete() is True
     assert owner.read() is None
+
+
+def test_runner_token_secret_legacy_projection_is_only_usable_for_cleanup() -> None:
+    """An owned old Secret can be removed but cannot satisfy chart read-back."""
+    cluster = HelmCluster()
+    scope = RUN_SCOPE.RunScope(RUN_ID, NAMESPACE, True)
+    owner = HELM_DEPLOY.RunnerTokenSecret(cluster, scope, "unit-manager")
+    uid = owner.create(PRIVATE_TOKEN)
+    document = cluster.objects[("secret", NAMESPACE, owner.name)]
+    del document["data"][HELM_VALUES.RUNNER_REGISTRATION_TOKEN_KEY]
+
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match="runner_token_secret_identity_mismatch"
+    ):
+        owner.read()
+    assert owner.read(allow_legacy=True) == uid
+    assert owner.delete() is True
 
 
 def test_verify_online_retains_only_kubernetes_owned_resources(
