@@ -774,7 +774,7 @@ def test_emit_preserves_or_atomically_replaces_prior_receipts(
         ("workflow", ("jobs",), [], "workflow_jobs_invalid"),
         ("workflow", ("jobs", "validate"), 7, "workflow_jobs_invalid"),
         ("workflow", ("jobs", "validate"), None, "workflow_inventory_mismatch"),
-        ("binding", (), [], "evidence_not_mapping"),
+        ("binding", (), [], "evidence_not_mapping:{path}"),
         ("binding", ("spec",), [], "standards_revision_invalid"),
         ("binding", ("spec", "source"), [], "standards_revision_invalid"),
         (
@@ -839,7 +839,7 @@ def test_required_result_cli_rejects_one_invalid_contract_field(
     before = _receipt_bytes(tmp_path)
 
     assert _run_cli(mode, args, monkeypatch) == 2
-    assert reason in capsys.readouterr().err.splitlines()
+    assert reason.format(path=changed) in capsys.readouterr().err.splitlines()
     assert original.read_bytes() == baseline
     assert _receipt_bytes(tmp_path) == before
 
