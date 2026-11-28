@@ -28,6 +28,8 @@ from lib.python.core.gitlab.runner_manager import (
     GitLabRunnerManagerState,
 )
 from lib.python.core.gitlab.runner_manager.action import MANAGER_ROLE
+from lib.python.core.gitlab.runner_manager.chart_selection import ResolvedRunnerChart
+from lib.python.core.gitlab.runner_manager.helm_deploy import chart_evidence
 from lib.python.core.harbor.registry_mirror import is_registry_digest
 from lib.python.core.json_types import JSONObject, copy_json, json_object
 from lib.python.core.kubernetes.podman_probe import PROBE_KIND, ProbeMode
@@ -65,7 +67,6 @@ from lib.python.core.toolbox import ToolboxSpec
 from lib.python.core.toolbox_actions import WorkflowAction
 
 CHAIN_OPERATION: Final = "chain"
-CHAIN_EXECUTOR_KUBERNETES_UNAVAILABLE: Final = "chain_executor_kubernetes_unavailable"
 RUNNER_TOKEN_NAME: Final = "runner-token"
 REGISTRY_COMPONENT: Final = re.compile(r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*")
 REGISTRY_TAG: Final = re.compile(r"[\w][\w.-]{0,127}", re.ASCII)
@@ -158,9 +159,9 @@ class ImageBuildChainState(GitLabRunnerManagerState):
         Authenticated runner-scope GitLab service.
 
     .. attribute :: selected_node
-        :type: str
+        :type: str | None
 
-        Ready worker selected for the runner workload.
+        Ready worker observation when required for shell or explicitly selected.
 
     .. attribute :: created_runner_id
         :type: int
@@ -197,7 +198,7 @@ class ImageBuildChainState(GitLabRunnerManagerState):
     runner_create_plan: ActionPlan = field(init=False, repr=False)
     manager_action: GitLabRunnerManagerAction = field(init=False, repr=False)
     runner_gitlab: GitLabService = field(init=False, repr=False)
-    selected_node: str = field(init=False)
+    selected_node: str | None = field(init=False, default=None)
     created_runner_id: int = field(init=False)
     token_directory: Path = field(init=False, repr=False)
     token_path: Path = field(init=False, repr=False)
@@ -291,6 +292,11 @@ class ImageBuildChainAction(SkillAction):
 
         Candidate scope, absent while native repository identity is unresolved.
 
+    .. attribute :: chart_selection
+        :type: ResolvedRunnerChart | None
+
+        Official runner chart resolved and bound before a Kubernetes apply.
+
     .. attribute :: resolved_runner_name
         :type: ResolvedName | None
 
@@ -314,6 +320,16 @@ class ImageBuildChainAction(SkillAction):
     explicit_tags: tuple[str, ...] = field(init=False, default=())
     manager_scope: RunScope | None = field(init=False)
     resolved_runner_name: ResolvedName | None = field(init=False, default=None)
+    chart_selection: ResolvedRunnerChart | None = field(init=False, default=None)
+
+    @property
+    def executor(self) -> str:
+        """Read the shared executor selection, preserving the shell default.
+
+        :returns: The selected executor.
+        :raises ValueError: The supplied executor is unsupported.
+        """  # noqa: DOC502 - The shared option validator raises ValueError.
+        return parse_executor(getattr(self.args, "executor", None))
 
     @property
     def project_name(self) -> str | None:
@@ -472,18 +488,13 @@ class ImageBuildChainAction(SkillAction):
 
         :param mode: Validated offline, live-plan, or confirmed-apply mode.
         :returns: None after retaining component actions and one shared state.
-        :raises ValueError: Chain or toolbox inputs are invalid, or the
-            kubernetes executor was confirmed for a chain apply it cannot
-            deliver end-to-end yet.
+        :raises ValueError: Chain, executor, or toolbox inputs are invalid.
         :raises TargetError: Required target surfaces cannot be resolved.
         :raises OSError: A selected target, credential, or toolbox file cannot be read.
         """  # noqa: DOC503 - existing component preparation propagates errors.
         self.mode = mode
         self._validate_chain_inputs()
-        if mode == ProbeMode.APPLY and (
-            parse_executor(getattr(self.args, "executor", None)) == EXECUTOR_KUBERNETES
-        ):
-            raise ValueError(CHAIN_EXECUTOR_KUBERNETES_UNAVAILABLE)
+        self.args.executor = self.executor
         validate_project_name(getattr(self.args, "project_name", None))
         self.explicit_description = self.args.runner_description
         self.explicit_tags = tuple(self.args.runner_label)
@@ -621,10 +632,10 @@ class ImageBuildChainAction(SkillAction):
             project_name=self.project_name,
         )
 
-    def plan(self, selected_node: str) -> JSONObject:
+    def plan(self, selected_node: str | None) -> JSONObject:
         """Render one stable three-step delivery plan.
 
-        :param selected_node: Exact worker selected for the runner workload.
+        :param selected_node: Exact selected worker, if one was requested or required.
         :returns: Stable, portable toolbox publication, naming, and runner inputs.
         :raises ValueError: A live plan contains inputs that would be redacted.
         """
@@ -694,15 +705,25 @@ class ImageBuildChainAction(SkillAction):
                 "protected": parse_protected(getattr(self.args, "protected", None)),
             },
         }
+        if self.executor == EXECUTOR_KUBERNETES:
+            runner = json_object(document["runner"])
+            runner.pop("podman_resources")
+            runner["executor"] = self.executor
+            if self.chart_selection is not None:
+                runner["chart"] = {
+                    **chart_evidence(self.chart_selection),
+                    "source": self.chart_selection.url,
+                }
+            document["runner"] = runner
         public_plan = redact_tree(document)
         if self.mode != ProbeMode.DRY_RUN and public_plan != document:
             raise ValueError("chain_plan_contains_sensitive_values")
         return json_object(portable(public_plan))
 
-    def fingerprint(self, selected_node: str) -> str:
+    def fingerprint(self, selected_node: str | None) -> str:
         """Hash the stable delivery plan used by live plan and apply.
 
-        :param selected_node: Exact worker selected for the runner workload.
+        :param selected_node: Exact selected worker, if one was requested or required.
         :returns: SHA-256 plan fingerprint.
         """
         return plan_digest(self.plan(selected_node))

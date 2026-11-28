@@ -20,6 +20,7 @@ from lib.python.core.gitlab.runner_manager.workload import ObserveManagerNamespa
 from lib.python.core.json_types import JSONObject, is_json_value
 from lib.python.core.kubernetes.run_scope import RemoveScope, ResolveRunScopeAction
 from lib.python.core.kubernetes.scc_access import RemoveSCCAccess
+from lib.python.core.runner_options import EXECUTOR_KUBERNETES
 from lib.python.core.runtime import sanitize
 from lib.python.sys.status import BLOCKED, PASS
 
@@ -40,7 +41,12 @@ class CleanupChain(LocalCallback[ImageBuildChainState, ImageBuildChainAction]):
         failures: MutableSequence[JSONObject] = []
         if state.failed:
             manager = getattr(state, "manager_action", None)
-            if manager is not None and hasattr(state, "run_scope"):
+            # The Helm deploy and namespace callbacks compensate their own writes.
+            if (
+                manager is not None
+                and self.action.executor != EXECUTOR_KUBERNETES
+                and hasattr(state, "run_scope")
+            ):
                 cleanup_callbacks: tuple[AbstractCallback, ...] = (
                     DeleteManagerRunner(workload_action(manager)),
                     RemoveSCCAccess(manager.scc_access()),

@@ -141,9 +141,10 @@ class ImageBuildChain:
                     plan=state.chain_plan,
                     plan_digest=state.chain_plan_digest,
                     confirmable=True,
-                    selected_node=state.selected_node,
                     access=copy_json(state.access_evidence),
                 )
+                if state.selected_node is not None:
+                    output["selected_node"] = state.selected_node
                 if mode == ProbeMode.APPLY and state.chain_cleanup:
                     output["cleanup"] = copy_json(state.chain_cleanup)
                 if mode == ProbeMode.APPLY and hasattr(state, "run_scope"):
@@ -177,7 +178,7 @@ class ImageBuildChain:
                 output["plan"] = state.chain_plan
                 output["plan_digest"] = state.chain_plan_digest
                 output["confirmable"] = False
-            if hasattr(state, "selected_node"):
+            if state.selected_node is not None:
                 output["selected_node"] = state.selected_node
             if state.chain_cleanup:
                 output["cleanup"] = copy_json(state.chain_cleanup)

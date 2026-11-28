@@ -11,12 +11,14 @@ from lib.python.core.abstract.callbacks import AbstractCallbacks, Callbacks
 from lib.python.core.abstract.skill_action import SkillAction
 from lib.python.core.executor import WorkflowExecutor
 from lib.python.core.gitlab.runner_manager import (
+    DeployKubernetesManagerChart,
     DeployManagerRunner,
     GitLabRunnerRuntime,
     GuardGitLabRunnerManager,
     ObserveGitLabRunner,
     OpenManagerRunScope,
     SelectManagerPlanScope,
+    VerifyGitLabRunnerOnline,
     workload_action,
 )
 from lib.python.core.harbor.registry_mirror import (
@@ -32,6 +34,7 @@ from lib.python.core.kubernetes.run_scope import (
     ResolveRunScopes,
 )
 from lib.python.core.kubernetes.scc_access import EnsureSCCAccess
+from lib.python.core.runner_options import EXECUTOR_KUBERNETES
 from lib.python.core.toolbox_actions import ConfirmWorkflow
 
 from .callbacks import (
@@ -122,19 +125,41 @@ def workflow(action: ImageBuildChainAction) -> WorkflowExecutor[ImageBuildChainS
                         workload_action(state.manager_action)
                     ),
                 ),
-                DeferredComponent(
-                    action,
-                    lambda state: EnsureSCCAccess(state.manager_action.scc_access()),
-                ),
-                DeferredComponent(
-                    action, lambda state: GitLabRunnerRuntime(state.manager_action)
-                ),
-                DeferredComponent(
-                    action,
-                    lambda state: DeployManagerRunner(
-                        workload_action(state.manager_action)
-                    ),
-                ),
             )
         )
+        if action.executor == EXECUTOR_KUBERNETES:
+            callbacks.extend(
+                (
+                    DeferredComponent(
+                        action,
+                        lambda state: DeployKubernetesManagerChart(
+                            workload_action(state.manager_action)
+                        ),
+                    ),
+                    DeferredComponent(
+                        action,
+                        lambda state: VerifyGitLabRunnerOnline(state.manager_action),
+                    ),
+                )
+            )
+        else:
+            callbacks.extend(
+                (
+                    DeferredComponent(
+                        action,
+                        lambda state: EnsureSCCAccess(
+                            state.manager_action.scc_access()
+                        ),
+                    ),
+                    DeferredComponent(
+                        action, lambda state: GitLabRunnerRuntime(state.manager_action)
+                    ),
+                    DeferredComponent(
+                        action,
+                        lambda state: DeployManagerRunner(
+                            workload_action(state.manager_action)
+                        ),
+                    ),
+                )
+            )
     return WorkflowExecutor(context=state, callbacks=Callbacks(callbacks))

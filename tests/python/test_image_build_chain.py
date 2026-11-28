@@ -29,6 +29,7 @@ CALLBACKS = import_script_module(
 )
 CHAIN = import_script_module("lib.python.core.kubernetes.image_build_chain")
 CHAIN_MODEL = import_script_module("lib.python.core.kubernetes.image_build_chain.model")
+CHART = import_script_module("lib.python.core.gitlab.runner_manager.chart_selection")
 EXECUTOR = import_script_module("lib.python.core.executor")
 GITLAB_ACTIONS = import_script_module("lib.python.core.gitlab.gitlab_actions")
 MANAGER_ACTION = import_script_module("lib.python.core.gitlab.runner_manager.action")
@@ -700,49 +701,77 @@ def test_chain_plan_requires_only_runner_delivery_inputs(
     assert "probe" not in plan
 
 
-@pytest.mark.parametrize("apply", (False, True), ids=("live-plan", "apply"))
-def test_chain_rejects_kubernetes_executor_apply(
-    monkeypatch: pytest.MonkeyPatch, apply: bool
+def test_kubernetes_chain_binds_chart_without_selecting_a_podman_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Keep chain kubernetes planning informative but refuse confirmed apply.
+    """Confirm the selected chart for the requested executor before mutation."""
+    args = _args(project_name=DEFAULT_CONSUMER)
+    args.executor = "kubernetes"
+    args.chart_version = "0.94.4"
+    args.node = None
+    selection = CHART.ChartSelection(
+        "0.94.4", "19.5.4", "19.5.9-ee", args.chart_version
+    )
+    url = "https://gitlab-charts.s3.amazonaws.com/gitlab-runner-0.94.4.tgz"
+    resolved = CHART.ResolvedRunnerChart(selection, url, "a" * 64)
+    monkeypatch.setattr(
+        CALLBACKS,
+        "select_ready_worker",
+        lambda *args: pytest.fail("the Kubernetes route did not request a worker"),
+    )
+    selected_versions: list[str | None] = []
 
-    The chain composes the shell manager path; the kubernetes executor is
-    forwarded for planning only until the chain workflow delivers it
-    end-to-end.
+    def resolve_chart(_gitlab: object, *, requested: str | None, timeout: float):
+        assert timeout == args.timeout
+        selected_versions.append(requested)
+        return resolved
 
-    :param monkeypatch: Redirect only target and credential resolution.
-    :param apply: Whether the caller confirmed the chain for mutation.
-    :returns: None after checking the mode-gated executor rejection.
-    """
+    monkeypatch.setattr(CALLBACKS, "resolve_runner_chart", resolve_chart)
+    result, _, _ = _sample_chain_plan(
+        args, monkeypatch, tmp_path, capsys, STATUS.PLANNED
+    )
+    chart = result["plan"]["runner"]["chart"]
+    assert selected_versions == ["0.94.4"]
+    assert "selected_node" not in result
+    assert "podman_resources" not in result["plan"]["runner"]
+    assert result["plan"]["runner"]["executor"] == "kubernetes"
+    assert (
+        chart["chart_version"],
+        chart["app_version"],
+        chart["source"],
+        chart["digest"],
+    ) == (
+        "0.94.4",
+        "19.5.4",
+        url,
+        "a" * 64,
+    )
+
+    resolved = replace(resolved, digest="b" * 64)
+    changed, _, _ = _sample_chain_plan(
+        args, monkeypatch, tmp_path, capsys, STATUS.PLANNED
+    )
+    assert changed["plan_digest"] != result["plan_digest"]
+
+
+def test_kubernetes_chain_reuses_manager_helm_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compose the existing Helm deploy and native runner read-back on apply."""
     _mock_chain_targets(monkeypatch)
-    mode_flags = (
-        ["--apply", "--confirm-plan", "sha256:unit"] if apply else ["--live-plan"]
-    )
-    args = READINESS.build_parser().parse_args(
-        [
-            "chain",
-            "--binding",
-            "/unit/target.toml",
-            "--project",
-            "team/build",
-            "--project-name",
-            DEFAULT_CONSUMER,
-            "--namespace",
-            CALLER_NAMESPACE,
-            "--node",
-            NODE,
-            "--executor",
-            "kubernetes",
-            *mode_flags,
-            "--json",
-        ]
-    )
+    args = _args(project_name=DEFAULT_CONSUMER, apply=True)
+    args.executor = "kubernetes"
     action = CHAIN.ImageBuildChainAction(args)
-    if apply:
-        with pytest.raises(ValueError, match="chain_executor_kubernetes_unavailable"):
-            action.prepare(PODMAN.ProbeMode.APPLY)
-    else:
-        action.prepare(PODMAN.ProbeMode.LIVE_PLAN)
+    action.prepare(PODMAN.ProbeMode.APPLY)
+    state = action.state
+    state.manager_action = MANAGER_ACTION.GitLabRunnerManagerAction(args, context=state)
+    callbacks = list(WORKFLOW.workflow(action).callbacks)
+    assert [type(cb.factory(state)).__name__ for cb in callbacks[-2:]] == [
+        "DeployKubernetesManagerChart",
+        "VerifyGitLabRunnerOnline",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -24,6 +24,7 @@ from lib.python.core.gitlab.runner_manager import (
     retain_manager_resources,
 )
 from lib.python.core.gitlab.runner_manager.action import MANAGER_ROLE
+from lib.python.core.gitlab.runner_manager.helm_deploy import resolve_runner_chart
 from lib.python.core.gitlab.runner_manager.workload import resolve_manager_name
 from lib.python.core.json_types import (
     JSONObject,
@@ -37,7 +38,7 @@ from lib.python.core.kubernetes.podman_probe import ProbeMode, select_ready_work
 from lib.python.core.kubernetes.run_scope import RunScope
 from lib.python.core.kubernetes.runner_scope import observe_namespace
 from lib.python.core.runner_identity import NameSource, ResolvedName
-from lib.python.core.runner_options import RUNNER_NAME_LIMIT
+from lib.python.core.runner_options import EXECUTOR_KUBERNETES, RUNNER_NAME_LIMIT
 from lib.python.core.runner_scope import ScopePurpose, ScopeSource
 
 from .model import (
@@ -186,9 +187,18 @@ class ResolveChainPlan(LocalCallback[ImageBuildChainState, ImageBuildChainAction
             action.destination_digest = state.harbor.digest(
                 action.toolbox.repository, action.toolbox.args.tag
             )
-        nodes = state.kubernetes.json("get", "nodes", "-o", "json")
-        selected = select_ready_worker(nodes, action.args.node)
-        state.selected_node = selected.name
+        kube_executor = action.executor == EXECUTOR_KUBERNETES
+        selected = None
+        if not kube_executor or action.args.node is not None:
+            nodes = state.kubernetes.json("get", "nodes", "-o", "json")
+            selected = select_ready_worker(nodes, action.args.node)
+            state.selected_node = selected.name
+        if kube_executor and not conflicts:
+            action.chart_selection = resolve_runner_chart(
+                state.gitlab,
+                requested=getattr(action.args, "chart_version", None),
+                timeout=action.args.timeout,
+            )
         scopes = RunScope.find_all(state.kubernetes, action.manager_scope.run_id)
         if len(scopes) > 1:
             raise ValueError("run_scope_namespace_ambiguous")
@@ -236,13 +246,14 @@ class ResolveChainPlan(LocalCallback[ImageBuildChainState, ImageBuildChainAction
             )
         if action.mode == ProbeMode.APPLY and action.args.confirm_plan != digest:
             raise ValueError("confirm_plan_mismatch_rerun_live_plan")
-        return {
-            "verified": True,
-            "plan_digest": digest,
-            "selected_node": selected.name,
-            "selection": "requested" if action.args.node is not None else "discovered",
-            "node": selected.evidence(),
-        }
+        result: JSONObject = {"verified": True, "plan_digest": digest}
+        if selected is not None:
+            result.update(
+                selected_node=selected.name,
+                selection="requested" if action.args.node is not None else "discovered",
+                node=selected.evidence(),
+            )
+        return result
 
 
 class ConfirmChainManager(LocalCallback[ImageBuildChainState, ImageBuildChainAction]):
@@ -339,14 +350,19 @@ class PrepareRunnerManager(LocalCallback[ImageBuildChainState, ImageBuildChainAc
         """  # noqa: DOC503 - manager preparation propagates existing errors.
         state = self.state
         if not all(
-            hasattr(state, name)
-            for name in ("created_runner_id", "published_image", "selected_node")
+            hasattr(state, name) for name in ("created_runner_id", "published_image")
         ):
+            raise ValueError("manager_upstream_identity_missing")
+        if self.action.executor == EXECUTOR_KUBERNETES:
+            if self.action.chart_selection is None:
+                raise ValueError("manager_upstream_chart_missing")
+        elif state.selected_node is None:
             raise ValueError("manager_upstream_identity_missing")
         args = _manager_args(self.action, state)
         manager = GitLabRunnerManagerAction(args, context=state)
         manager.prepare()
         manager.bind_repository(state.gitlab.access)
+        manager.chart_selection = self.action.chart_selection
         state.manager_action = manager
         return {
             "verified": True,
