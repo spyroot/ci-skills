@@ -809,7 +809,7 @@ def test_required_result_cli_rejects_one_invalid_contract_field(
 ) -> None:
     """Reject a malformed job, workflow, or binding without modifying evidence."""
     _copy_receipts(tmp_path, focused_receipt_baseline)
-    if "smokeChecks" in location:
+    if "requiredSteps" in location or "smokeChecks" in location:
         mode = "emit"
         args = _emit_args("validate", _success_steps("validate"), tmp_path)
     else:

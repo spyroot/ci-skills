@@ -177,7 +177,7 @@ def _discover(
             else ()
         )
         module = _mutant_module(target)
-        names = {f"{module}.{name.rsplit('.', 1)[-1]}" for name in variants}
+        names = {f"{module}.{name}" for name in variants}
         counts[target] = len(names)
         digests[target] = _name_digest(names)
     validate_discovery(targets, counts)

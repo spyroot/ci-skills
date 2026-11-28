@@ -32,6 +32,7 @@ SCHEMA = import_script_module("lib.python.core.schema")
 
 HOST: Final = "gitlab.example.test"
 PROJECT_PATH: Final = "consumer/native-repo"
+MAX_PROJECT_PATH: Final = 1024
 PROJECT_ID: Final = 42
 AGENT_ID: Final = 17
 AGENT_NAME: Final = "consumer-agent"
@@ -1103,7 +1104,7 @@ def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
         ("CI_AGENT_NAME", AGENT_NAME.upper()),
         ("CI_AGENT_NAMESPACE", "a" * 64),
         ("CI_PROJECT_PATH", PROJECT_PATH.replace("/", "-")),
-        ("CI_PROJECT_PATH", PROJECT_PATH + "a" * (1025 - len(PROJECT_PATH))),
+        ("CI_PROJECT_PATH", PROJECT_PATH.ljust(MAX_PROJECT_PATH + 1, "a")),
         ("CI_PROJECT_ID", str(UNSAFE_ID)),
         ("CI_PIPELINE_ID", f"0{PIPELINE_ID}"),
         ("CI_JOB_ID", "0"),
@@ -1155,6 +1156,22 @@ def test_probe_accepts_first_and_last_safe_native_ids(
     artifact = _collect(environment, agent_id=identifier)
     assert artifact["status"] == PASSED
     assert artifact["agent_id"] == artifact["project_id"] == identifier
+
+
+def test_probe_accepts_a_project_path_at_its_length_bound(
+    agent_job: Mapping[str, str], fake_bin: Path
+) -> None:
+    """Preserve a valid project path at the maximum length in its context."""
+    project = PROJECT_PATH.ljust(MAX_PROJECT_PATH, "a")
+    context = f"{project}:{AGENT_NAME}"
+    _fake_kubectl(fake_bin, context)
+    environment = {**agent_job, "CI_PROJECT_PATH": project}
+
+    artifact = _collect(environment)
+
+    SCHEMA.validate_specification(artifact, PROOF_SCHEMA)
+    assert artifact["status"] == PASSED
+    assert artifact["agent_context"] == context
 
 
 @pytest.mark.parametrize("fault", (None, "deadline", "eof-deadline", "no-stdout"))
@@ -1319,6 +1336,11 @@ def _padded(prefix: str, length: int) -> str:
             PROXY_KEPT,
         ),
         (
+            {CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, CLUSTER_UID).replace(r"\n", " ")},
+            IDENTITY_INVALID,
+            PROXY_KEPT,
+        ),
+        (
             {CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, CLUSTER_UID.replace("-", " "))},
             IDENTITY_INVALID,
             PROXY_KEPT,
@@ -1340,6 +1362,7 @@ def _padded(prefix: str, length: int) -> str:
         "over-byte-limit",
         "not-utf8",
         "cluster-namespace-renamed",
+        "space-separated-namespace",
         "uid-with-space",
         "uid-empty",
         "uid-over-length",
@@ -1360,9 +1383,12 @@ def test_probe_blocks_on_a_failed_client_read_or_namespace_identity(
     are not UTF-8, or name another namespace or a malformed UID. The artifact
     keeps the reads that passed before the failure and the producer digests.
     """
+    config = Path(agent_job[KUBECONFIG_VARIABLE])
+    before = config.read_bytes()
     _fake_kubectl(fake_bin, CONTEXT, **replies)
 
     _assert_blocked(_collect(agent_job), code, kept)
+    assert config.read_bytes() == before
 
 
 # Proxy URLs the probe refuses: another scheme, credentials, a query, a fragment,

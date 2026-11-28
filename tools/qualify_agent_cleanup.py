@@ -269,7 +269,10 @@ def observe(
 
 
 def _skill(argv: Sequence[str]) -> Optional[Path]:
-    known = argparse.ArgumentParser(add_help=SKILL_DISCOVERY_ADD_HELP)
+    known = argparse.ArgumentParser(
+        # False and None both disable help during skill discovery.
+        add_help=SKILL_DISCOVERY_ADD_HELP,  # pragma: no mutate
+    )
     known.add_argument(SKILL_OPTION)
     value = known.parse_known_args(argv)[0].skill
     return None if value is None else Path(value).resolve()
