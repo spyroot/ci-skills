@@ -625,7 +625,9 @@ jobs:
         if: always()
         with:
           name: ci-evidence-mutation-focused
-          path: reports
+          path: |
+            reports
+            ${{ env.FOCUSED_WORKSPACE }}/mutants
           if-no-files-found: error
   required-result:
     name: required-result
