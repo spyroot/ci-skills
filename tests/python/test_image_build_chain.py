@@ -701,7 +701,7 @@ def test_chain_plan_requires_only_runner_delivery_inputs(
     assert "probe" not in plan
 
 
-def test_kubernetes_chain_binds_chart_without_selecting_a_podman_worker(
+def test_kubernetes_chain_binds_chart_without_podman_resources(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -716,11 +716,6 @@ def test_kubernetes_chain_binds_chart_without_selecting_a_podman_worker(
     )
     url = "https://gitlab-charts.s3.amazonaws.com/gitlab-runner-0.94.4.tgz"
     resolved = CHART.ResolvedRunnerChart(selection, url, "a" * 64)
-    monkeypatch.setattr(
-        CALLBACKS,
-        "select_ready_worker",
-        lambda *args: pytest.fail("the Kubernetes route did not request a worker"),
-    )
     selected_versions: list[str | None] = []
 
     def resolve_chart(_gitlab: object, *, requested: str | None, timeout: float):
@@ -734,7 +729,7 @@ def test_kubernetes_chain_binds_chart_without_selecting_a_podman_worker(
     )
     chart = result["plan"]["runner"]["chart"]
     assert selected_versions == ["0.94.4"]
-    assert "selected_node" not in result
+    assert result["selected_node"] == NODE
     assert "podman_resources" not in result["plan"]["runner"]
     assert result["plan"]["runner"]["executor"] == "kubernetes"
     assert (
@@ -765,6 +760,7 @@ def test_kubernetes_chain_reuses_manager_helm_delivery(
     args.executor = "kubernetes"
     action = CHAIN.ImageBuildChainAction(args)
     action.prepare(PODMAN.ProbeMode.APPLY)
+    _mock_chain_auth(action, monkeypatch, [])
     state = action.state
     state.manager_action = MANAGER_ACTION.GitLabRunnerManagerAction(args, context=state)
     callbacks = list(WORKFLOW.workflow(action).callbacks)

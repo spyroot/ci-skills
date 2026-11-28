@@ -187,13 +187,10 @@ class ResolveChainPlan(LocalCallback[ImageBuildChainState, ImageBuildChainAction
             action.destination_digest = state.harbor.digest(
                 action.toolbox.repository, action.toolbox.args.tag
             )
-        kube_executor = action.executor == EXECUTOR_KUBERNETES
-        selected = None
-        if not kube_executor or action.args.node is not None:
-            nodes = state.kubernetes.json("get", "nodes", "-o", "json")
-            selected = select_ready_worker(nodes, action.args.node)
-            state.selected_node = selected.name
-        if kube_executor and not conflicts:
+        nodes = state.kubernetes.json("get", "nodes", "-o", "json")
+        selected = select_ready_worker(nodes, action.args.node)
+        state.selected_node = selected.name
+        if action.executor == EXECUTOR_KUBERNETES and not conflicts:
             action.chart_selection = resolve_runner_chart(
                 state.gitlab,
                 requested=getattr(action.args, "chart_version", None),
@@ -246,14 +243,13 @@ class ResolveChainPlan(LocalCallback[ImageBuildChainState, ImageBuildChainAction
             )
         if action.mode == ProbeMode.APPLY and action.args.confirm_plan != digest:
             raise ValueError("confirm_plan_mismatch_rerun_live_plan")
-        result: JSONObject = {"verified": True, "plan_digest": digest}
-        if selected is not None:
-            result.update(
-                selected_node=selected.name,
-                selection="requested" if action.args.node is not None else "discovered",
-                node=selected.evidence(),
-            )
-        return result
+        return {
+            "verified": True,
+            "plan_digest": digest,
+            "selected_node": selected.name,
+            "selection": "requested" if action.args.node is not None else "discovered",
+            "node": selected.evidence(),
+        }
 
 
 class ConfirmChainManager(LocalCallback[ImageBuildChainState, ImageBuildChainAction]):
