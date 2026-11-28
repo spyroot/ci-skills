@@ -130,7 +130,7 @@ def read_instance_version(gitlab: GitLabService) -> str:
     :returns: Raw ``/api/v4/version`` value such as ``18.5.2-ee``.
     :raises ActionError: The response has no readable version string.
     :raises GitLabAPIError: The native version read fails.
-    """
+    """  # noqa: DOC503 - The bound API client propagates GitLabAPIError.
     document = gitlab.api.get_json(gitlab.session, "version")
     version = (
         json_string(document.get("version")) if isinstance(document, Mapping) else ""
@@ -207,7 +207,7 @@ def resolve_runner_chart(
     :raises ActionError: The instance version response is unreadable.
     :raises ChartSelectionError: No chart satisfies the requested or derived rule.
     :raises HelmError: The index cannot be read or its archive entry is invalid.
-    """
+    """  # noqa: DOC502 - Shared selection helpers propagate the declared errors.
     version = read_instance_version(gitlab)
     entries = read_chart_index(repository, timeout=timeout)
     selection = select_chart_version(version, entries, requested)
@@ -585,7 +585,7 @@ class RunnerTokenSecret:
 
         :returns: Whether deletion was necessary.
         :raises KubernetesError: Ownership or absence verification failed.
-        """
+        """  # noqa: DOC502 - The shared resource scope propagates KubernetesError.
         return self._scope.resources(self._service).delete(_SECRET_KIND, self.name)
 
 
@@ -623,7 +623,7 @@ def wait_for_running_jobs(
     :raises ActionError: Running jobs remain when the deadline elapses, or a
         provider job response is malformed.
     :raises GitLabAPIError: The native job reads fail.
-    """
+    """  # noqa: DOC503 - The shared provider reader propagates GitLabAPIError.
     deadline = time.monotonic() + timeout
     while True:
         document = gitlab.api.get_json(
@@ -714,7 +714,7 @@ class SelectManagerChart(_ManagerStateAccess, K8SCallback[GitLabRunnerManagerAct
         :raises ChartSelectionError: No chart satisfies the requested or derived rule.
         :raises HelmError: The chart index or archive entry is invalid.
         :raises GitLabAPIError: The instance version read fails.
-        """  # noqa: DOC503 - Shared chart resolution propagates declared errors.
+        """  # noqa: DOC502 - Shared chart resolution propagates declared errors.
         workflow = self.workflow
         _require_kubernetes_executor(workflow)
         requested = getattr(workflow.args, "chart_version", None)

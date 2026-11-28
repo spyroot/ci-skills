@@ -34,6 +34,26 @@ class ChartSelection:
     :param app_version: Chart ``appVersion`` paired with the selection.
     :param gitlab_version: Raw ``/api/v4/version`` value read from the instance.
     :param requested: Caller override, or absence when selection derived it.
+
+    .. attribute :: chart_version
+        :type: str
+
+        Exact chart version selected for install.
+
+    .. attribute :: app_version
+        :type: str
+
+        Chart ``appVersion`` paired with the selection.
+
+    .. attribute :: gitlab_version
+        :type: str
+
+        Raw ``/api/v4/version`` value read from the instance.
+
+    .. attribute :: requested
+        :type: Optional[str]
+
+        Caller override, or absence when selection derived it.
     """
 
     chart_version: str
@@ -48,6 +68,16 @@ class ChartArchive:
 
     :param url: Approved HTTPS archive URL served by the chart repository.
     :param digest: Archive SHA-256 digest as lowercase hexadecimal.
+
+    .. attribute :: url
+        :type: str
+
+        Approved HTTPS archive URL served by the chart repository.
+
+    .. attribute :: digest
+        :type: str
+
+        Archive SHA-256 digest as lowercase hexadecimal.
     """
 
     url: str
@@ -61,6 +91,21 @@ class ResolvedRunnerChart:
     :param selection: Version rule outcome bound to the instance version.
     :param url: Approved HTTPS archive URL served by the chart repository.
     :param digest: Archive SHA-256 digest as lowercase hexadecimal.
+
+    .. attribute :: selection
+        :type: ChartSelection
+
+        Version rule outcome bound to the instance version.
+
+    .. attribute :: url
+        :type: str
+
+        Approved HTTPS archive URL served by the chart repository.
+
+    .. attribute :: digest
+        :type: str
+
+        Archive SHA-256 digest as lowercase hexadecimal.
     """
 
     selection: ChartSelection
