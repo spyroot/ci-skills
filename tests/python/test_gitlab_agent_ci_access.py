@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import pytest
 import yaml
-from conftest import import_script_module
+from conftest import REPO_ROOT, import_script_module
 
 CI_ACCESS = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access")
 PROOF = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_proof")
@@ -378,8 +378,12 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
 
 def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
     """Verify trusts the installed kit bytes at the paths the consumer stages."""
+    kit = KIT
+    if REPO_ROOT.name == "mutants" and "MUTANT_UNDER_TEST" in os.environ:
+        # Use the checkout bytes as data while exercising the instrumented reader.
+        kit = REPO_ROOT.parent / KIT.relative_to(REPO_ROOT)
     files = tuple(
-        (key, path, (KIT / INSTALLED[path]).read_bytes())
+        (key, path, (kit / INSTALLED[path]).read_bytes())
         for key, path in zip(PRODUCER_KEYS, (DEFINITION, PROBE, LIBRARY), strict=True)
     )
     expected = {
@@ -387,7 +391,7 @@ def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
         for key, path, content in files
     }
 
-    assert dict(CI_ACCESS.staged_producers()) == expected
+    assert dict(CI_ACCESS.staged_producers(kit)) == expected
 
 
 @pytest.mark.parametrize("missing", tuple(INSTALLED.values()))
@@ -520,7 +524,8 @@ def test_verify_refuses_when_the_installed_library_is_unreadable(
     expected, baseline = valid_wire
     wire = json.loads(baseline)
     service, api, _, _ = _bound_service(wire)
-    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", tmp_path / LIBRARY)
+    missing_library = tmp_path / "removed-install" / LIBRARY
+    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", missing_library)
 
     with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
         CI_ACCESS.verify_ci_access(service, wire[PICKED_URL], expected)

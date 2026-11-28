@@ -29,6 +29,8 @@ WORKFLOW: Final = ".github/workflows/validate.yml"
 PIPELINE_TEST: Final = "tests/python/test_gitlab_pipeline.py"
 PIPELINES: Final = "ci-skills/lib/python/core/gitlab/gitlab_pipelines.py"
 SCOPE_SOURCE: Final = "tools/skillkit/mutation_scope.py"
+REQUIRED_RESULT: Final = "tools/ci_required_result.py"
+REQUIRED_RESULT_TEST: Final = "tests/python/test_ci_required_result.py"
 RELOCATED_TEST: Final = "docs/authority-example.md"
 POLICY: Final = MappingProxyType(
     {
@@ -83,7 +85,12 @@ def test_scope_rejects_unknown_test_ownership() -> None:
 
 @pytest.mark.parametrize(
     ("changed", "expected"),
-    ((PIPELINE_TEST, PIPELINES), (SCOPE_SOURCE, SCOPE_SOURCE)),
+    (
+        (PIPELINE_TEST, PIPELINES),
+        (SCOPE_SOURCE, SCOPE_SOURCE),
+        (REQUIRED_RESULT, REQUIRED_RESULT),
+        (REQUIRED_RESULT_TEST, REQUIRED_RESULT),
+    ),
 )
 def test_real_scope_includes_test_only_and_reusable_tool_owners(
     tmp_path: Path, changed: str, expected: str
@@ -93,7 +100,7 @@ def test_real_scope_includes_test_only_and_reusable_tool_owners(
     changes.write_text(json.dumps({"changed": [changed]}), encoding="utf-8")
     _config, _changed, evidence = _resolver()._load_scope(changes)
     assert expected in evidence["selected_targets"]
-    if changed == PIPELINE_TEST:
+    if changed != SCOPE_SOURCE:
         assert evidence["selected_targets"] == [expected]
 
 

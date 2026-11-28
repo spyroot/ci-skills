@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from conftest import REPO_ROOT, load_module
 
-GATE = load_module("ci_required_result", REPO_ROOT / "tools" / "ci_required_result.py")
+GATE = load_module(
+    "tools.ci_required_result", REPO_ROOT / "tools" / "ci_required_result.py"
+)
 CONTRACT_ROOT = REPO_ROOT
 COMMIT = "a" * 40
 PIPELINE_ID = "regression-pipeline"
