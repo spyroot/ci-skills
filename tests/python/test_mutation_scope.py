@@ -24,7 +24,6 @@ TARGETS: Final = (AUTHORITY, ACCESS)
 AUTHORITY_TEST: Final = "tests/python/test_gitlab_agent_authority.py"
 ACCESS_TEST: Final = "tests/python/test_gitlab_agent_ci_access.py"
 SHARED_TEST: Final = "tests/python/conftest.py"
-UNMAPPED_TEST: Final = "tests/python/test_new_behavior.py"
 CONFIG: Final = "pyproject.toml"
 WORKFLOW: Final = ".github/workflows/validate.yml"
 PIPELINE_TEST: Final = "tests/python/test_gitlab_pipeline.py"
@@ -46,6 +45,7 @@ KILLED_RESULTS: Final = (
     f"    {RESULT_MODULE}.x_read__mutmut_1: killed\n",
     f"    {RESULT_MODULE}.x_read__mutmut_2: killed\n",
 )
+IMPORT_BINDINGS: Final = (("ci-skills/lib", "lib"), ("tools/skillkit", "skillkit"))
 FIXTURE_PROFILE: Final = f"""[tool.ci-skills.focused-mutation]
 targets = {json.dumps(TARGETS)}
 shared_paths = []
@@ -101,13 +101,34 @@ def test_scope_selects_sorted_targets_or_explains_inapplicability(
     assert json.loads(json.dumps(evidence)) == evidence
 
 
-def test_scope_rejects_unknown_test_ownership() -> None:
-    """Preserve test-only mutation coverage when a test has no declared owner."""
+@pytest.mark.parametrize(
+    ("field", "replacement", "reason"),
+    (
+        ("test_owners", (), "invalid_mutation_ownership"),
+        ("shared_paths", CONFIG, "invalid_mutation_ownership"),
+        (
+            "test_owners",
+            MappingProxyType({ACCESS_TEST: TARGETS}),
+            f"missing_test_owner:{AUTHORITY_TEST}",
+        ),
+    ),
+    ids=("owner-map", "shared-list", "unowned-test"),
+)
+def test_scope_rejects_one_invalid_ownership_invariant(
+    field: str, replacement: object, reason: str
+) -> None:
+    """Reject an independently invalid input without altering its declarations."""
     resolver = _resolver()
-    with pytest.raises(
-        resolver.ScopeError, match=f"missing_test_owner:{UNMAPPED_TEST}"
-    ):
-        resolver.resolve_scope(POLICY, (UNMAPPED_TEST,), TARGETS)
+    policy = {**POLICY, field: replacement}
+    snapshot = dict(policy)
+
+    with pytest.raises(resolver.ScopeError, match=re.escape(reason)):
+        resolver.resolve_scope(policy, (AUTHORITY_TEST,), TARGETS)
+
+    assert policy == snapshot
+    assert resolver.resolve_scope(POLICY, (AUTHORITY_TEST,), TARGETS)[
+        "selected_targets"
+    ] == [AUTHORITY]
 
 
 @pytest.mark.parametrize(
@@ -172,23 +193,39 @@ shared_paths = []
     assert selection["applicable"] is renamed
 
 
-def test_scratch_copies_preserve_installed_and_import_paths(tmp_path: Path) -> None:
+@pytest.mark.parametrize("existing_roots", (False, True))
+def test_scratch_copies_preserve_installed_and_import_paths(
+    tmp_path: Path, existing_roots: bool
+) -> None:
     """Prove Mutmut can scan packages and consumers see instrumented bytes."""
     (tmp_path / "lib/bash").mkdir(parents=True)
-    (tmp_path / "ci-skills/lib").mkdir(parents=True)
-    (tmp_path / "tools/skillkit").mkdir(parents=True)
-    for source in _resolver().IMPORT_ROOTS:
-        (tmp_path / source / "evidence.py").write_bytes(b"original")
+    sandbox = tmp_path / "mutants"
+    if existing_roots:
+        (sandbox / "src").mkdir(parents=True)
+        (tmp_path / "src").mkdir()
+    for source, _alias in IMPORT_BINDINGS:
+        root = tmp_path / source
+        (root / "__pycache__").mkdir(parents=True)
+        (root / "evidence.py").write_bytes(b"original")
+        (root / "alias.py").symlink_to("evidence.py")
+        (root / "stale.pyc").touch()
+        if existing_roots:
+            (sandbox / source).mkdir(parents=True)
     resolver = _resolver()
     resolver._bind_import_roots(tmp_path)
 
-    for source, alias in resolver.IMPORT_ROOTS.items():
-        staged = resolver.MUTMUT_SOURCE_ROOT / alias
-        assert not (tmp_path / staged).is_symlink()
-        assert (tmp_path / staged / "evidence.py").read_bytes() == b"original"
-        instrumented = tmp_path / "mutants" / staged / "evidence.py"
+    for source, alias in IMPORT_BINDINGS:
+        staged = Path("src", alias)
+        source_copy = tmp_path / staged
+        assert not source_copy.is_symlink()
+        assert (source_copy / "evidence.py").read_bytes() == b"original"
+        assert (source_copy / "alias.py").readlink() == Path("evidence.py")
+        assert not (source_copy / "__pycache__").exists()
+        assert not (source_copy / "stale.pyc").exists()
+        assert (sandbox / staged).readlink() == Path("..", source)
+        instrumented = sandbox / staged / "evidence.py"
         instrumented.write_bytes(b"instrumented")
-        installed = tmp_path / "mutants" / source / instrumented.name
+        installed = sandbox / source / instrumented.name
         assert installed.read_bytes() == b"instrumented"
         assert instrumented.resolve() == installed
     assert (tmp_path / "lib/bash").is_dir()
@@ -236,11 +273,15 @@ def test_focused_selection_rejects_dangling_deselect_without_editing_inputs() ->
 
 
 @pytest.mark.parametrize(
-    ("changed", "target", "tests"),
+    ("changed", "target", "tests", "missing"),
     (
-        pytest.param(AUTHORITY_TEST, AUTHORITY, (AUTHORITY_TEST,), id="owned-test"),
-        pytest.param(ACCESS, ACCESS, BROAD_SELECTION, id="broad-fallback"),
-        pytest.param("README.md", None, (), id="not-applicable"),
+        pytest.param(
+            AUTHORITY_TEST, AUTHORITY, (AUTHORITY_TEST,), None, id="owned-test"
+        ),
+        pytest.param(ACCESS, ACCESS, BROAD_SELECTION, None, id="broad-fallback"),
+        pytest.param("README.md", None, (), None, id="not-applicable"),
+        pytest.param(AUTHORITY_TEST, AUTHORITY, (), "source", id="missing-source"),
+        pytest.param(AUTHORITY_TEST, AUTHORITY, (), "profile", id="invalid-profile"),
     ),
 )
 def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
@@ -250,6 +291,7 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     changed: str,
     target: str | None,
     tests: tuple[str, ...],
+    missing: str | None,
 ) -> None:
     """Prepare a focused checkout without changing the source configuration."""
     from mutmut.mutation import file_mutation
@@ -268,8 +310,16 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     (workspace / "tools/skillkit").mkdir(parents=True)
     profile = workspace / CONFIG
     profile.write_bytes(original.read_bytes())
+    if missing == "source":
+        (workspace / AUTHORITY).unlink()
+    elif missing == "profile":
+        profile.write_text(
+            FIXTURE_PROFILE.replace("[tool.mutmut]", "[tool.other]"), encoding="utf-8"
+        )
     changes = tmp_path / "changes.json"
     changes.write_text(json.dumps({"changed": [changed]}), encoding="utf-8")
+    profile_before = profile.read_bytes()
+    changes_before = changes.read_bytes()
     discovery: list[tuple[str, str]] = []
 
     def generate(name: str, source: str) -> SimpleNamespace:
@@ -283,19 +333,38 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     monkeypatch.setattr(file_mutation, "mutate_file_contents", generate)
     monkeypatch.setattr(resolver, "version", version)
 
-    assert (
-        resolver.main(
-            ["prepare", "--changes", str(changes), "--workspace", str(workspace)]
-        )
-        == 0
+    status = resolver.main(
+        ["prepare", "--changes", str(changes), "--workspace", str(workspace)]
     )
-    result = json.loads(capsys.readouterr().out)
+    streams = capsys.readouterr()
+    assert changes.read_bytes() == changes_before
+    assert original.read_text(encoding="utf-8") == FIXTURE_PROFILE
+    if missing is not None:
+        reason = (
+            f"zero_mutants:{AUTHORITY}"
+            if missing == "source"
+            else "cannot_configure_mutmut_scope"
+        )
+        assert status == 1
+        assert streams.out == ""
+        assert streams.err == f"Focused mutation blocked: {reason}\n"
+        assert profile.read_bytes() == profile_before
+        if missing == "source":
+            assert discovery == []
+            assert not (workspace / "src").exists()
+        return
+
+    assert status == 0
+    assert streams.err == ""
+    result = json.loads(streams.out)
     assert result["changed"] == [changed]
     assert result["mutmut_version"] == FIXTURE_VERSION
-    assert original.read_text(encoding="utf-8") == FIXTURE_PROFILE
+    assert isinstance(result["reason"], str) and result["reason"].strip()
     if target is None:
         assert result["applicable"] is False
         assert result["selected_targets"] == []
+        assert "discovery" not in result
+        assert "baseline_tests" not in result
         assert discovery == []
         assert profile.read_bytes() == original.read_bytes()
         return
@@ -305,7 +374,9 @@ def test_prepare_cli_discovers_targets_and_configures_only_the_scratch_copy(
     assert result["discovery"] == {target: 2}
     assert result["baseline_tests"] == list(tests)
     assert discovery == [(target, FIXTURE_SOURCE)]
-    focused = tomllib.loads(profile.read_text(encoding="utf-8"))["tool"]["mutmut"]
+    prepared = tomllib.loads(profile.read_text(encoding="utf-8"))["tool"]
+    assert prepared["ci-skills"] == tomllib.loads(FIXTURE_PROFILE)["tool"]["ci-skills"]
+    focused = prepared["mutmut"]
     assert focused["source_paths"] == ["src"]
     assert focused["only_mutate"] == [f"src/{target.removeprefix('ci-skills/')}"]
     expected = (*tests, *BROAD_SELECTION[1:]) if target == AUTHORITY else tests
@@ -345,15 +416,20 @@ def test_old_test_path_keeps_owner_after_delete_or_rename(
 
 
 @pytest.mark.parametrize(
-    "invalid_count", (pytest.param(0, id="zero"), pytest.param(-1, id="negative"))
+    "invalid_count", (0, -1, True, None), ids=("zero", "negative", "boolean", "missing")
 )
 def test_discovery_rejects_one_empty_target_before_mutation(
-    invalid_count: int,
+    invalid_count: int | None,
 ) -> None:
     """Reject an empty owner despite valid discovery for another owner."""
     resolver = _resolver()
     baseline = MappingProxyType({AUTHORITY: 2, ACCESS: 3})
-    counts = {**baseline, AUTHORITY: invalid_count}
+    counts = dict(baseline)
+    if invalid_count is None:
+        del counts[AUTHORITY]
+    else:
+        counts[AUTHORITY] = invalid_count
+    before = dict(counts)
     invocations: list[list[str]] = []
 
     assert resolver.validate_discovery(list(TARGETS), baseline) == list(TARGETS)
@@ -362,7 +438,7 @@ def test_discovery_rejects_one_empty_target_before_mutation(
         invocations.append(resolver.validate_discovery(list(TARGETS), counts))
 
     assert invocations == []
-    assert counts == {AUTHORITY: invalid_count, ACCESS: 3}
+    assert counts == before
     assert dict(baseline) == {AUTHORITY: 2, ACCESS: 3}
 
 
@@ -423,6 +499,11 @@ def test_verify_cli_reports_complete_results_and_exit_status(
     (
         pytest.param(KILLED_RESULTS[0], "invalid_mutation_result", id="duplicate"),
         pytest.param("", "incomplete_mutation_results", id="missing"),
+        pytest.param(
+            KILLED_RESULTS[1].replace(": ", ":"),
+            "invalid_mutation_result",
+            id="malformed-separator",
+        ),
         pytest.param(
             KILLED_RESULTS[1].replace(RESULT_MODULE, "unselected.module"),
             "invalid_mutation_result",

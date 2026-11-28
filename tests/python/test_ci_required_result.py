@@ -14,6 +14,7 @@ from collections.abc import Mapping, MutableMapping
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -28,6 +29,19 @@ PIPELINE_ID = "regression-pipeline"
 RUNNER_DIGEST = "sha256:" + "b" * 64
 FOCUSED_RECEIPT: Final = Path("ci/mutation-focused.json")
 MUTATION_STEP: Final = "mutation"
+JUNIT_SINGLE: Final = "suite.xml"
+JUNIT_NESTED: Final = "suites.xml"
+TAP_REPORT: Final = "suite.tap"
+TEST_REPORTS: Final = MappingProxyType(
+    {
+        JUNIT_SINGLE: '<testsuite tests="3" skipped="0"/>',
+        JUNIT_NESTED: (
+            '<testsuites><testsuite tests="1" skipped="0"/>'
+            '<testsuite name="other" tests="3"/></testsuites>'
+        ),
+        TAP_REPORT: "1..1\nok 1 - native fixture\n",
+    }
+)
 
 
 if TYPE_CHECKING:
@@ -116,6 +130,17 @@ def _success_steps(job: str) -> Mapping[str, str]:
     """
     record = GATE._inventory(_emit_args(job, {}, Path("unused")).inventory)[job]
     return {step: "success" for step in record["requiredSteps"]}
+
+
+def _emit_with_test_reports(root: Path) -> argparse.Namespace:
+    """Copy the valid reports and create one focused emission invocation."""
+    for name, content in TEST_REPORTS.items():
+        (root / name).write_text(content, encoding="utf-8")
+    job = FOCUSED_RECEIPT.stem
+    args = _emit_args(job, _success_steps(job), root / "reports")
+    args.junit = [root / JUNIT_SINGLE, root / JUNIT_NESTED]
+    args.tap = [root / TAP_REPORT]
+    return args
 
 
 def _complete_predecessors(output: Path) -> None:
@@ -208,22 +233,28 @@ def test_complete_required_evidence_aggregates_only_when_every_job_matches(
 
 @pytest.mark.parametrize("dry_run", (False, True), ids=("write", "dry-run"))
 def test_emit_cli_validates_receipts_with_or_without_writing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dry_run: bool,
 ) -> None:
     """Validate the same successful evidence in emit and dry-run modes."""
     job = FOCUSED_RECEIPT.stem
     steps = _success_steps(job)
-    reports = tmp_path / "reports"
-    args = _emit_args(job, steps, reports)
+    args = _emit_with_test_reports(tmp_path)
+    reports = args.output_dir
     args.dry_run = dry_run
-    junit = tmp_path / "suite.xml"
-    tap = tmp_path / "suite.tap"
-    junit.write_text('<testsuite tests="1" skipped="0"/>', encoding="utf-8")
-    tap.write_text("1..1\nok 1 - native fixture\n", encoding="utf-8")
-    args.junit = [junit]
-    args.tap = [tap]
+    args.log_format = "json"
 
     assert _run_cli("emit", args, monkeypatch) == 0
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [(event["event"], event["result"]) for event in events] == [
+        ("start", "PASS"),
+        ("finish", "PASS"),
+    ]
+    assert all(event["component"] == "ci_required_result" for event in events)
+    assert all(event["operation"] == "emit" for event in events)
+    assert all(event["mode"] == ("dry_run" if dry_run else "live") for event in events)
     if dry_run:
         assert not reports.exists()
         return
@@ -236,8 +267,79 @@ def test_emit_cli_validates_receipts_with_or_without_writing(
         assert record["runner_digest"] == RUNNER_DIGEST
         assert record["status"] == "passed"
         assert record["skipped_required_tests"] == 0
+        assert record["warnings"] == 0
+        assert record["evidence_sanitized"] is True
     ci_result = json.loads((reports / FOCUSED_RECEIPT).read_bytes())
     assert ci_result["step_results"] == steps
+    assert ci_result["blocking_reasons"] == []
+    assert ci_result["cleanup"] == {"status": "passed", "remaining": []}
+
+
+@pytest.mark.parametrize(
+    ("name", "replacement", "count", "reason"),
+    (
+        (JUNIT_SINGLE, TEST_REPORTS[JUNIT_SINGLE].replace('"0"', '"2"'), 2, ""),
+        (
+            JUNIT_NESTED,
+            TEST_REPORTS[JUNIT_NESTED].replace(
+                'name="other"', 'name="other" skipped="3"'
+            ),
+            3,
+            "",
+        ),
+        (
+            TAP_REPORT,
+            TEST_REPORTS[TAP_REPORT].rstrip() + " # SkIp unavailable\n",
+            1,
+            "",
+        ),
+        (JUNIT_SINGLE, "<testsuite", None, "junit_unreadable"),
+        (JUNIT_SINGLE, None, None, "junit_unreadable"),
+        (TAP_REPORT, None, None, "tap_unreadable"),
+    ),
+    ids=(
+        "junit-suite",
+        "junit-suites",
+        "tap-skip",
+        "bad-xml",
+        "missing-xml",
+        "missing-tap",
+    ),
+)
+def test_emit_cli_rejects_one_invalid_test_report_and_preserves_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    replacement: str | None,
+    count: int | None,
+    reason: str,
+) -> None:
+    """Require every selected test to run and every declared report to be readable."""
+    args = _emit_with_test_reports(tmp_path)
+    path = tmp_path / name
+    if replacement is None:
+        path.unlink()
+    else:
+        path.write_text(replacement, encoding="utf-8")
+    inputs = tuple(p for p in (*args.junit, *args.tap) if p.exists())
+    snapshot = tuple(p.read_bytes() for p in inputs)
+
+    exit_code = _run_cli("emit", args, monkeypatch)
+
+    if count is None:
+        assert exit_code == 2
+        assert f"{reason}:{path}" in capsys.readouterr().err
+        assert not args.output_dir.exists()
+    else:
+        assert exit_code == 1
+        record = json.loads((args.output_dir / FOCUSED_RECEIPT).read_bytes())
+        assert record["status"] == "failed"
+        assert record["skipped_required_tests"] == count
+        assert record["blocking_reasons"] == [f"skipped_required_tests:{count}"]
+    assert tuple(p.read_bytes() for p in inputs) == snapshot
+    if replacement is None:
+        assert not path.exists()
 
 
 def test_emit_rejects_missing_required_step(tmp_path: Path) -> None:
@@ -342,9 +444,25 @@ class FocusedReceiptChange(StrEnum):
 
     MISSING_RECEIPT = "missing-receipt"
     STALE_SHA = "stale-sha"
+    STALE_STANDARDS = "stale-standards"
+    STALE_PIPELINE = "stale-pipeline"
+    STALE_RUNNER = "stale-runner"
+    STALE_ARTIFACT = "stale-artifact"
     FAILED_STATUS = "failed-status"
     MISSING_STEP = "missing-step"
     FAILED_STEP = "failed-step"
+    UNSANITIZED = "unsanitized"
+
+
+STALE_IDENTITY: Final = MappingProxyType(
+    {
+        FocusedReceiptChange.STALE_SHA: ("commit", "d" * 40),
+        FocusedReceiptChange.STALE_STANDARDS: ("standards_revision", "d" * 40),
+        FocusedReceiptChange.STALE_PIPELINE: ("pipeline_id", "old-pipeline"),
+        FocusedReceiptChange.STALE_RUNNER: ("runner_digest", "sha256:" + "d" * 64),
+        FocusedReceiptChange.STALE_ARTIFACT: ("artifact_digest", "sha256:" + "d" * 64),
+    }
+)
 
 
 def _receipt_bytes(root: Path) -> tuple[tuple[Path, bytes], ...]:
@@ -354,6 +472,14 @@ def _receipt_bytes(root: Path) -> tuple[tuple[Path, bytes], ...]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     )
+
+
+def _copy_receipts(root: Path, evidence: tuple[tuple[Path, bytes], ...]) -> None:
+    """Restore a frozen receipt snapshot into a case-local directory."""
+    for relative, content in evidence:
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
 
 
 @pytest.fixture(scope="module")
@@ -367,6 +493,48 @@ def focused_receipt_baseline(
     return _receipt_bytes(root)
 
 
+@pytest.mark.parametrize(
+    ("mode", "missing"),
+    (
+        ("emit", "inventory"),
+        ("emit", "binding"),
+        ("emit", "commit"),
+        ("emit", "pipeline_id"),
+        ("emit", "runner_digest"),
+        ("emit", "job"),
+        ("emit", "step_results"),
+        ("emit", "output_dir"),
+        ("aggregate", "job"),
+        ("aggregate", "workflow"),
+        ("aggregate", "input_dir"),
+    ),
+)
+def test_cli_rejects_one_missing_required_argument_before_using_evidence(
+    tmp_path: Path,
+    focused_receipt_baseline: tuple[tuple[Path, bytes], ...],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    missing: str,
+) -> None:
+    """Require explicit inputs before processing or writing any evidence."""
+    if mode == "emit":
+        baseline = _emit_with_test_reports(tmp_path)
+    else:
+        _copy_receipts(tmp_path, focused_receipt_baseline)
+        baseline = _aggregate_args(tmp_path)
+    args = argparse.Namespace(**vars(baseline))
+    delattr(args, missing)
+    before = _receipt_bytes(tmp_path)
+
+    with pytest.raises(SystemExit) as rejected:
+        _run_cli(mode, args, monkeypatch)
+
+    assert rejected.value.code == 2
+    assert "--" + missing.replace("_", "-") in capsys.readouterr().err
+    assert _receipt_bytes(tmp_path) == before
+
+
 @pytest.mark.parametrize("change", FocusedReceiptChange)
 def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
     tmp_path: Path,
@@ -376,19 +544,22 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Reject one bad focused invariant while preserving all input evidence."""
-    for relative, content in focused_receipt_baseline:
-        target = tmp_path / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
+    _copy_receipts(tmp_path, focused_receipt_baseline)
     receipt = tmp_path / FOCUSED_RECEIPT
     assert receipt.is_file(), "the focused job must emit a CI receipt"
 
     if change is FocusedReceiptChange.MISSING_RECEIPT:
         receipt.unlink()
-    elif change is FocusedReceiptChange.STALE_SHA:
-        _alter(receipt, "commit", "d" * 40)
+        code, reason = 2, "unreadable_evidence"
+    elif change in STALE_IDENTITY:
+        _alter(receipt, *STALE_IDENTITY[change])
+        code, reason = 1, "identity_mismatch"
     elif change is FocusedReceiptChange.FAILED_STATUS:
         _alter(receipt, "status", "failed")
+        code, reason = 1, "not_passed"
+    elif change is FocusedReceiptChange.UNSANITIZED:
+        _alter(receipt, "evidence_sanitized", False)
+        code, reason = 2, "ci_schema_invalid:$.evidence_sanitized"
     else:
         steps = json.loads(receipt.read_bytes())["step_results"]
         if change is FocusedReceiptChange.MISSING_STEP:
@@ -396,11 +567,19 @@ def test_aggregate_rejects_invalid_focused_receipt_without_rewriting_inputs(
         else:
             steps[MUTATION_STEP] = "failure"
         _alter(receipt, "step_results", steps)
+        code, reason = 1, "required_steps_not_passed"
 
     before = _receipt_bytes(tmp_path)
-    if change is FocusedReceiptChange.MISSING_RECEIPT:
-        assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 2
-        assert "unreadable_evidence" in capsys.readouterr().err
-    else:
-        assert _run_cli("aggregate", _aggregate_args(tmp_path), monkeypatch) == 1
+    args = _aggregate_args(tmp_path)
+    args.log_format = "json"
+    assert _run_cli("aggregate", args, monkeypatch) == code
+    diagnostics = capsys.readouterr().err.splitlines()
+    assert any(reason in line for line in diagnostics if not line.startswith("{"))
+    terminal = json.loads(diagnostics[-1])
+    assert terminal["operation"] == "aggregate"
+    assert terminal["event"] == "finish"
+    assert terminal["result"] == "BLOCKED"
+    assert terminal["error_class"] == (
+        "evidence_invalid" if code == 2 else "required_result_failed"
+    )
     assert _receipt_bytes(tmp_path) == before
