@@ -379,8 +379,8 @@ The result's `trace_artifact` points to that file; smoke reports link the artifa
 
 - [Verify configured access](ci-skills/bin/access_check.py) (`access_check.py`): check configured GitLab, Kubernetes,
   Harbor, and optional GitHub (`--publication`) authorities and read back identities.
-- [Check GitLab access](ci-skills/bin/gitlab_access.py) (`gitlab_access.py`): identify the effective credential source
-  and read back the selected project or group.
+- [Check GitLab access](ci-skills/bin/gitlab_access.py) (`gitlab_access.py`: `check`): identify the effective
+  credential source and read back the selected project or group.
 - [Inspect pipelines](ci-skills/bin/gitlab_pipeline.py) (`gitlab_pipeline.py`: `get`, `start`, `watch`) and
   [jobs](ci-skills/bin/gitlab_job.py) (`gitlab_job.py`: `get`, `list`): read status, stage progress, runner details,
   and bounded traces; search within a job trace.

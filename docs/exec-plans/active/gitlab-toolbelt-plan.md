@@ -29,9 +29,9 @@ review checkpoint. Code, tests, manifest, result shape, and user instructions la
   [chain receipt](../../../tests/acceptance/evidence/image-build-chain/96602b5/chain-receipt.json),
   [runner read-back](../../../tests/acceptance/evidence/image-build-chain/96602b5/runner-readback.json),
   [consumer job](../../../tests/acceptance/evidence/image-build-chain/96602b5/consumer-job.json)).
-- [x] Record remaining runner configuration gaps: `bind-project` (`locked`) and `list --filter paused|active`
-  (`paused` read/filter) exist in `gitlab_runner.py`, while `paused` toggle on create, `run-untagged`, and
-  `maximum-timeout` remain explicitly recorded open gaps (tracked in [tech-debt-tracker](../tech-debt-tracker.md)).
+- [ ] Close remaining `gitlab_runner.py create` configuration gaps (`paused` toggle on create, `run-untagged`,
+  and `maximum-timeout`; `bind-project`/`locked` and `list --filter paused|active` are delivered, and open
+  gaps are tracked in [tech-debt-tracker](../tech-debt-tracker.md)).
 
 ## Surprises & Discoveries
 
