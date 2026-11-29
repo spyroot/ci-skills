@@ -1,7 +1,7 @@
 # CI-Skills Open PR Integration
 
 Date: 2026-11-28
-Status: In progress — CP4 (#173), CP5 (#164), #185 (57accb0) merged 2026-11-29; Phase 0 docs PR active; CP1 in flight
+Status: In progress — #173, #164, #185, #187 (8cdc6c3) merged 2026-11-29; Phase 0 docs PR active; CP1 in flight
 
 ## Progress log
 
@@ -15,19 +15,21 @@ Status: In progress — CP4 (#173), CP5 (#164), #185 (57accb0) merged 2026-11-29
   zero-digest docs reconciliation PR reconciles `docs/plans/index.md`,
   CI15/16/17 (including CP5 bullets), completed `gitlab-private-public-targets.md`,
   `gitlab-toolbelt-plan.md`, `tech-debt-tracker.md`, `combos.md`, and `README.md`.
+- 2026-11-29: PR #187 (`8cdc6c3`) merged, resolving issue `#183` (`qualify_agent_cleanup.py` attach error).
 - CP1 in flight: PR #179 (`4d0a2bf` -> `neroshige/cp1-focused-mutation`) merged
   `feaf555` and added `277c8b9` plus 8 candidate receipts (`87da9da`), while
-  PR #176 (`b30d6ab` -> `main`) conflicts with `57accb0` on this file and both
+  PR #176 (`b30d6ab` -> `main`) conflicts with `main` on this file and both
   `#176`/`#179` still carry the 2 Bugbot findings (`cluster_agent/cli.py:69`
   string default `TypeError`, `validate.yml:556` merge-base/`HEAD^`); Draft PR
-  #163 (`989f38c`, `CONFLICTING`) remains superseded.
-- Open PR snapshot on `57accb0`: PR #174 (`fb236fe` -> `main`, `MERGEABLE`) +
-  stacked PR #178 (`1531bf6` -> `nero/low-context-h1-offline-help`,
-  `MERGEABLE`), Draft PR #177 (`c42344b` -> `main`, `CI15 PR-002` Conda
-  bootstrap / `G-003`), PR #186 (`9325ebb` -> `main`, connect compensation),
-  and PR #187 (`3e5c4c5` -> `main`, cleanup attach error).
-- Follow-up fix-first items from the CP4 evidence capture are tracked as
-  issues #180–#184.
+  #163 (`989f38c`) is now closed as superseded.
+- Open PR snapshot on `8cdc6c3`: PR #174 (`fb236fe` -> `main`) + stacked PR #178
+  (`2d6940f` -> `nero/low-context-h1-offline-help`, `MERGEABLE`), PR #177
+  (`c42344b` -> `main`, `MERGEABLE`, `CI15 PR-002` Conda bootstrap / `G-003`),
+  PR #186 (`9cfcf77` -> `main`, `MERGEABLE`, connect compensation), PR #188
+  (Phase 0 docs PR), and PR #189 (`15f90cc` -> `main`, `MERGEABLE`, Prove-Once
+  `capability_digest` & `#167` live-smoke safety).
+- Follow-up fix-first items from the CP4 evidence capture remain tracked as
+  issues #180–#182 and #184 (`#183` resolved by PR #187 `8cdc6c3`).
 
 ## Goal
 
@@ -63,7 +65,7 @@ CI/provider wait time is recorded separately.
 | CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
 | CP1 | Replace #163 | CP0 | Mutation clean; merged | IN_FLIGHT (#176 b30d6ab conflict + #179 4d0a2bf) |
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
-| CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 (open #174 fb236fe + #178 1531bf6) |
+| CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 (open #174 fb236fe + #178 2d6940f) |
 | CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | MERGED 2026-11-29 (`e8944d3`, P0 precedence) |
 | CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`; Phase 0 reconciled) |
 | CP6 | Release read-back | CP5 | Approved aggregate within budget | BLOCKED_BY_CP5 |
@@ -241,7 +243,8 @@ available. Independent non-mutating work may run concurrently; operations sharin
 | Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | OPEN / CP3 (#174 + #178) |
 | Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | MERGED e8944d3 (CP4); G-005 open |
 | CI17 reconciliation | #164 documents | Docs gates and contract audit | MERGED feaf555 (CP5); Phase 0 done |
-| CI15 Conda bootstrap | Draft PR #177 (`c42344b`) | G-003 live proof | OPEN (Phase 5) |
-| Runtime resilience | PR #186 (`9325ebb`), PR #187 (`3e5c4c5`) | Unit tests & reliability | OPEN (Phase 1) |
+| CI15 Conda bootstrap | PR #177 (`c42344b`) | G-003 live proof | OPEN (Phase 5) |
+| Runtime resilience | PR #186 (`9cfcf77`) | Unit tests & reliability | OPEN (Phase 1) |
+| Cleanup attach error | PR #187 (`8cdc6c3`, `#183`) | `test_agent_cleanup_qualification.py` | MERGED 8cdc6c3 |
 | Bounded execution | This checkpoint table | One active checkpoint | READY / CP0 |
 | Shell quality | `bless.bash`, Bats and workflow | kcov plus killed mutants | DEFERRED / CP7 |
