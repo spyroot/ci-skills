@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-11-29T16:22:19.231717+00:00",
+  "captured_at": "2026-11-29T19:05:00.625450+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "6e024ea566fc9764057cf86834cfd0276084942f26f06e7c2d343883be6a8701",
+  "plan_digest": "0ad835b32e4e96bba8898be411106f0970f161bd40541a2cde8e57583b41f05f",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1476819640,
+        "id": 1476965597,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 68,
+        "id": 72,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-11-29T16:21:56.502Z",
+        "last_successful_update_at": "2026-11-29T19:04:54.564Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "866f54df21d6320321ea9950072e4080fe9b1590f2803c2056abaf632865d8ea",
+    "digest": "df99e0fe7d867aa918013d68b7c862a895fc002b85f6d4ea0cbd6ef422466c12",
     "file_count": 334,
-    "functional_digest": "87da9daaec3ab5e68f88a363fcb4e4be6178885d91d35ef5843921c1d73ea18a",
+    "functional_digest": "70dbcd2d8cc839e189d535aa25217759e2c438fa6d7a2aafec8d04bd58861a4e",
     "revision": {
       "source": "installer_record",
-      "value": "277c8b9d40d2caeb422c9c02c8be91d93c795272",
+      "value": "9325ebb71c9454b35c51b58504a29d948696de3b",
       "verified": true
     }
   },
@@ -107,6 +107,6 @@
     "record_count": 1
   },
   "target": "https://gitlab.dcloud.run",
-  "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "277c8b9d40d2caeb422c9c02c8be91d93c795272"
+  "target_source": "user",
+  "tested_revision": "9325ebb71c9454b35c51b58504a29d948696de3b"
 }

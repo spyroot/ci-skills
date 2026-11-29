@@ -196,9 +196,15 @@ def _read(path: str) -> dict[str, Any]:
 
 
 def _write(path: str, document: Mapping[str, Any]) -> None:
-    with Path(path).open("xb") as output:
-        serialized = json.dumps(document, indent=2, sort_keys=True) + "\n"
-        output.write(serialized.encode())
+    try:
+        with Path(path).open("xb") as output:
+            serialized = json.dumps(document, indent=2, sort_keys=True) + "\n"
+            output.write(serialized.encode())
+    except FileExistsError as error:
+        raise AgentCleanupError(
+            "agent_cleanup_output_exists: remove the existing receipt first "
+            f"({path}) or pass a new --out path"
+        ) from error
 
 
 def observe(

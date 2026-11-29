@@ -561,6 +561,32 @@ def test_attach_writes_a_record_the_series_check_accepts(
     )
 
 
+def test_attach_refuses_to_overwrite_an_existing_receipt_actionably(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An existing --out receipt blocks with a remedy, not a raw errno."""
+    start = datetime.now(UTC) - timedelta(hours=1)
+    receipts = _series(start)
+    connect = receipts[CONNECT_KEY]
+    paths = _attach_files(
+        tmp_path,
+        receipts,
+        _stage(connect, start + timedelta(minutes=3, seconds=30)),
+        _stage(connect, start + timedelta(minutes=4, seconds=30)),
+    )
+    paths["out"].write_text("{}", encoding="utf-8")
+
+    code = _attach(paths)
+
+    status, reason = _reason(capsys)
+    assert (code, status) == (
+        STATUS.exit_code(STATUS.BLOCKED),
+        STATUS.BLOCKED,
+    )
+    assert reason.startswith("agent_cleanup_output_exists")
+    assert "remove the existing receipt first" in reason
+
+
 @pytest.mark.parametrize(
     ("stage", "changed_minutes"),
     (
