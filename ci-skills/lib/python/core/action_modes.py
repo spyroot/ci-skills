@@ -77,7 +77,13 @@ class ActionModePolicy:
     maximum_timeout: Optional[int] = None
 
 
-MAX_ACTION_TIMEOUT: Final = 300
+# Maximum accepted --timeout seconds for one bounded action. Operator-approved
+# raise (2026-11-29): the GitLab Agent connect must fit chart install plus KAS
+# tunnel proof inside one action; on the dcloud bench install alone consumes
+# most of 300s and the proof lands seconds past it, which blocked every agent
+# receipt capture on a healthy tunnel. 600 keeps the action bounded at the
+# live-smoke row total while covering install+proof with margin.
+MAX_ACTION_TIMEOUT: Final = 600
 GITLAB_RUNNER_READ_OPERATIONS: Final = ("get", "list")
 GITLAB_MODE_POLICY: Final = ActionModePolicy(
     default_mode=ActionMode.OFFLINE,

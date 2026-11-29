@@ -288,11 +288,11 @@
         }
       },
       "installation": {
-        "app_version": "v18.5.2",
-        "chart_sha256": "4d2214c73856533f27cefd2de673c7e0abbb7925352c0cb157458287eb591210",
-        "chart_version": "2.20.1",
-        "image_digest": "sha256:748ca8c9e9f9f8ea4e777ce42c19a462a3cc3813795338c43f8e19d1f6bb87c5",
-        "image_reference": "registry.gitlab.com/gitlab-org/cluster-integration/gitlab-agent/agentk:v18.5.2@sha256:748ca8c9e9f9f8ea4e777ce42c19a462a3cc3813795338c43f8e19d1f6bb87c5",
+        "app_version": "v19.5.0",
+        "chart_sha256": "5a780463754750aeac46b6baf09b125a0277ff8c4220780ccb40cb8b0ff227ac",
+        "chart_version": "2.33.0",
+        "image_digest": "sha256:49dd7b857f3e3de9967c89bc1b3a8e583b23c3eb9ea8e5112dbaeaa5f1336405",
+        "image_reference": "registry.gitlab.com/gitlab-org/cluster-integration/gitlab-agent/agentk:v19.5.0@sha256:49dd7b857f3e3de9967c89bc1b3a8e583b23c3eb9ea8e5112dbaeaa5f1336405",
         "namespace": "test-17cad277083e6629133a",
         "namespace_uid": "069f8f66-3201-45a9-89f6-c02491dd9287",
         "observed_image_ids": [],
@@ -303,9 +303,9 @@
       "ownership": {
         "agent_id": 2,
         "agent_name": "test",
-        "app_version": "v18.5.2",
-        "chart_sha256": "4d2214c73856533f27cefd2de673c7e0abbb7925352c0cb157458287eb591210",
-        "chart_version": "2.20.1",
+        "app_version": "v19.5.0",
+        "chart_sha256": "5a780463754750aeac46b6baf09b125a0277ff8c4220780ccb40cb8b0ff227ac",
+        "chart_version": "2.33.0",
         "cluster_uid": "d4647c90-b83f-40fe-aaac-6854bf798513",
         "created": {
           "agent": true,
@@ -317,7 +317,7 @@
         },
         "credential_resource_name": "test-agent-token-17cad277083e6629",
         "credential_resource_uid": "00000000-0000-4000-8000-000000000002",
-        "image_digest": "sha256:748ca8c9e9f9f8ea4e777ce42c19a462a3cc3813795338c43f8e19d1f6bb87c5",
+        "image_digest": "sha256:49dd7b857f3e3de9967c89bc1b3a8e583b23c3eb9ea8e5112dbaeaa5f1336405",
         "kind": "gitlab_agent_ownership",
         "namespace": "test-17cad277083e6629133a",
         "namespace_uid": "069f8f66-3201-45a9-89f6-c02491dd9287",

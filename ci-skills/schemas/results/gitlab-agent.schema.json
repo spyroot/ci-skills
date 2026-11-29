@@ -359,13 +359,13 @@
               "$ref": "../gitlab-agent.schema.json#/$defs/uid"
             },
             "chart_version": {
-              "const": "2.20.1"
+              "const": "2.33.0"
             },
             "chart_sha256": {
-              "const": "4d2214c73856533f27cefd2de673c7e0abbb7925352c0cb157458287eb591210"
+              "const": "5a780463754750aeac46b6baf09b125a0277ff8c4220780ccb40cb8b0ff227ac"
             },
             "app_version": {
-              "const": "v18.5.2"
+              "const": "v19.5.0"
             },
             "image_reference": {
               "type": "string",

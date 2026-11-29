@@ -39,6 +39,7 @@ from lib.python.core.endpoints import (
 
 ACTION = import_script_module("lib.python.core.gitlab.gitlab_actions")
 TARGET = import_script_module("lib.python.core.target")
+ACTION_MODES = import_script_module("lib.python.core.action_modes")
 GITLAB_ACTION = import_script_module("lib.python.core.gitlab.gitlab_action")
 GITLAB_SESSION = import_script_module("lib.python.core.gitlab.gitlab_session")
 CALLBACKS = import_script_module("lib.python.core.abstract.callback")
@@ -2436,7 +2437,10 @@ def test_action_plan_rejects_log_file_without_creating_it(
         (["open-bug", "--apply", "--dry-run"], "apply_and_dry_run_conflict"),
         (["open-bug", "--confirm-plan", "unit"], "confirm_plan_requires_apply"),
         (["open-bug", "--receipt-out", "unit.json"], "receipt_out_requires_live_run"),
-        (["open-bug", "--timeout", "301"], "timeout_out_of_range"),
+        (
+            ["open-bug", "--timeout", str(ACTION_MODES.MAX_ACTION_TIMEOUT + 1)],
+            "timeout_out_of_range",
+        ),
     ),
 )
 def test_issue_mode_errors_remain_stable_after_shared_validation(
