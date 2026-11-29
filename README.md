@@ -46,9 +46,15 @@ Install the native clients for the capabilities you intend to use. The command's
 | Capability                              | Native clients on the calling machine                      |
 |-----------------------------------------|------------------------------------------------------------|
 | GitLab operations                       | `glab`                                                     |
+| GitLab mirror synchronization           | `glab`, `gh`, `git`                                        |
+| GitLab Agent connect/verify/delete      | `glab`, `kubectl`, `helm`, `skopeo`                        |
+| GitLab runner manager                   | `glab`, `kubectl`, `oc` (OCP), `helm` (K8s executor)       |
 | GitHub API reads                        | `gh`                                                       |
 | Kubernetes diagnostics                  | `kubectl`                                                  |
-| Nested Podman readiness probe           | `kubectl`; Podman runs inside the probe Job                |
+| Tool Pod prepare/remove                 | `kubectl`                                                  |
+| Image build probe and chain             | `kubectl` (probe); `oc`, `glab`, `skopeo` (chain)          |
+| OpenShift node onboarding               | `kubectl`, `oc`, `curl` (default tool discovery)           |
+| OpenShift OLM & NVIDIA GPU Operator     | `kubectl`, `oc` (on OpenShift)                             |
 | OpenShift MTU checks                    | `kubectl`, `oc`; `ip` must be present on the selected node |
 | Toolbox create/update/delete            | `kubectl`, `oc`, `skopeo`                                  |
 | Harbor publication                      | `skopeo`                                                   |
@@ -57,9 +63,9 @@ Install the native clients for the capabilities you intend to use. The command's
 | Local binary build planning             | `git`                                                      |
 
 The installer's [agent profile](toolchain-dependencies.json) provisions `glab` and the bundled `glab-stack` skill;
-it does not install the other native clients. For example, before using the runner workflow, check the selected
-clients with `command -v gh kubectl oc skopeo`. Commands such as `cilium-health` and `journalctl` run in their declared
-Pod, not on the calling machine.
+it does not install the other native clients. For example, before using the runner or Agent workflows, check the
+selected clients with `command -v gh kubectl oc skopeo helm`. Commands such as `cilium-health` and `journalctl` run in
+their declared Pod, not on the calling machine.
 
 **2. Install the `ci-skills` skill.** Activate the `ci-skills` conda environment. From the repository where
 Codex should find `glab-stack`, point to a clean committed ci-skills checkout, inspect the plan, then install:
@@ -371,38 +377,56 @@ The result's `trace_artifact` points to that file; smoke reports link the artifa
 
 ## Current capabilities
 
-- [Check GitLab access](ci-skills/bin/gitlab_access.py): identify the effective credential source and read back the
-  selected project or group.
-- [Inspect pipelines](ci-skills/bin/gitlab_pipeline.py) and [jobs](ci-skills/bin/gitlab_job.py): read status, stage
-  progress, runner details, and bounded traces; search within a job trace.
-- [Manage milestones](ci-skills/bin/gitlab_milestone.py): create or update a milestone's title, description, dates, and
-  state.
-- [Commit repository files](ci-skills/bin/gitlab_repository.py): take caller-supplied file actions, branch and message,
-  then return the verified commit SHA and file digests.
-- [Manage merge requests](ci-skills/bin/gitlab_mr.py): create an MR from selected branches with an optional description
-  file, or assign an existing MR's milestone, then read back its IDs, description and assignment.
-- [Open bug issues](ci-skills/bin/gitlab_issue.py): create or reuse an issue with caller-supplied labels and an optional
-  milestone.
-- [Write wiki pages](ci-skills/bin/gitlab_wiki.py): create or update a page from supplied content, including
-  documentation links.
-- [Manage runners](ci-skills/bin/gitlab_runner.py): inspect and list runners, assign or create a runner record, add
-  tags, or delete an exact runner ID after a live plan.
-- [Prepare a tool Pod](ci-skills/bin/prepare_tool_pod.py): prepare from a caller-supplied tool specification or remove
-  by run ID, returning Pod identity, tool observations and cleanup evidence.
-- [Onboard an OpenShift node](ci-skills/bin/ocp_node_onboard.py): build and verify a cluster-held ISO from native
-  caller input, then join or remove the run; live ISO evidence is recorded, while CSR and join proof remains mocked.
-- [Diagnose Kubernetes and OpenShift](ci-skills/bin/): inspect storage, events, Cilium, Ceph, and node MTU consistency.
-- [Probe nested Podman readiness](ci-skills/bin/image_build_readiness.py): run an inner container on one worker,
-  verify bind-mount writes and exit propagation, and remove the temporary Job and namespace. See the
-  [installed command example](ci-skills/SKILL.md#nested-podman-readiness).
-- [Enable an OLM operator](ci-skills/bin/ocp_operator.py): resolve the channel, catalog source and Subscription
-  for a package such as the NVIDIA Network Operator, apply the resource the package ships, and read back the
-  status the operator writes.
-- [Inspect and pause NVIDIA GPU Operator](ci-skills/bin/nvidia_gpu_operator.py): run `health-check` across
-  `ClusterPolicy`/`GPUCluster`, `NVIDIADriver` pools, DaemonSets, validators, non-standard drivers and MCPs, or
-  confirm `pause`/`resume` across node, policy or `MachineConfigPool` scopes.
-- Use [ci-api](ci-skills/bin/ci-api) for bounded Git API reads and [ci-binary-build](ci-skills/bin/ci-binary-build) for
-  exact-commit OpenShift build planning.
+- [Verify configured access](ci-skills/bin/access_check.py) (`access_check.py`): check configured GitLab, Kubernetes,
+  Harbor, and optional GitHub (`--publication`) authorities and read back identities.
+- [Check GitLab access](ci-skills/bin/gitlab_access.py) (`gitlab_access.py`: `check`): identify the effective
+  credential source and read back the selected project or group.
+- [Inspect pipelines](ci-skills/bin/gitlab_pipeline.py) (`gitlab_pipeline.py`: `get`, `start`, `watch`) and
+  [jobs](ci-skills/bin/gitlab_job.py) (`gitlab_job.py`: `get`, `list`): read status, stage progress, runner details,
+  and bounded traces; search within a job trace.
+- [Manage milestones](ci-skills/bin/gitlab_milestone.py) (`gitlab_milestone.py`: `create`, `update`, `adjust-time`):
+  create or update a milestone's title, description, dates, and state.
+- [Commit repository files](ci-skills/bin/gitlab_repository.py) (`gitlab_repository.py`: `commit`): take caller-supplied
+  file actions, branch and message, then return the verified commit SHA and file digests.
+- [Sync GitHub to GitLab mirrors](ci-skills/bin/gitlab_mirror.py) (`gitlab_mirror.py`: `sync`): configure pull
+  mirroring with confirmed plan, credential handling, and read-back.
+- [Manage merge requests](ci-skills/bin/gitlab_mr.py) (`gitlab_mr.py`: `create`, `update`): create an MR from selected
+  branches with an optional description file, or assign an existing MR's milestone, then read back its IDs.
+- [Open bug issues](ci-skills/bin/gitlab_issue.py) (`gitlab_issue.py`: `open-bug`, `create-bug`): create or reuse an
+  issue with caller-supplied labels and an optional milestone.
+- [Write wiki pages](ci-skills/bin/gitlab_wiki.py) (`gitlab_wiki.py`: `create`, `update`): create or update a page from
+  supplied content, including documentation links.
+- [Manage runners](ci-skills/bin/gitlab_runner.py) (`gitlab_runner.py`: `assign`, `bind-project`, `create`, `delete`,
+  `get`, `list`, `rename-tag`, `set-name`, `set-protected`, `tag`): inspect, create, configure, or delete runners.
+- [Deploy GitLab runner managers](ci-skills/bin/gitlab_runner_manager.py) (`gitlab_runner_manager.py`: `deploy`,
+  `delete`): manage shell/Podman or Kubernetes-executor runner managers in OpenShift.
+- [Connect GitLab Agents](ci-skills/bin/gitlab_agent.py) (`gitlab_agent.py`: `connect`, `verify`, `delete`): manage
+  owned GitLab Agent installations, GraphQL/CI proof, and cleanup.
+- [Manage GitHub self-hosted runners](ci-skills/bin/create_selfhosted_runner.py) (`create_selfhosted_runner.py`:
+  `create`, `update`, `delete`): build/publish a toolbox and deploy/remove a Kubernetes runner.
+- [Build toolboxes and mirror images](ci-skills/bin/toolbox.py) (`toolbox.py`: `create`, `update`, `delete`,
+  [`harbor_push.py`](ci-skills/bin/harbor_push.py) `push`, [`harbor_pull.py`](ci-skills/bin/harbor_pull.py) `pull`):
+  build/publish toolbox images and verify Harbor digest pulls.
+- [Prepare a tool Pod](ci-skills/bin/prepare_tool_pod.py) (`prepare_tool_pod.py`: `prepare`, `remove`): prepare from a
+  caller-supplied tool specification or remove by run ID, returning Pod identity, tool observations and cleanup.
+- [Onboard an OpenShift node](ci-skills/bin/ocp_node_onboard.py) (`ocp_node_onboard.py`: `build`, `verify`, `join`,
+  `remove`): build and verify a cluster-held ISO from native input, then join or remove the run (CSR/join mocked).
+- [Diagnose Kubernetes and OpenShift](ci-skills/bin/): inspect storage
+  ([`storage_report.py`](ci-skills/bin/storage_report.py)), events
+  ([`event_trace.py`](ci-skills/bin/event_trace.py)), Cilium
+  ([`cilium_status.py`](ci-skills/bin/cilium_status.py), [`cilium_node.py`](ci-skills/bin/cilium_node.py)), Ceph
+  ([`ceph_cluster.py`](ci-skills/bin/ceph_cluster.py), [`ceph_kernel.py`](ci-skills/bin/ceph_kernel.py)), and node MTU
+  consistency ([`k8s_verify_mtu_consistency.py`](ci-skills/bin/k8s_verify_mtu_consistency.py)).
+- [Probe nested Podman readiness and build chain](ci-skills/bin/image_build_readiness.py) (`image_build_readiness.py`:
+  `probe`, `chain`): run an inner container probe on one worker, or compose toolbox/Harbor/runner-manager deployment.
+- [Enable an OLM operator](ci-skills/bin/ocp_operator.py) (`ocp_operator.py`: `install`, `apply`, `remove`): resolve the
+  channel, catalog source and Subscription for a package, plan or apply shipped resources, and read back status.
+- [Inspect and pause NVIDIA GPU Operator](ci-skills/bin/nvidia_gpu_operator.py) (`nvidia_gpu_operator.py`:
+  `health-check`, `pause`, `resume`): inspect `ClusterPolicy`/`GPUCluster`, `NVIDIADriver` pools, DaemonSets,
+  validators, non-standard drivers and MCPs, or confirm `pause`/`resume` across node, policy or `MachineConfigPool`.
+- [Navigate skill references](ci-skills/bin/reference.py) (`reference.py`), call
+  [`bin/ci-api`](ci-skills/bin/ci-api) (`check`, `get`) for bounded Git API reads, and plan builds with
+  [`bin/ci-binary-build`](ci-skills/bin/ci-binary-build).
 
 The Python commands use small entry points over reusable code in [lib/python/core](ci-skills/lib/python/core/).
 Their `--help` output serves people, while `--json`, `--yaml`, and `--describe` expose versioned reports and command
@@ -567,7 +591,7 @@ command read-only or mutating, lists its subcommands and options, and routes an 
 
 Use `gitlab_agent.py connect|verify|delete` for an owned installation and actual selected-project CI access.
 The [Agent reference](ci-skills/references/gitlab-agent.md) explains prerequisites and
-[the active plan](docs/exec-plans/completed/ci14-gitlab-connections.md) tracks qualification.
+[the completed plan](docs/exec-plans/completed/ci14-gitlab-connections.md) tracks qualification.
 Pass `connect --project group/app --live-plan` to inspect fresh prerequisites and get a plan digest, then repeat
 with its `--run-id RUN_ID --apply --confirm-plan DIGEST`. Optional `--project-name` supplies the consumer naming base;
 explicit Agent/namespace names win without changing real provider identity. Live-plan reports fresh-workload egress
@@ -592,9 +616,10 @@ paired JSON and text files; without that option no report file is written.
   also requires repository admin permission and read-back of required branch checks. `--job-url URL` also checks that
   job, pipeline, runner, and trace. `--ceph-namespace NAME` adds Ceph health, OSD, PG, and Pod reads to that receipt;
   use those options when testing the corresponding live capabilities.
-- `gitlab_job.py --job-url URL` reads a selected job, pipeline, runner, and bounded trace using GitLab-only access. It
-  accepts `--search TEXT`.
-- `gitlab_pipeline.py --pipeline-id ID` reads pipeline progress and bounded job results for the selected GitLab project.
+- `gitlab_job.py get|list`: `get --job-url URL` reads a selected job, pipeline, runner, and bounded trace (supports
+  `--search TEXT`); `list` enumerates jobs for a project/pipeline.
+- `gitlab_pipeline.py get|start|watch` (bare `--pipeline-id ID` defaults to `get`): reads pipeline progress and jobs,
+  starts a confirmed pipeline, or watches until settled.
 - `storage_report.py` correlates PVCs, standalone PVs, Pods, attachments, and controllers. Filters:
   `--namespace NAME|all`, `--node NAME`, `--storage-class NAME`, `--phase Pending|Bound|Lost|Released|Failed|all`, and
   `--search TEXT`.
@@ -607,16 +632,33 @@ paired JSON and text files; without that option no report file is written.
   succeeds.
 - `gitlab_access.py check` reads the GitLab identity and selected project or group without requiring GitHub or
   Kubernetes access.
+- `gitlab_mirror.py sync` configures GitHub-to-GitLab pull mirroring with confirmed plan, credentials, and read-back.
 - `gitlab_milestone.py create|update|adjust-time` manages exact milestone IDs and dates;
   `gitlab_issue.py open-bug|create-bug` creates or reuses a bug.
 - `gitlab_repository.py commit` accepts a selected GitLab project, branch, commit message and caller-supplied native
   file actions. Its confirmed apply returns the commit SHA, branch and independently verified file digests.
 - `gitlab_mr.py create|update` accepts selected branches, a title and an optional `--description-file` for creation, or
   an MR IID and milestone ID for assignment. Its confirmed apply returns the verified MR ID, IID and milestone ID.
-- `gitlab_wiki.py create|update` manages one selected page; `gitlab_runner.py assign|create|tag|delete` changes a
-  selected runner scope. These actions require a matching plan fingerprint to apply; `get|list` are live reads.
+- `gitlab_wiki.py create|update` manages one selected page;
+  `gitlab_runner.py assign|bind-project|create|delete|get|list|rename-tag|set-name|set-protected|tag` manages runner
+  records, tags, protection, and assignments (mutating verbs require `--confirm-plan`; `get|list` are live reads).
+- `gitlab_runner_manager.py deploy|delete` deploys or removes a shell/Podman or Kubernetes-executor runner manager.
+- `gitlab_agent.py connect|verify|delete` manages owned GitLab Agent installations, GraphQL/CI verification, and cleanup.
+- `create_selfhosted_runner.py create|update|delete` builds/publishes a toolbox and deploys/removes a GitHub runner.
+- `toolbox.py create|update|delete`, `harbor_push.py push`, and `harbor_pull.py pull` build toolboxes, push to Harbor,
+  and verify pulled image digests.
 - `prepare_tool_pod.py prepare|remove` accepts a tool specification or an existing run ID. Confirmed preparation
   returns the Pod and observed tools; removal reads back absence of its run-owned resources.
+- `image_build_readiness.py probe|chain` runs the nested Podman worker probe (`probe`) or composes toolbox build,
+  Harbor push, runner creation, and manager deployment (`chain`).
+- `ocp_node_onboard.py build|verify|join|remove` builds/verifies a cluster-held OpenShift node ISO and joins/removes
+  nodes (CSR and join remain mocked).
+- `ocp_operator.py install|apply|remove` resolves OLM package metadata and plans/applies shipped custom resources
+  (`--apply` and `remove` await CI16-M2..M4).
+- `nvidia_gpu_operator.py health-check|pause|resume` inspects GPU Operator/DRA/MOK/MCP health and confirms
+  pause/resume across node, policy, or `MachineConfigPool` scopes.
+- `reference.py` navigates the offline proposition graph and reads `ci-skills/references/*.md` without credentials.
+- `bin/ci-api check|get` runs bounded GitHub/GitLab API reads; `bin/ci-binary-build` plans exact-commit OCP builds.
 - `ceph_cluster.py --namespace NAME` reads Ceph health, root/rack/host/OSD hierarchy, inactive PGs, and OSD/monitor Pods
   on the pinned cluster. It accepts `--operator`, `--node`, `--ready`, and `--condition` filters.
 - `k8s_verify_mtu_consistency.py --json` reads the selected node inventory and prints a plan digest. To collect PCI

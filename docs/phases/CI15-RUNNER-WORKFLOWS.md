@@ -3,11 +3,12 @@
 - grounding: GROUNDED
 - verification: PARTIALLY_VERIFIED
 - planningStage: PLANNED
-- reconciled: 2026-11-25 — PR-001 (identity, scope, aliases, protection) is delivered in main with bounded
+- reconciled: 2026-11-29 — PR-001 (identity, scope, aliases, protection) is delivered in main with bounded
   live proof (PR #127: one GitHub persistent consumer job and one GitLab shell/Podman job, same-ID NO_OP and
-  exact-owned cleanup); follow-up #132 is closed; the approved `--project-name` override is delivered in PR #145.
-  Remaining open work: #131, PR-002 Conda qualification on the current candidate, PR-003 ARC fleet,
-  PR-004 Kubernetes executor and PR-005 GitLab.com qualification.
+  exact-owned cleanup); follow-up #132 is closed; `--project-name` (`PR #145` `989e4a8`), `#131` fix
+  (`PR #172` `632402f`), and PR-004 Kubernetes executor code (`PR #173` `e8944d3`) are delivered in main.
+  Remaining open work: G-005 Kubernetes-executor live proof, PR-002 Conda bootstrap & G-003 current-candidate
+  qualification, PR-003 ARC fleet, and PR-005 GitLab.com qualification.
 
 ## Authority
 
@@ -36,7 +37,8 @@ workload. Credential values stay out of reports. No target key is added here.
 ## Motivation
 
 Three installed command paths currently use two runner implementations; the
-GitLab Kubernetes executor is the planned third type. Their
+GitLab Kubernetes executor (`--executor kubernetes`) is now code-delivered in
+`PR #173` (`e8944d3`) with `G-005` live proof open. Their
 namespace and CLI conventions differ, so an agent can select the wrong scope
 or mistake a Podman job container for a separate runner. A common owned-scope
 contract makes creation, retention and cleanup observable. The existing
@@ -74,10 +76,13 @@ persistent GitHub runner in Kubernetes. `gitlab_runner_manager.py deploy|delete`
 hosts a GitLab shell executor in OpenShift; its Pod runs nested Podman jobs.
 `image_build_readiness.py chain` already builds and publishes a toolbox,
 creates a GitLab runner record, and deploys that same manager. Preserve these
-paths. Project/group are GitLab runner scopes, not new executors. The requested
-GitLab Kubernetes executor is not installed yet.
+paths. Project/group are GitLab runner scopes, not new executors.
+`gitlab_runner_manager.py deploy|delete --executor kubernetes` and
+`image_build_readiness.py chain --executor kubernetes` are delivered in source
+(`PR #173` `e8944d3`) via the official `gitlab-runner` Helm chart, with
+`G-005` live consumer-job proof open.
 
-### NOT_IMPLEMENTED: repository-derived default names
+### IMPLEMENTED (bounded proof): repository-derived default names
 
 **CI15-IDENTITY-001 — Derive repository-scoped names from the caller's repository.**
 `REPO` means the repository or project selected by the caller's operation context;
@@ -248,7 +253,7 @@ one shared typed scope definition and reference it from both
 records do not enforce this shape. The exact JSON diff and examples require
 approval before implementation under [CI07-SCHEMA](CI07-SCHEMA.md).
 
-### NOT_IMPLEMENTED: caller-selectable GitLab runner protection
+### IMPLEMENTED (bounded proof): caller-selectable GitLab runner protection
 
 **CI15-PROTECTION-001 — Caller selects protected or unprotected.** Protection
 is independent of project/group scope and shell/Kubernetes executor selection.
@@ -286,20 +291,14 @@ Debian or Ubuntu only through `baseImage`; read-back reports the actual OS.
 Do not add a separate OS-flavor input. Qualify the same toolbox contract in
 the nested Podman path and the Kubernetes-hosted private runner path.
 
-### NOT_IMPLEMENTED: GitLab Kubernetes executor
+### PARTIALLY_IMPLEMENTED: GitLab Kubernetes executor (code PR #173; G-005 live proof open)
 
-Extend `gitlab_runner_manager.py` with one typed executor selection in its
-catalog and schema; keep the shell/Podman variant and its accepted inputs.
-Reuse GitLab registration and token handling, `RunScope`, toolbox publication
-and `DeployRunner`. Current bootstrap fixes `--executor shell`, while the
-manager action requires a Podman node and privileged SCC. Separate shared
-identity and scope from executor-specific prerequisites: the Kubernetes
-variant omits Podman setup and uses the existing `RunnerAction.podman=None`
-deployment path. Its executor callback owns native runner configuration and
-scoped Kubernetes permissions; both variants share workload and report logic.
-The shared Deployment currently disables ServiceAccount token mounting, so
-its inputs must support executor-specific API authentication. D-002 resolves
-the exact credential and permission mechanism.
+`PR #173` (`e8944d3`) implemented `--executor shell|kubernetes` and `--chart-version`
+in `gitlab_runner_manager.py` and `image_build_readiness.py chain` via the official
+`gitlab-runner` Helm chart (`helm_deploy.py`, `chart_selection.py`, `helm_values.py`).
+The Kubernetes variant omits Podman setup and Podman SCC prerequisites, while
+`G-005` live consumer-job proof and cleanup read-back remain open.
+Keep the shell/Podman variant and its accepted inputs intact.
 
 Keep the manager in its retained namespace selected under CI15-NS-001.
 Manager and job workloads must have proven ownership; their namespaces can
@@ -361,7 +360,7 @@ merges after its listed dependencies and applicable evidence.
 - **PR-003 / W-003:** GitHub ephemeral fleet using existing provider services. Dependency: PR-001/002; fleet
   decisions.
 - **PR-004 / W-004:** GitLab Kubernetes executor and job namespace ownership. Dependency: PR-001/002; executor
-  decisions.
+  decisions; code delivered in `PR #173` (`e8944d3`), `G-005` live proof open.
 - **PR-005 / W-005:** GitLab.com qualification and only demonstrated corrections. Dependency: PR-001/002/004;
   approved target.
 
@@ -414,8 +413,9 @@ workflow callbacks. Passing static checks alone does not satisfy live gates.
   G-003; [historical Debian jobs][conda-proof] passed on both runner paths. Current-candidate qualification remains open.
 - **R-006 GitHub fleet / CI15:** NOT_IMPLEMENTED / UNVERIFIED. Delivery: PR-003/W-003. Gate and gap: G-004;
   one-job fleet.
-- **R-007 K8s executor / CI15:** NOT_IMPLEMENTED / UNVERIFIED. Delivery: PR-004/W-004. Gate and gap: G-005;
-  job cleanup.
+- **R-007 K8s executor / CI15:** IMPLEMENTED / UNVERIFIED. Delivery: PR-004/W-004 (`PR #173` `e8944d3` code +
+  `test_gitlab_runner_manager_{chart,helm_deploy,helm_values}.py`). Gate and gap: G-005; live consumer-job proof
+  and cleanup read-back open.
 - **R-008 GitLab.com / CI15:** PARTIALLY_IMPLEMENTED / UNVERIFIED. Delivery: PR-005/W-005. Gate and gap:
   G-006; SaaS job.
 - **R-009 Runner protection / CI15-PROTECTION-001:** IMPLEMENTED / VERIFIED for the tested scenarios. Delivery: PR-001/W-001;
@@ -429,15 +429,16 @@ workflow callbacks. Passing static checks alone does not satisfy live gates.
 Earlier DCloud receipts do not prove this CI-Skills candidate or GitLab.com
 behavior. G-007 must pass for each actual PR head.
 
-## Proposed D-001/D-002 resolution — pending approval
+## D-001 pending approval / D-002 code delivered
 
-This section proposes the D-001 and D-002 choices. It is not approved and nothing in it is implemented. Product
-facts live in the skill references [github-arc.md](../../ci-skills/references/github-arc.md) and
-[gitlab-runner-helm.md](../../ci-skills/references/gitlab-runner-helm.md); this section records only the choices.
+This section records D-001 (pending approval/implementation) and D-002 (code delivered in `PR #173` `e8944d3`,
+`G-005` live proof open). Product facts live in the skill references
+[github-arc.md](../../ci-skills/references/github-arc.md) and
+[gitlab-runner-helm.md](../../ci-skills/references/gitlab-runner-helm.md).
 
-Two earlier statements change. The Kubernetes executor installs the official `gitlab-runner` chart instead of
-extending `DeployRunner` with `RunnerAction.podman=None`. The ARC keys below add a target table, although this
-phase's Consumer section says "No target key is added here".
+Two earlier statements changed: the Kubernetes executor installs the official `gitlab-runner` chart instead of
+extending `DeployRunner` with `RunnerAction.podman=None` (delivered in `PR #173` `e8944d3`). The ARC keys below
+add a target table, although this phase's Consumer section says "No target key is added here".
 
 The ARC keys also conflict with the target contract. `ci-skills/lib/python/core/endpoints.py` limits target keys to
 endpoints and access and says namespaces are read from the live system at run time; `tools/skillkit/endpoint_gate.py`
@@ -473,7 +474,7 @@ decisions: change the contract to admit these two keys, or take the controller a
 G-004 passes when both consumer jobs succeed on the scale set, their runner names and Pod UIDs differ, and no runner
 Pod remains after the jobs.
 
-### D-002: GitLab Kubernetes executor (PR-004)
+### D-002: GitLab Kubernetes executor (PR-004 — code merged in PR #173; G-005 open)
 
 ```mermaid
 sequenceDiagram

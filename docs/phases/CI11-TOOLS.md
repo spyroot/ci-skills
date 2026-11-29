@@ -157,11 +157,11 @@ one runnable capability per PR. Existing public verbs listed here must remain wo
   `core/gitlab/gitlab_merge_requests.py` and existing pipeline/job readers. Implement `ci_failure_trace.py` using
   the existing job reader and Kubernetes `event_trace.py` collectors. Proof: select the MR's exact head despite a
   newer unrelated pipeline; correlate the selected job's time window; keep failed traces bounded and redacted.
-- **PARTIALLY_IMPLEMENTED: C5 — runner additions.** `assign|create|delete|get|list|tag` exists. Add `reset-token`,
-  manager/executor reads
-  and the planned unique-description delete selector in `core/gitlab/gitlab_runners.py`. Reuse existing scope,
-  identity and token handling. Proof: ambiguity refuses mutation, manager data is returned or explicitly unavailable,
-  token output uses the selected private destination, and delete independently verifies exact runner absence.
+- **PARTIALLY_IMPLEMENTED: C5 — runner additions.**
+  `assign|bind-project|create|delete|get|list|rename-tag|set-name|set-protected|tag` exist in `gitlab_runner.py`.
+  Add manager/executor reads and the planned unique-description delete selector in `core/gitlab/gitlab_runners.py`.
+  Reuse existing scope, identity and token handling. Proof: ambiguity refuses mutation, manager data is returned or
+  explicitly unavailable, and delete independently verifies exact runner absence.
 - **PARTIALLY_IMPLEMENTED: C6 — variables and milestone selection.** Add `gitlab_variable.py show|set|set-secret`,
   milestone `list --state`
   and issue milestone-title resolution using existing GitLab actions. Milestone create/update/adjust-time and issue
@@ -494,17 +494,17 @@ Combination). Authorities are the catalog's (`gitlab`, `kubernetes`, `harbor`);
 | GitLab job logs | `gitlab_job.py logs` | `core/gitlab_jobs.py` | gitlab | no | port | ci |
 | job dump | `gitlab_job.py list` | `core/gitlab_jobs.py` | gitlab | no | new | ci |
 | GitLab pipeline get | `gitlab_pipeline.py get` | `core/gitlab_pipelines.py` | gitlab | no | exists | visibility |
-| GitLab pipeline watch | `gitlab_pipeline.py watch` | `core/gitlab_pipelines.py` | gitlab | no | port | ci |
+| GitLab pipeline watch | `gitlab_pipeline.py watch` | `core/gitlab_pipelines.py` | gitlab | no | exists | ci |
 | GitLab pipeline logs | `gitlab_pipeline.py logs` | `core/gitlab_jobs.py` | gitlab | no | port | ci |
 | pipeline dump, job glob | `gitlab_pipeline.py list` | `core/gitlab_pipelines.py` | gitlab | no | new | ci |
 | child pipelines | `gitlab_pipeline.py children` | `core/gitlab_pipelines.py` | gitlab | no | port | ci |
-| pipeline start | `gitlab_pipeline.py start` | `core/gitlab_actions.py` | gitlab | yes | port | ci |
+| pipeline start | `gitlab_pipeline.py start` | `core/gitlab_actions.py` | gitlab | yes | exists | ci |
 | pipeline retry, cancel | `gitlab_pipeline.py retry\|cancel` | `core/gitlab_actions.py` | gitlab | yes | new | ci |
 | schedules, read | `gitlab_schedule.py list\|get` | `core/gitlab_schedules.py` | gitlab | no | new | ci |
 | schedules, write | `gitlab_schedule.py play\|create\|update` | `core/gitlab_schedules.py` | gitlab | yes | new | ci |
 | merge-request checks | `gitlab_mr.py check` | `core/gitlab_merge_requests.py` | gitlab | no | port | ci |
-| runner quick view | `gitlab_runner.py list\|get` | `core/gitlab_runners.py` | gitlab | no | new | visibility |
-| runner delete | `gitlab_runner.py delete\|reset-token` | `core/gitlab_runners.py` | gitlab | yes | port | generic |
+| runner quick view | `gitlab_runner.py list\|get` | `core/gitlab_runners.py` | gitlab | no | exists | visibility |
+| runner delete | `gitlab_runner.py delete` | `core/gitlab_runners.py` | gitlab | yes | exists (id) | generic |
 | variables, read | `gitlab_variable.py show` | `core/gitlab_variables.py` | gitlab | no | port | generic |
 | variables, write | `gitlab_variable.py set\|set-secret` | `core/gitlab_variables.py` | gitlab | yes | port | generic |
 | milestone list | `gitlab_milestone.py list` | `core/gitlab_actions.py` | gitlab | no | port | generic |
@@ -568,9 +568,9 @@ with config keys and concurrency. `[gitlab]` below means the selected GitLab ins
   description, tags, status, online, paused, `runner_type`, projects,
   `contacted_at`, version, platform, architecture; per-project reads in
   parallel; `[gitlab] url`.
-- `gitlab_runner.py delete|reset-token`: `--runner-id` or an exact
-  `--description` (refused on more than one match); `--token-out PATH`
-  (`reset-token`); the apply flags; `[gitlab] url, group`.
+- `gitlab_runner.py delete`: `--runner-id` (shipped) or an exact
+  `--description` (planned, refused on more than one match); the apply flags;
+  `[gitlab] url, group`.
 - `gitlab_variable.py show|set|set-secret`: `--project` or `--group`, `--key`,
   `--value-file` (never a value on argv), `--protected`, `--raw`,
   `--environment-scope`, `--type`; the apply flags on the write verbs;
@@ -1269,9 +1269,7 @@ configuration. Relative credential filenames resolve beside the selected file.
 - `gitlab_runner.py list --project <declared project>` and
   `get --runner-id <declared> --managers`: the declared runner's tags,
   status, online and `runner_type`; the executor value or `unknown`.
-- `gitlab_runner.py reset-token --runner-id <declared> --token-out <path>`:
-  `sink_persisted` true, the token absent from the report; `delete` on a
-  runner created for the smoke: 404 read-back.
+- `gitlab_runner.py delete` on a runner created for the smoke: 404 read-back.
 - `gitlab_variable.py set --project <declared project> --key <declared>
   --value-file <path>` then `show --key <declared>`: the masked value reported
   present, protected and scope fields equal to the request, second apply
@@ -1325,8 +1323,8 @@ A tool without a committed receipt for its case is not delivered.
 
 Inventory of 2026-10-06 at the source commit recorded with the source repo
 root in the private source inventory; paths are relative to that
-root and line numbers are from that commit; the full inventories are
-[ci11-inventories](../plans/2026-10-06/ci11-inventories/index.md). "new" marks a read we asked for
+root and line numbers are from that commit; the full 2026-10-06 source inventories
+are historical archive artifacts not present in this repository. "new" marks a read we asked for
 that no source script performs; it is built to the sentence and nothing more.
 
 ### Cross-cutting adaptations for every port
@@ -1506,7 +1504,7 @@ status mapping is in the cross-cutting adaptations above.
 - Concurrency: the trace read in `collect_gitlab_job` (`collect.py:853`) joins
   the existing pool (`:820`); list pages in parallel.
 
-### `gitlab_pipeline.py get`, `list`, `watch`, `logs`, `children`, `start`
+### `gitlab_pipeline.py` `get|start|watch` (shipped) and `list|logs|children` (planned)
 
 - Source: pipeline GET with id, ref and sha checks
   `scripts/utility/gitlab_util.sh:1674-1680`; bridges to the child pipeline
@@ -1556,22 +1554,22 @@ status mapping is in the cross-cutting adaptations above.
   traces (the source never fetches them).
 - Concurrency: the MR read and the MR pipelines read (`:58-68`); traces.
 
-### `gitlab_runner.py list`, `get`, `delete`, `reset-token` (`assign` and `create` exist)
+### `gitlab_runner.py` `list|get|delete` (shipped) and planned additions
 
 - Source: runner GET with 3 attempts and Retry-After
   `automation/lib/access/gitlab_runners.bash:340-371` (the transport already
   retries, `core/gitlab_api.py:25-26`; not ported); runners by description
   `:156-165,389-401` (at most one match); DELETE then 404 read-back
   `:182-198` and its driver `scripts/utility/gitlab_util.sh:939-1034`;
-  register `:217-258` and reset token `:498-500`; group assign `:96-136` and
+  register `:217-258`; group assign `:96-136` and
   `scripts/utility/gitlab_runner_assign.sh:42-62` (already `gitlab_runner.py
   assign`); executor deployment into the cluster `:424-567` and
   `gitlab_util.sh:1067-1202` (not ported: the source repo's runner).
-- Adapt: `list` and `get` are new reads built to the sentence we recorded
-  (fields and the GraphQL executor read: the interface bullet);
-  `delete` selects by `--runner-id` or an exact `--description` refused on
-  more than one match, reads back 404; `reset-token` with
-  `--token-out`; replace `glab repo list` and `glab runner assign` text
+- Adapt: `assign`, `bind-project`, `create`, `delete`, `get`, `list`,
+  `rename-tag`, `set-name`, `set-protected`, and `tag` are shipped;
+  `get --managers` (GraphQL `executorName` read) and `delete` by exact
+  `--description` (refused on more than one match, reads back 404) remain
+  planned; replace `glab repo list` and `glab runner assign` text
   matching (`gitlab_runners.bash:48-51,66-72`) with REST through the client;
   `[gitlab] group` in the target replaces the hardcoded group default.
 - Concurrency: the group list and the runner's projects (`:104,127`); per-project

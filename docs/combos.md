@@ -57,9 +57,10 @@ cluster destination.
 Goal: from a pipeline ID to an issue that names the failed jobs, their runners, and trace excerpts, without the
 agent paging through the pipeline by hand.
 
-Steps: `gitlab_pipeline.py --pipeline-id ID` (the bare read), exists [21] → `watch` and `logs`, planned (CI11) →
-`gitlab_job.py get`, exists [16] → `gitlab_issue.py open-bug`, exists [14, 15]. CI11's `ci_failure_trace.py`
-plans the failed-job read with its runner and time-window correlation; watch, logs, and the bug are beyond it.
+Steps: `gitlab_pipeline.py` (`get`, default via bare `--pipeline-id ID`, `start`, `watch`), exists [21,
+`tests/acceptance/evidence/gitlab-pipeline-execution/`] → `logs`, planned (CI11) → `gitlab_job.py get`, exists [16]
+→ `gitlab_issue.py open-bug`, exists [14, 15]. CI11's `ci_failure_trace.py` plans the failed-job read with its runner
+and time-window correlation; logs and the bug are beyond it.
 Evidence: pipeline ID and settled status, failed job IDs with trace tails, the issue IID
 read back, NO_OP on a repeat.
 
@@ -116,7 +117,7 @@ NO_OP; a refresh to a new image has no live receipt yet. The standalone `toolbox
 `harbor_push.py push` [31] exist for the parts. The open gap is the GitLab runner update, which is part of chain 1
 (CI11 "Toolbox build, publish and configure a runner").
 
-## 10. GPU state before the rabbit hole (proposed)
+## 10. GPU state before the rabbit hole (partially implemented)
 
 `nodes with GPUs → GPU load per node → NVIDIA operator state → one compact view`
 
@@ -134,10 +135,12 @@ problem, instead of walking nodes, Pods, and the NVIDIA operator's objects by ha
   causes first, such as a GPU node without a device-plugin Pod, a Pod pending on `nvidia.com/gpu`, or a driver
   version that differs across nodes.
 
-Status: proposed. Nothing in the skill reads GPU nodes or the NVIDIA operator today. Reuse: DaemonSet discovery
-through the owner's selector and non-TTY exec from the Cilium checks, Pod records from `ceph_cluster.py`, and
-events from `event_trace.py`. Evidence rows: node inventory read, load read per node, operator state read,
-findings listed, all bound to one digest.
+Status: partially implemented (`CI17-M1`). [PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`) shipped
+`nvidia_gpu_operator.py` (`health-check`, `pause`, `resume`) covering GPU node inventory, driver drift, `ClusterPolicy`
+/ `GPUCluster` / DRA, and `MachineConfigPool` state, while per-node GPU utilization/memory load exec and live proofs
+`G-CI17-02..04` remain open. Reuse: DaemonSet discovery through the owner's selector and non-TTY exec from the Cilium
+checks, Pod records from `ceph_cluster.py`, and events from `event_trace.py`. Evidence rows: node inventory read, load
+read per node, operator state read, findings listed, all bound to one digest.
 
 ## 11. Can a GitLab job use Podman on this cluster? (partially implemented)
 
