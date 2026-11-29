@@ -1,4 +1,4 @@
-"""Delete only the original native identities recorded for a connected Agent."""
+"""Delete only original native identities recorded for an owned Agent run."""
 
 from __future__ import annotations
 
@@ -205,6 +205,25 @@ def _original_resources(
     return tuple(collected)
 
 
+def _installation_recovery(record: RecoveryRecord, namespace: str) -> bool:
+    """Select installation-only cleanup for a pending journal or its continuation.
+
+    :param record: Exact recovery journal selected by run identity.
+    :param namespace: Namespace independently derived from that run identity.
+    :returns: Whether public delete must use installation-only resource bounds.
+    """
+    state = record.document.get("state")
+    if state == "PENDING":
+        return True
+    if state != "DELETING":
+        return False
+    try:
+        _original_resources(record.document, namespace, installation_only=True)
+    except KubernetesError:
+        return False
+    return True
+
+
 def _native_present(
     kubernetes: KubernetesService,
     resource: _Resource,
@@ -397,7 +416,7 @@ def plan_tracked_delete(
         selection,
         record,
         deadline=_delete_deadline(timeout),
-        installation_only=False,
+        installation_only=_installation_recovery(record, selection.scope.namespace),
     )
     return _delete_digest(gitlab, before, record)
 
@@ -411,7 +430,7 @@ def delete_tracked_agent(
     timeout: float,
     confirmation: str | None = None,
 ) -> AgentCleanup:
-    """Remove an independently selected, confirmed Agent by original IDs and UIDs.
+    """Remove an independently selected Agent run by original IDs and UIDs.
 
     :param gitlab: Credential-bound exact configuration project.
     :param kubernetes: Selected credential-bound cluster service.
@@ -431,7 +450,7 @@ def delete_tracked_agent(
         selection,
         record,
         timeout=timeout,
-        installation_only=False,
+        installation_only=_installation_recovery(record, selection.scope.namespace),
         confirmation=confirmation,
     )
 
