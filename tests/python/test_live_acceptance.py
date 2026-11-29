@@ -12,6 +12,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, MutableMapping, Sequence
@@ -3034,3 +3035,346 @@ def test_agent_policy_join_rejects_partial_or_duplicate_series(
             else f"{AGENT_KIND}:{AGENT_SERIES_DUPLICATE}"
         )
         assert reason in result["problems"]
+
+
+def _copy_skill_git_repo(tmp_path: Path) -> tuple[Path, Path, str]:
+    """Copy ``ci-skills/{bin,lib,schemas}`` into an isolated git repository at R1."""
+    repo = tmp_path / "carry_forward_repo"
+    skill = repo / "ci-skills"
+    skill.mkdir(parents=True)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store")
+    for folder in ("bin", "lib", "schemas"):
+        shutil.copytree(SKILL_ROOT / folder, skill / folder, ignore=ignore)
+    subprocess.run([GIT_EXECUTABLE, "init", "-q", str(repo)], check=True)
+    subprocess.run([GIT_EXECUTABLE, "-C", str(repo), "add", "ci-skills"], check=True)
+    rev1 = _commit_current_index(repo, "baseline r1")
+    subprocess.run(
+        [GIT_EXECUTABLE, "-C", str(repo), "checkout", "-q", rev1], check=True
+    )
+    return repo, skill, rev1
+
+
+def _commit_skill_change(repo: Path, rel_path: str, append_text: str, msg: str) -> str:
+    """Append ``append_text`` to ``ci-skills/<rel_path>``, commit, and check out."""
+    target = repo / "ci-skills" / rel_path
+    target.write_text(
+        target.read_text(encoding="utf-8") + append_text, encoding="utf-8"
+    )
+    subprocess.run(
+        [GIT_EXECUTABLE, "-C", str(repo), "add", f"ci-skills/{rel_path}"], check=True
+    )
+    rev2 = _commit_current_index(repo, msg)
+    subprocess.run(
+        [GIT_EXECUTABLE, "-C", str(repo), "checkout", "-q", rev2], check=True
+    )
+    return rev2
+
+
+def _stamp_receipt(receipt: JSONObject, skill_root: Path, revision: str) -> JSONObject:
+    """Bind a synthetic receipt to ``skill_root`` and ``revision``."""
+    from lib.python.core.provenance import functional_digest, tree_digest
+
+    stamped = deepcopy(receipt)
+    if "tested_revision" in stamped or stamped.get("kind") != "gitlab_access":
+        stamped["tested_revision"] = revision
+    skill = dict(stamped.get("skill") or {})
+    rev_meta = dict(skill.get("revision") or {})
+    rev_meta.update({"value": revision, "verified": True})
+    skill.update(
+        {
+            **tree_digest(skill_root),
+            FUNCTIONAL_DIGEST_KEY: functional_digest(skill_root),
+            "revision": rev_meta,
+        }
+    )
+    stamped["skill"] = skill
+    return stamped
+
+
+def test_capability_digest_covers_all_shipped_commands_and_rejects_unknown() -> None:
+    """Resolve all 32 shipped capabilities and fail closed on unknown capabilities."""
+    assert len(ACCEPTANCE.CAPABILITY_ENTRYPOINTS) == 32
+    digests = {
+        cap: ACCEPTANCE.capability_digest(SKILL_ROOT, cap)
+        for cap in ACCEPTANCE.CAPABILITY_ENTRYPOINTS
+    }
+    assert all(len(val) == 64 for val in digests.values())
+    assert (
+        ACCEPTANCE.capability_digest(SKILL_ROOT, "bin/gitlab_mirror.py")
+        == (digests["gitlab_mirror"])
+    )
+    with pytest.raises(ACCEPTANCE.AcceptanceError, match="capability_unknown:bogus"):
+        ACCEPTANCE.capability_digest(SKILL_ROOT, "bogus")
+
+
+def test_capability_digest_fails_closed_on_unresolved_import_and_syntax_error(
+    tmp_path: Path,
+) -> None:
+    """Unresolved internal imports or syntax errors fail capability closure."""
+    _, skill, _ = _copy_skill_git_repo(tmp_path)
+    (skill / "bin" / "access_check.py").write_text(
+        "from lib.python.core.definitely_missing_module import missing\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ACCEPTANCE.AcceptanceError, match="capability_unresolved_import:access_check"
+    ):
+        ACCEPTANCE.capability_digest(skill, "access_check")
+
+    (skill / "bin" / "gitlab_access.py").write_text("def broken(:\n", encoding="utf-8")
+    with pytest.raises(
+        ACCEPTANCE.AcceptanceError, match="capability_parse_failed:gitlab_access"
+    ):
+        ACCEPTANCE.capability_digest(skill, "gitlab_access")
+
+
+def test_carry_forward_passes_on_unrelated_and_type_checking_only_changes(
+    tmp_path: Path,
+) -> None:
+    """Carry forward unchanged capabilities when unrelated or TYPE_CHECKING files change."""
+    from lib.python.core.provenance import functional_digest
+
+    repo, skill, rev1 = _copy_skill_git_repo(tmp_path)
+    access_r1 = _stamp_receipt(_access_setup()["access.json"], skill, rev1)
+    mirror_raw = _complete_receipts(_access_setup())[MIRROR_APPLIED_FILE]
+    mirror_r1 = _stamp_receipt(mirror_raw, skill, rev1)
+    noop_raw = _complete_receipts(_access_setup())[MIRROR_NO_OP_FILE]
+    noop_r1 = _stamp_receipt(noop_raw, skill, rev1)
+    noop_r1["smoke_cleanup"]["skill_digest"] = access_r1["skill"][DIGEST_VALUE_KEY]
+    noop_r1["smoke_cleanup"]["tested_revision"] = rev1
+
+    cap_access_r1 = ACCEPTANCE.capability_digest(skill, "access_check")
+    cap_mirror_r1 = ACCEPTANCE.capability_digest(skill, "gitlab_mirror")
+    cap_agent_r1 = ACCEPTANCE.capability_digest(skill, "gitlab_agent")
+    func_r1 = functional_digest(skill)
+
+    # Edit toolbox.py (imported under `if TYPE_CHECKING:` in delivery_state.py)
+    _commit_skill_change(
+        repo, "lib/python/core/toolbox.py", "\n# unrelated change\n", "edit toolbox"
+    )
+    assert functional_digest(skill) != func_r1
+    assert ACCEPTANCE.capability_digest(skill, "access_check") == cap_access_r1
+    assert ACCEPTANCE.capability_digest(skill, "gitlab_mirror") == cap_mirror_r1
+    assert ACCEPTANCE.capability_digest(skill, "gitlab_agent") == cap_agent_r1
+
+    result = ACCEPTANCE.evaluate(
+        {},
+        {
+            "access.json": access_r1,
+            MIRROR_APPLIED_FILE: mirror_r1,
+            MIRROR_NO_OP_FILE: noop_r1,
+        },
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert result["status"] == STATUS.PASS, result["problems"]
+    assert set(result["accepted"]) == {
+        "access.json",
+        MIRROR_APPLIED_FILE,
+        MIRROR_NO_OP_FILE,
+    }
+
+
+def test_carry_forward_blocks_on_1_byte_entrypoint_lib_asset_or_schema_change(
+    tmp_path: Path,
+) -> None:
+    """Any 1-byte change in entrypoint, transitive lib, asset, or schema blocks carry-forward."""
+    repo, skill, rev1 = _copy_skill_git_repo(tmp_path)
+    setup = _access_setup()
+    access_r1 = _stamp_receipt(setup["access.json"], skill, rev1)
+    gitlab_access_r1 = _stamp_receipt(setup["gitlab-access.json"], skill, rev1)
+    mirror_r1 = _stamp_receipt(
+        _complete_receipts(setup)[MIRROR_APPLIED_FILE], skill, rev1
+    )
+
+    # 1. 1-byte edit to transitive lib module in gitlab_mirror (not in access_check)
+    _commit_skill_change(
+        repo, "lib/python/core/gitlab/mirror/provider.py", " ", "1-byte mirror provider"
+    )
+    res_ac_ok = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": access_r1},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_ac_ok["status"] == STATUS.PASS, res_ac_ok["problems"]
+    res_mirror_lib = ACCEPTANCE.evaluate(
+        {},
+        {MIRROR_APPLIED_FILE: mirror_r1},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_mirror_lib["status"] == STATUS.BLOCKED
+    assert (
+        f"{MIRROR_APPLIED_FILE}:capability_digest_mismatch"
+        in res_mirror_lib["problems"]
+    )
+
+    # 2. 1-byte edit to entrypoint bin/access_check.py (affects access_check, not gitlab_access)
+    _commit_skill_change(repo, "bin/access_check.py", " ", "1-byte entrypoint")
+    res = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": access_r1},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res["status"] == STATUS.BLOCKED
+    assert "access.json:capability_digest_mismatch" in res["problems"]
+    assert "access.json:functional_digest_mismatch" in res["problems"]
+    res_gl = ACCEPTANCE.evaluate(
+        {},
+        {"gitlab-access.json": gitlab_access_r1},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_gl["status"] == STATUS.PASS, res_gl["problems"]
+
+    # 3. 1-byte edit to non-Python runtime asset under lib/ (ci_access_job.yml / ci_access_probe.py)
+    agent_cap_before = ACCEPTANCE.capability_digest(skill, "gitlab_agent")
+    _commit_skill_change(
+        repo,
+        "lib/python/core/gitlab/cluster_agent/ci_access_job.yml",
+        " ",
+        "1-byte ci_access_job.yml",
+    )
+    agent_cap_after_yml = ACCEPTANCE.capability_digest(skill, "gitlab_agent")
+    assert agent_cap_after_yml != agent_cap_before
+    _commit_skill_change(
+        repo,
+        "lib/python/core/gitlab/cluster_agent/ci_access_probe.py",
+        " ",
+        "1-byte ci_access_probe.py",
+    )
+    assert ACCEPTANCE.capability_digest(skill, "gitlab_agent") != agent_cap_after_yml
+
+    # 4. 1-byte edit to referenced $ref target schema (gitlab-mirror.schema.json)
+    _commit_skill_change(
+        repo, "schemas/gitlab-mirror.schema.json", " ", "1-byte schema ref target"
+    )
+    res_mirror = ACCEPTANCE.evaluate(
+        {},
+        {MIRROR_APPLIED_FILE: mirror_r1},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_mirror["status"] == STATUS.BLOCKED
+    assert f"{MIRROR_APPLIED_FILE}:capability_digest_mismatch" in res_mirror["problems"]
+    assert f"{MIRROR_APPLIED_FILE}:functional_digest_mismatch" in res_mirror["problems"]
+
+
+def test_carry_forward_fails_closed_on_provenance_and_revision_tampering(
+    tmp_path: Path,
+) -> None:
+    """Missing git revision, unverified revision, tampered digest, or unknown kind fail closed."""
+    repo, skill, rev1 = _copy_skill_git_repo(tmp_path)
+    access_r1 = _stamp_receipt(_access_setup()["access.json"], skill, rev1)
+    _commit_skill_change(repo, "lib/python/core/toolbox.py", " ", "advance head")
+
+    # Missing git revision R
+    unreachable = deepcopy(access_r1)
+    unreachable["tested_revision"] = "c" * 40
+    unreachable["skill"]["revision"]["value"] = "c" * 40
+    res_unreach = ACCEPTANCE.evaluate(
+        {},
+        {"a.json": unreachable},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_unreach["status"] == STATUS.BLOCKED
+    assert "a.json:carry_forward_source_unavailable" in res_unreach["problems"]
+    assert "a.json:functional_digest_mismatch" in res_unreach["problems"]
+
+    # Unverified revision
+    unverified = deepcopy(access_r1)
+    unverified["skill"]["revision"]["verified"] = False
+    res_unver = ACCEPTANCE.evaluate(
+        {},
+        {"a.json": unverified},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_unver["status"] == STATUS.BLOCKED
+    assert "a.json:candidate_revision_unverified" in res_unver["problems"]
+    assert "a.json:functional_digest_mismatch" in res_unver["problems"]
+
+    # Tampered recorded functional_digest != functional_digest(R1)
+    tampered = deepcopy(access_r1)
+    tampered["skill"][FUNCTIONAL_DIGEST_KEY] = "b" * 64
+    res_tamp = ACCEPTANCE.evaluate(
+        {}, {"a.json": tampered}, skill, NOW, max_age_days=MAX_AGE_DAYS, aggregate=False
+    )
+    assert res_tamp["status"] == STATUS.BLOCKED
+    assert "a.json:recorded_functional_digest_mismatch" in res_tamp["problems"]
+    assert "a.json:functional_digest_mismatch" in res_tamp["problems"]
+
+    # Unknown kind
+    unknown_kind = deepcopy(access_r1)
+    unknown_kind["kind"] = "unknown_capability_kind"
+    res_unk = ACCEPTANCE.evaluate(
+        {},
+        {"a.json": unknown_kind},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_unk["status"] == STATUS.BLOCKED
+    assert "a.json:capability_unknown" in res_unk["problems"]
+    assert "a.json:functional_digest_mismatch" in res_unk["problems"]
+
+
+def test_carry_forward_allows_distinct_revisions_across_capabilities_but_blocks_same_capability(
+    tmp_path: Path,
+) -> None:
+    """Distinct carried-forward capabilities may come from R1 and R2; same-capability conflicts block."""
+    repo, skill, rev1 = _copy_skill_git_repo(tmp_path)
+    setup_r1 = _access_setup()
+    access_r1 = _stamp_receipt(setup_r1["access.json"], skill, rev1)
+
+    rev2 = _commit_skill_change(
+        repo, "lib/python/core/toolbox.py", "\n# rev2 toolbox\n", "rev2"
+    )
+    podman_r2 = _stamp_receipt(_podman_receipt(setup_r1), skill, rev2)
+
+    # Distinct capabilities: access_check at rev1 + image_build_readiness at rev2 -> PASS
+    res_ok = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": access_r1, "podman-probe.json": podman_r2},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_ok["status"] == STATUS.PASS, res_ok["problems"]
+    assert res_ok["tested_revision"] is None
+    assert "mixed_tested_revisions" not in res_ok["problems"]
+
+    # Same capability at rev1 and rev2 -> BLOCKED with mixed_tested_revisions
+    access_r2 = _stamp_receipt(setup_r1["access.json"], skill, rev2)
+    res_conflict = ACCEPTANCE.evaluate(
+        {},
+        {"access1.json": access_r1, "access2.json": access_r2},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert res_conflict["status"] == STATUS.BLOCKED
+    assert res_conflict["tested_revision"] is None
+    assert "mixed_tested_revisions" in res_conflict["problems"]

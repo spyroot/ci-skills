@@ -51,6 +51,7 @@ from skillkit.agent_cleanup import (
     require_same_copy,
     stage_file,
 )
+from skillkit.atomic_io import write_json_atomic
 from skillkit.installed_copy import (
     InstalledCopyError,
     bind_skill,
@@ -171,7 +172,16 @@ def build_parser(
         command.add_argument(
             "--connect-receipt", required=True, help="connect APPLIED receipt"
         )
-        command.add_argument("--out", required=True, help="new file to write")
+        command.add_argument(
+            "--out",
+            required=True,
+            help="output file to write (refuses existing unless --overwrite)",
+        )
+        command.add_argument(
+            "--overwrite",
+            action="store_true",
+            help="atomically replace --out if it already exists",
+        )
     observe.add_argument(
         "--timeout", type=int, default=DEFAULT_TIMEOUT, help="read budget in seconds"
     )
@@ -194,16 +204,18 @@ def _read(path: str) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _write(path: str, document: Mapping[str, Any]) -> None:
+def _output_exists_error(path: str) -> AgentCleanupError:
+    return AgentCleanupError(
+        "agent_cleanup_output_exists: remove the existing receipt first "
+        f"({path}), pass --overwrite, or pass a new --out path"
+    )
+
+
+def _write(path: str, document: Mapping[str, Any], *, overwrite: bool = False) -> None:
     try:
-        with Path(path).open("x", encoding="utf-8") as output:
-            json.dump(document, output, indent=2, sort_keys=True)
-            output.write("\n")
+        write_json_atomic(Path(path), document, overwrite=overwrite)
     except FileExistsError as error:
-        raise AgentCleanupError(
-            "agent_cleanup_output_exists: remove the existing receipt first "
-            f"({path}) or pass a new --out path"
-        ) from error
+        raise _output_exists_error(path) from error
 
 
 def observe(
@@ -305,6 +317,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser(
         installed[CLI_MODULE].add_gitlab_selection_arguments
     ).parse_args(arguments)
+    if not args.overwrite and Path(args.out).exists():
+        return _print(
+            status, status.BLOCKED, REASON_FIELD, str(_output_exists_error(args.out))
+        )
     try:
         connect = _read(args.connect_receipt)
         if args.command == OBSERVE:
@@ -320,7 +336,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 installed.keys,
             )
             document = attach_record(receipt, record)
-        _write(args.out, document)
+        _write(args.out, document, overwrite=args.overwrite)
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         return _print(status, status.BLOCKED, REASON_FIELD, str(exc))
     return _print(status, status.PASS, OUT_FIELD, args.out)

@@ -24,8 +24,11 @@ contains identity/scope/interface code; the next work separates its live proof f
 - [x] Record historical Debian Conda proof on both runner paths (see [consumer jobs][conda-proof]).
 - [ ] Complete PR-002 plain Debian/Ubuntu Conda provisioning and qualify both runner paths on the current candidate.
 - [ ] Deliver PR-003 repository-scoped ARC with `--runner-mode persistent|ephemeral` (default `persistent`).
-- [ ] Deliver PR-004 `--executor shell|kubernetes` (default `shell`) through manager and build chain; the
-  Kubernetes mode must not require Podman prerequisites.
+- [x] Deliver PR-004 code: `--executor shell|kubernetes` (default `shell`) and `--chart-version` in manager
+  and build chain ([PR #173](https://github.com/spyroot/ci-skills/pull/173), `e8944d3`); Kubernetes mode omits
+  Podman prerequisites.
+- [ ] Complete PR-004 G-005 live qualification: run a real Kubernetes-executor consumer job, read back
+  Pod/UID/image/tags/protection, and verify owned cleanup.
 - [ ] Qualify PR-005 GitLab.com behavior against the selected project/cluster under D-003.
 
 ## Surprises & Discoveries
@@ -34,20 +37,22 @@ R-002, R-004, R-009 and R-010 implementation labels lag current source. Shared i
 exists, including repository-derived names, namespace ownership and selected runner protection. Tests are not live
 proof. The completed baseline supplies bounded historical proof for the two consumer paths above, not the
 remaining namespace/protection matrix. `CondaInput._render` in `core/toolbox.py` requires `conda` after the declared
-dependencies run. The historical Debian jobs used the existing installer dependency to supply it. The manager
-bootstrap still configures the shell executor, not the proposed Kubernetes executor.
+dependencies run. The historical Debian jobs used the existing installer dependency to supply it.
+[PR #173](https://github.com/spyroot/ci-skills/pull/173) (`e8944d3`) delivered `--executor kubernetes` via the
+official `gitlab-runner` Helm chart (`core/gitlab/runner_manager/{chart_selection,helm_deploy,helm_values}.py`); live
+G-005 consumer-job proof remains open.
 
 ## Decision Log
 
 DEC-CI15-01: treat PR-001 as source-delivered; credit only the bounded qualification actually completed. Preserve the
-original five
-PR/wave slices and D-001–D-003 decisions. Do not infer completion of fleet/executor/Conda behavior from shared runner
-foundations, and do not replace caller-selected names, namespace or protection with new defaults.
+original five PR/wave slices and D-001–D-003 decisions. Do not infer completion of fleet/executor/Conda behavior from
+shared runner foundations, and do not replace caller-selected names, namespace or protection with new defaults.
 
 DEC-CI15-02: publish the already approved remaining scope: optional `--project-name`; repository-scoped ARC
 selected by `--runner-mode persistent|ephemeral`, default `persistent`; and GitLab
 `--executor shell|kubernetes`, default `shell`. Preserve existing ARC controllers and keep Kubernetes execution
-independent of Podman prerequisites. These interfaces are planned, not advertised as available.
+independent of Podman prerequisites. PR #145 (`--project-name`) and PR #173 (`--executor shell|kubernetes`) are now
+delivered in source; `--runner-mode` (PR-003 ARC) remains planned and G-005 live proof remains open.
 
 DEC-CI15-03: Conda is optional consumer toolbox configuration, not the development-machine environment. Existing
 `ToolboxSpec.spec.conda` can build an environment when Conda is present. The undelivered PR-002 installs Conda
@@ -55,9 +60,11 @@ when absent on the selected plain Debian/Ubuntu base and verifies the environmen
 
 ## Outcomes & Retrospective
 
-The bounded PR-001 baseline is complete. The shared build namespace failure tracked in
-[#131](https://github.com/spyroot/ci-skills/issues/131) remains open. CI15 stays active for the remaining runner
-qualification variants, current-candidate Conda proof, ARC, Kubernetes executor and GitLab.com qualification.
+The bounded PR-001 baseline is complete. The shared build namespace failure
+([#131](https://github.com/spyroot/ci-skills/issues/131)) was fixed and closed by
+[PR #172](https://github.com/spyroot/ci-skills/pull/172) (`632402f`, 2026-11-25) in `core/toolbox_actions.py`.
+PR-004 code (`--executor kubernetes`) is merged in PR #173 (`e8944d3`). CI15 stays active for the remaining runner
+qualification variants, current-candidate Conda proof, ARC, G-005 live proof and GitLab.com qualification.
 
 ## Context and Orientation
 
@@ -80,15 +87,16 @@ CI15-IDENTITY-001, CI15-ARGS-001 and CI15-PROTECTION-001. Independently read nam
 owned-resource absence. Namespace deletion alone does not establish Podman container/volume/storage cleanup.
 Fix only a demonstrated failure in its existing shared owner; do not schedule the whole PR-001 implementation again.
 
-### CI15-M1b: propagate the approved consumer project override
+### CI15-M1b: consumer project override (delivered in PR #145)
 
 Extend the existing shared resolver in `ci-skills/lib/python/core/runner_identity.py` and the catalog/parser
 consumers with optional string `--project-name`. The precedence is explicit object name, then project-name
 override, then selected consumer repository. Propagate the resolved consumer identity through runner, namespace,
 toolbox/build, support-object and temporary image names. Preserve explicit ToolboxSpec fields, existing
-verified identities, ownership metadata and schema identifiers. This override is absent today; do not confuse
-repository-derived defaults with its delivery. Name any required result/schema delta before implementation.
-Use two different synthetic consumer configurations and immutable-baseline, one-invariant rejection cases.
+verified identities, ownership metadata and schema identifiers. Delivered in
+[PR #145](https://github.com/spyroot/ci-skills/pull/145) (`989e4a8`), with regression coverage in
+`tests/python/test_ci15_project_name.py`. Use two different synthetic consumer configurations and
+immutable-baseline, one-invariant rejection cases.
 
 ### CI15-M2: deliver and qualify PR-002 toolbox provisioning
 
@@ -103,11 +111,10 @@ Use the [historical Debian runs][conda-proof] as the baseline.
 ### CI15-M3: deliver the separately requested fleet and executor slices
 
 Use repository-scoped ARC for PR-003 and preserve installed controllers. Add the approved runner-mode selection
-with persistent compatibility as the default. D-001 still owns the exact chart/version/install delta. For PR-004,
-propagate the approved executor selection through manager and chain; shell remains the default, while the
-Kubernetes executor needs its own credentials/permission details under D-002 and no Podman prerequisite.
-Use the original PR order and existing lifecycle owners. The current shell executor is retained for existing callers;
-its bootstrap is not proof of a Kubernetes executor. Prove one separately requested job, replenishment/cleanup for
+with persistent compatibility as the default. D-001 still owns the exact chart/version/install delta. PR-004
+(`--executor shell|kubernetes`) is code-delivered in [PR #173](https://github.com/spyroot/ci-skills/pull/173)
+(`e8944d3`) using the official `gitlab-runner` Helm chart without Podman prerequisites; shell remains the default
+and its bootstrap is not live proof of G-005. Prove one separately requested job, replenishment/cleanup for
 the fleet, and job Pod/image/owned-resource cleanup for the Kubernetes executor while preserving manager and
 borrowed namespace resources. For its bounded qualification, use `minRunners=0`, `maxRunners=1`, exactly two sequential
 two-minute jobs and
@@ -192,8 +199,8 @@ repeated as NO_OP. Preserve that distinction. The failed, unqualified image rema
 reference proof was incomplete; reuse only the qualified image in the inventory.
 
 These are historical results for the stated source and scope. The [plan map](../../plans/index.md) retains the
-original phase/gate relationship. ARC, Kubernetes executor, GitLab.com and remaining namespace/protection
-qualification are open.
+original phase/gate relationship. ARC (PR-003), G-005 Kubernetes-executor live proof (PR-004 code merged in
+PR #173), G-003 current Conda proof, GitLab.com and remaining namespace/protection qualification are open.
 
 ### Historical Debian Conda proof
 

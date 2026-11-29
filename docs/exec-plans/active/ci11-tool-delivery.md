@@ -60,7 +60,7 @@ reimplement the probe/chain callbacks. Keep the original proposition example unc
 ### CI11-M2: complete the remaining GitLab groups (C2–C6)
 
 C2 still needs job watch/logs/numeric selectors and the remaining pipeline verbs; C3 needs the schedule main.
-C4's MR check/failure correlation depends on C2, while MR create/update already exist. C5 retains reset-token,
+C4's MR check/failure correlation depends on C2, while MR create/update already exist. C5 retains
 description-based deletion and manager/executor reads; current delete uses numeric runner ID. C6 retains variables,
 milestone list and issue milestone-title resolution, while milestone create/update/adjust-time and issue
 create-bug/open-bug exist. Use each original source row and
