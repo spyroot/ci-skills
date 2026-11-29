@@ -10,8 +10,9 @@ from __future__ import annotations
 import argparse
 import textwrap
 from collections.abc import Mapping, Sequence
+from typing import Optional
 
-from lib.python.core.catalog import proposition
+from lib.python.core.catalog import HELP_VERB_OPTIONS, proposition
 from lib.python.core.json_types import (
     JSONObject,
     json_object,
@@ -119,10 +120,111 @@ class CommandHelp:
             result.append(f"{description}: {command}")
         return result
 
-    def render(self, parser: argparse.ArgumentParser) -> str:
+    def selected_verb(
+        self, parser: argparse.ArgumentParser, arguments: Sequence[str]
+    ) -> Optional[str]:
+        """Find the positional verb without mistaking an option value for it.
+
+        :param parser: Parser that declares which flags take values.
+        :param arguments: Original arguments before the end-of-options marker.
+        :returns: The explicitly selected verb, or None for command help.
+        """
+        tokens = iter(arguments)
+        verbs = json_object(self.document["subcommands"])
+        for token in tokens:
+            flag, equals, _ = token.partition("=")
+            action = parser._option_string_actions.get(flag)
+            if action is not None and action.nargs != 0 and not equals:
+                next(tokens, None)
+            elif token in verbs:
+                return token
+        return None
+
+    def discovery(
+        self, parser: argparse.ArgumentParser, verb: Optional[str]
+    ) -> JSONObject:
+        """Project the catalogue and installed parser into one compact help record.
+
+        :param parser: Installed parser supplying option names, aliases and defaults.
+        :param verb: Explicit operation, or None to list the command's verbs.
+        :returns: Versioned help for the selected scope.
+        """
+        command = self.text("command")
+        program = command.rsplit("/", 1)[-1]
+        verbs = json_object(self.document["subcommands"])
+        specific = HELP_VERB_OPTIONS[command]
+        required = {
+            name: json_strings(json_object(fields).get("required_options", []))
+            for name, fields in verbs.items()
+        }
+        labels = self.labels("options")
+        options = {
+            flag: labels.get(flag, action.help or "")
+            for action in parser._actions
+            for flag in action.option_strings
+            if action.help != argparse.SUPPRESS
+        }
+        common = set(options).difference(*required.values(), *specific.values())
+        examples = {
+            json_string(row["command"]).split()[1]: row
+            for row in json_objects(self.document.get("examples", []))
+        }
+        commands: dict[str, JSONObject] = {}
+        selected_examples: list[JSONObject] = []
+        for name in (verb,) if verb else verbs:
+            fields = json_object(verbs[name])
+            arguments = [program, name]
+            for flag in required[name]:
+                variable = flag.removeprefix("--").replace("-", "_").upper()
+                arguments.extend((flag, f'"${variable}"'))
+            invocation = " ".join(arguments)
+            mutates = fields.get("mutates", False)
+            purpose = json_string(fields.get("purpose", self.text("purpose")))
+            example = examples.get(name) or {
+                "description": purpose,
+                "command": invocation + (" --dry-run --json" if mutates else " --json"),
+            }
+            selected_examples.append(example)
+            optional = common.union(specific[name]).difference(required[name])
+            commands[name] = {
+                "purpose": fields.get("purpose", example["description"]),
+                "usage": invocation + " [options]",
+                "example": example,
+                "required_options": required[name],
+                "optional_options": [flag for flag in options if flag in optional],
+                "mutates": mutates,
+            }
+        usage = self.text("usage", f"{program} {{{','.join(verbs)}}} [options]")
+        summary = self.text("summary", self.text("purpose"))
+        if verb:
+            allowed = common.union(required[verb], specific[verb])
+            options = {key: value for key, value in options.items() if key in allowed}
+            summary = json_string(commands[verb]["purpose"])
+            usage = json_string(commands[verb]["usage"])
+        modes = self.labels("output_modes") or {
+            flag[2:]: options[flag]
+            for flag in ("--json", "--yaml", "--human")
+            if flag in options
+        }
+        return {
+            "schema_version": "1.0",
+            "command": command,
+            "summary": summary,
+            "description": self.text("description", self.text("use_when")),
+            "examples": selected_examples,
+            "options": options,
+            "output_modes": modes,
+            "usage": usage,
+            "subcommands": commands,
+        }
+
+    def render(
+        self, parser: argparse.ArgumentParser, verb: Optional[str] = None
+    ) -> str:
         """Render catalogue sections and the parser's actual accepted options.
 
         :param parser: Parser whose option descriptions are filled from the catalogue.
+        :param verb: Limit human option help to the selected operation when supplied.
         :returns: Human-readable help with consistent ordered sections.
         :raises TypeError: If a catalogue text, description map, or example is malformed.
         :raises KeyError: If a catalogue example or reference lacks a required field.
@@ -179,7 +281,14 @@ class CommandHelp:
                 if option in options:
                     action.help = options[option]
                     break
-        formatter.add_arguments(parser._actions)
+        if verb:
+            formatter.add_arguments(
+                action
+                for action in parser._actions
+                if any(flag in options for flag in action.option_strings)
+            )
+        else:
+            formatter.add_arguments(parser._actions)
         formatter.end_section()
         formatter.start_section("Output modes")
         modes = self.labels("output_modes") or {

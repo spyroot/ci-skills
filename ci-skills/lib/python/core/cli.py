@@ -30,6 +30,7 @@ from lib.python.core.catalog import (
     GITLAB_PROFILE_OPTION,
     GITLAB_TARGET_HELP,
     GITLAB_TARGET_OPTION,
+    HELP_VERB_OPTIONS,
     PROJECT_DIR,
     TARGET_FILENAME,
     describe,
@@ -48,7 +49,7 @@ from lib.python.core.logging import add_log_arguments, log_event
 from lib.python.core.portable import write_portable_receipt
 from lib.python.core.project_binding import resolve_target as resolve_project_target
 from lib.python.core.project_binding import resolve_target_file
-from lib.python.core.report import emit
+from lib.python.core.report import emit, render_value
 from lib.python.core.runtime import sanitize
 from lib.python.core.target import (
     GitLabSelection,
@@ -157,7 +158,17 @@ class MachineArgumentParser(TrackedArgumentParser):
             contract = describe(Path(self.prog).name)
         if contract is None:
             return super().format_help()
-        return CommandHelp(contract).render(self)
+        help_view = CommandHelp(contract)
+        if help_view.text("command") not in HELP_VERB_OPTIONS:
+            return help_view.render(self)
+        arguments = self.requested
+        if "--" in arguments:
+            arguments = arguments[: arguments.index("--")]
+        verb = help_view.selected_verb(self, arguments)
+        record = help_view.discovery(self, verb)
+        if "--json" in arguments and ("-h" in arguments or "--help" in arguments):
+            return render_value(record, "json", compact=True, ordered=True)
+        return CommandHelp({**contract, **record}).render(self, verb)
 
     def error(self, message: str) -> NoReturn:
         """Report invalid arguments in the explicitly selected output format.
