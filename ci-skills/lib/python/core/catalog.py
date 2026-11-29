@@ -29,8 +29,8 @@ from typing import Final, Optional, Union
 
 from lib.python.core.action_modes import (
     GITLAB_MODE_POLICY,
-    MAX_ACTION_TIMEOUT,
     GITLAB_RUNNER_READ_OPERATIONS,
+    MAX_ACTION_TIMEOUT,
     TOOL_POD_MODE_POLICY,
     ActionMode,
     ActionModePolicy,
