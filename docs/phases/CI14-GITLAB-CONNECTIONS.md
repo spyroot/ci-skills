@@ -8,6 +8,8 @@
   APPLIED/NO_OP, verify) are accepted by the live-acceptance checker, `ci-skills/required` reads
   back success on main `47c55eb`, follow-up #130 is closed, and the owned fixture repository
   `1442655376` is verified absent. See the completed ExecPlan for the recorded evidence.
+- 2026-11-29: PR #186 (`3d868ac`) added cleanup for partial Agent installations after a native install
+  failure. Its required CI passed on `e435831`.
 
 ## Authority
 

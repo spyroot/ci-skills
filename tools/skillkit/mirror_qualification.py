@@ -61,11 +61,10 @@ import abc
 import argparse
 import contextlib
 import json
-import os
+import os  # noqa: F401 - retained for test monkeypatch on os.replace
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
@@ -76,6 +75,12 @@ from types import FrameType, ModuleType
 from typing import Any, Final, Optional, TypeVar
 from urllib.parse import quote
 
+from skillkit.atomic_io import (
+    STAGED_SUFFIX as _ATOMIC_STAGED_SUFFIX,
+)
+from skillkit.atomic_io import (
+    write_json_atomic,
+)
 from skillkit.installed_copy import (
     InstalledCopyError,
     bind_skill,
@@ -109,7 +114,7 @@ DEFAULT_SETTLE_SECONDS: Final = 30
 COMMAND_TIMEOUT_MARGIN_SECONDS: Final = 60
 OUTPUT_SUFFIX: Final = ".json"
 STDERR_SUFFIX: Final = ".stderr"
-STAGED_SUFFIX: Final = ".partial"
+STAGED_SUFFIX: Final = _ATOMIC_STAGED_SUFFIX
 WRITE_MODE: Final = "w"
 LIVE_PLAN_OPTION: Final = "--live-plan"
 APPLY_OPTION: Final = "--apply"
@@ -1541,8 +1546,7 @@ class MirrorQualification:
         """
         path = self.inputs.work_dir / ALLOCATION_FILE
         try:
-            with _staged(path, fields) as temporary:
-                os.link(temporary, path)
+            write_json_atomic(path, fields, overwrite=False)
         except FileExistsError as exc:
             raise QualificationError(ALLOCATION_EXISTS) from exc
         except OSError as exc:
@@ -1931,41 +1935,6 @@ def _read(path: Path) -> JSONMap:
     return data
 
 
-def _json_text(data: JSONMap) -> str:
-    """Render one JSON object with sorted keys and a trailing newline.
-
-    :param data: Object to render.
-    :returns: JSON text.
-    """
-    return json.dumps(data, indent=2, sort_keys=True) + "\n"
-
-
-@contextlib.contextmanager
-def _staged(path: Path, data: JSONMap) -> Iterator[Path]:
-    """Write one JSON object to a synced temporary file beside ``path``.
-
-    ``_staged`` removes the temporary file on exit, unless ``os.replace`` already
-    moved it.
-
-    :param path: Final file; the temporary file goes in its directory.
-    :param data: Object to write.
-    :yields: Temporary file path.
-    :raises OSError: The temporary file cannot be created or written.
-    """  # noqa: DOC502 - mkstemp, write and fsync raise OSError.
-    descriptor, name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=STAGED_SUFFIX, dir=path.parent
-    )
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, WRITE_MODE, encoding="utf-8") as stream:
-            stream.write(_json_text(data))
-            stream.flush()
-            os.fsync(stream.fileno())
-        yield temporary
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _write(path: Path, data: JSONMap) -> None:
     """Write one JSON object atomically with ``os.replace``.
 
@@ -1974,7 +1943,6 @@ def _write(path: Path, data: JSONMap) -> None:
     :raises QualificationError: The file cannot be written.
     """
     try:
-        with _staged(path, data) as temporary:
-            os.replace(temporary, path)
+        write_json_atomic(path, data, overwrite=True)
     except OSError as exc:
         raise QualificationError(f"write_failed:{path.name}") from exc

@@ -679,6 +679,8 @@ def test_attach_refuses_foreign_or_repeated_input(
         assert reason == expected[change]
         assert not paths["out"].exists()
     else:
+        assert reason.startswith("agent_cleanup_output_exists")
+        assert "remove the existing receipt first" in reason
         assert paths["out"].read_text(encoding="utf-8") == "{}"
 
 
@@ -1218,3 +1220,205 @@ def test_file_module_refuses_a_file_without_a_python_loader(
     assert str(refused.value) == str(source)
     assert source.read_bytes() == before
     assert CLI.REPOSITORY_STATUS_NAME not in sys.modules
+
+
+def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Observe refuses existing --out without --overwrite and replaces atomically with it."""
+    connect = _fixture(CONNECT_FIXTURE)
+    ownership = CLEANUP.connect_ownership(connect)
+    authorities = _authorities(
+        connect,
+        cluster_uid=ownership["cluster_uid"],
+        digest=connect["skill"][KEYS.digest],
+    )
+    out = tmp_path / FILES["stage"]
+    out.write_text("existing-stage", encoding="utf-8")
+
+    code, selected, logical, _ = _observe(
+        monkeypatch,
+        tmp_path,
+        connect,
+        authorities,
+        CLI.BINDING_OPTION,
+        BINDING,
+        GITLAB_OPTION,
+        PUBLIC,
+    )
+    status, reason = _reason(capsys)
+    assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
+    assert reason.startswith("agent_cleanup_output_exists")
+    assert "remove the existing receipt first" in reason
+    assert out.read_text(encoding="utf-8") == "existing-stage"
+    assert selected == []
+    assert logical == []
+    assert not list(tmp_path.glob("*.partial"))
+
+    code_ow, _, _, _ = _observe(
+        monkeypatch,
+        tmp_path,
+        connect,
+        authorities,
+        CLI.BINDING_OPTION,
+        BINDING,
+        GITLAB_OPTION,
+        PUBLIC,
+        "--overwrite",
+    )
+    status_ow, _ = _reason(capsys)
+    assert (code_ow, status_ow) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
+    stage = json.loads(out.read_text(encoding="utf-8"))
+    assert stage["run_id"] == ownership["run_id"]
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_attach_replaces_existing_out_with_overwrite(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Attach atomically replaces an existing --out when --overwrite is supplied."""
+    start = datetime.now(UTC) - timedelta(hours=1)
+    receipts = _series(start)
+    connect = receipts[CONNECT_KEY]
+    paths = _attach_files(
+        tmp_path,
+        receipts,
+        _stage(connect, start + timedelta(minutes=3, seconds=30)),
+        _stage(connect, start + timedelta(minutes=4, seconds=30)),
+    )
+    paths["out"].write_text('{"stale": true}', encoding="utf-8")
+
+    code = CLI.main(
+        [
+            CLI.ATTACH,
+            CLI.SKILL_OPTION,
+            str(SKILL_ROOT),
+            "--connect-receipt",
+            str(paths["connect"]),
+            "--after",
+            str(paths["after"]),
+            "--repeat",
+            str(paths["repeat"]),
+            "--receipt",
+            str(paths["receipt"]),
+            "--out",
+            str(paths["out"]),
+            "--overwrite",
+        ]
+    )
+    assert (code, _reason(capsys)[0]) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
+    attached = json.loads(paths["out"].read_text(encoding="utf-8"))
+    complete = [*(r for k, r in receipts.items() if k != REPEAT_KEY), attached]
+    assert EVIDENCE.check_agent_series(complete, now=datetime.now(UTC)) == ()
+    assert not list(tmp_path.glob("*.partial"))
+
+
+@pytest.mark.parametrize("mode", ("observe", "attach"))
+def test_overwrite_preserves_existing_out_on_atomic_replace_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    """Simulated os.replace failure leaves existing --out intact and cleans .partial files."""
+    atomic_io = sys.modules[CLI.write_json_atomic.__module__]
+
+    def fail_replace(src: object, dst: object) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(atomic_io.os, "replace", fail_replace)
+
+    if mode == "observe":
+        connect = _fixture(CONNECT_FIXTURE)
+        ownership = CLEANUP.connect_ownership(connect)
+        authorities = _authorities(
+            connect,
+            cluster_uid=ownership["cluster_uid"],
+            digest=connect["skill"][KEYS.digest],
+        )
+        out = tmp_path / FILES["stage"]
+        out.write_text("preserve-observe", encoding="utf-8")
+        code, _, _, _ = _observe(
+            monkeypatch,
+            tmp_path,
+            connect,
+            authorities,
+            CLI.BINDING_OPTION,
+            BINDING,
+            GITLAB_OPTION,
+            PUBLIC,
+            "--overwrite",
+        )
+        status, reason = _reason(capsys)
+        assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
+        assert "simulated replace failure" in reason
+        assert out.read_text(encoding="utf-8") == "preserve-observe"
+    else:
+        start = datetime.now(UTC) - timedelta(hours=1)
+        receipts = _series(start)
+        connect = receipts[CONNECT_KEY]
+        paths = _attach_files(
+            tmp_path,
+            receipts,
+            _stage(connect, start + timedelta(minutes=3, seconds=30)),
+            _stage(connect, start + timedelta(minutes=4, seconds=30)),
+        )
+        paths["out"].write_text("preserve-attach", encoding="utf-8")
+        code = CLI.main(
+            [
+                CLI.ATTACH,
+                CLI.SKILL_OPTION,
+                str(SKILL_ROOT),
+                "--connect-receipt",
+                str(paths["connect"]),
+                "--after",
+                str(paths["after"]),
+                "--repeat",
+                str(paths["repeat"]),
+                "--receipt",
+                str(paths["receipt"]),
+                "--out",
+                str(paths["out"]),
+                "--overwrite",
+            ]
+        )
+        status, reason = _reason(capsys)
+        assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
+        assert "simulated replace failure" in reason
+        assert paths["out"].read_text(encoding="utf-8") == "preserve-attach"
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_attach_refuses_concurrent_out_creation_during_atomic_link_actionably(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A FileExistsError from os.link still reports agent_cleanup_output_exists and cleans .partial."""
+    start = datetime.now(UTC) - timedelta(hours=1)
+    receipts = _series(start)
+    connect = receipts[CONNECT_KEY]
+    paths = _attach_files(
+        tmp_path,
+        receipts,
+        _stage(connect, start + timedelta(minutes=3, seconds=30)),
+        _stage(connect, start + timedelta(minutes=4, seconds=30)),
+    )
+    atomic_io = sys.modules[CLI.write_json_atomic.__module__]
+
+    def race_link(src: object, dst: object) -> None:
+        Path(str(dst)).write_text('{"raced": true}', encoding="utf-8")
+        raise FileExistsError(17, "File exists", str(dst))
+
+    monkeypatch.setattr(atomic_io.os, "link", race_link)
+
+    code = _attach(paths)
+
+    status, reason = _reason(capsys)
+    assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
+    assert reason.startswith("agent_cleanup_output_exists")
+    assert "remove the existing receipt first" in reason
+    assert paths["out"].read_text(encoding="utf-8") == '{"raced": true}'
+    assert not list(tmp_path.glob("*.partial"))

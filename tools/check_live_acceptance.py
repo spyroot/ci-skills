@@ -26,12 +26,14 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import runpy
 import subprocess
 import sys
 import tarfile
+import weakref
 from collections.abc import Callable, Mapping, MutableMapping, MutableSequence, Sequence
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -39,6 +41,7 @@ from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Final, Optional, TypeAlias, TypedDict
 from urllib.parse import urlsplit
 
@@ -89,7 +92,16 @@ from lib.python.core.kubernetes.podman_evidence import (
     parse_probe_markers,
 )
 from lib.python.core.logging import add_log_arguments, log_event
-from lib.python.core.provenance import DIGEST_VALUE_KEY, FUNCTIONAL_DIGEST_KEY
+from lib.python.core.provenance import (
+    DIGEST_VALUE_KEY,
+    EXCLUDED_DIRECTORIES,
+    EXCLUDED_NAMES,
+    EXCLUDED_SUFFIXES,
+    FUNCTIONAL_DIGEST_KEY,
+    FUNCTIONAL_EXCLUDED_SUFFIXES,
+    _digest_entries,
+    _file_entries,
+)
 from lib.python.core.report import plan_digest
 from lib.python.core.runner_scope import (
     SCOPE_CALLBACK,
@@ -319,6 +331,642 @@ SUPPORTED_REQUIRED_OPERATIONS: Final[frozenset[OperationKey]] = (
     | {(RECEIPT_KIND, None, None)}
 )
 IMAGE_BUILD_READINESS_SCHEMA: Final = "results/image-build-readiness.schema.json"
+CAPABILITY_ENTRYPOINTS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "access_check": ("bin/access_check.py",),
+        "ceph_cluster": ("bin/ceph_cluster.py",),
+        "ceph_kernel": ("bin/ceph_kernel.py",),
+        "ci_api": ("bin/ci-api",),
+        "ci_binary_build": ("bin/ci-binary-build",),
+        "cilium_node": ("bin/cilium_node.py",),
+        "cilium_status": ("bin/cilium_status.py",),
+        "create_selfhosted_runner": ("bin/create_selfhosted_runner.py",),
+        "event_trace": ("bin/event_trace.py",),
+        "gitlab_access": ("bin/gitlab_access.py",),
+        "gitlab_agent": ("bin/gitlab_agent.py",),
+        "gitlab_issue": ("bin/gitlab_issue.py",),
+        "gitlab_job": ("bin/gitlab_job.py",),
+        "gitlab_merge_request": ("bin/gitlab_mr.py",),
+        "gitlab_milestone": ("bin/gitlab_milestone.py",),
+        "gitlab_mirror": ("bin/gitlab_mirror.py",),
+        "gitlab_pipeline": ("bin/gitlab_pipeline.py",),
+        "gitlab_repository": ("bin/gitlab_repository.py",),
+        "gitlab_runner": ("bin/gitlab_runner.py",),
+        "gitlab_runner_manager": ("bin/gitlab_runner_manager.py",),
+        "gitlab_wiki": ("bin/gitlab_wiki.py",),
+        "harbor_pull": ("bin/harbor_pull.py",),
+        "harbor_push": ("bin/harbor_push.py",),
+        "image_build_readiness": ("bin/image_build_readiness.py",),
+        "k8s_verify_mtu_consistency": ("bin/k8s_verify_mtu_consistency.py",),
+        "nvidia_gpu_operator": ("bin/nvidia_gpu_operator.py",),
+        "ocp_node_onboard": ("bin/ocp_node_onboard.py",),
+        "olm_operator": ("bin/ocp_operator.py",),
+        "reference_next": ("bin/reference.py",),
+        "storage_report": ("bin/storage_report.py",),
+        "tool_pod": ("bin/prepare_tool_pod.py",),
+        "toolbox": ("bin/toolbox.py",),
+    }
+)
+_SCRIPT_TO_CAPABILITY: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        alias: capability
+        for capability, scripts in CAPABILITY_ENTRYPOINTS.items()
+        for script in scripts
+        for alias in (script, script.removeprefix("bin/"))
+    }
+)
+_SCHEMA_REF_RE: Final = re.compile(r"(?:schemas/)?[A-Za-z0-9_./-]+\.schema\.json")
+
+
+def _receipt_capability(receipt: JSONObject) -> Optional[str]:
+    """Return the canonical capability key for a receipt, or None if unknown.
+
+    :param receipt: Parsed receipt document carrying a ``kind`` field.
+    :returns: Canonical capability identifier in ``CAPABILITY_ENTRYPOINTS``, or None.
+    """
+    kind = receipt.get(KIND_FIELD)
+    if isinstance(kind, str) and kind in CAPABILITY_ENTRYPOINTS:
+        return kind
+    return None
+
+
+def _resolve_capability(capability: str) -> tuple[str, tuple[str, ...]]:
+    """Normalize a capability or script name to ``(capability, entrypoints)``.
+
+    :param capability: Canonical capability key or ``bin/`` script identifier.
+    :returns: Canonical capability name and relative entrypoint paths.
+    :raises AcceptanceError: If ``capability`` does not map to a known capability.
+    """
+    canonical = (
+        capability
+        if capability in CAPABILITY_ENTRYPOINTS
+        else _SCRIPT_TO_CAPABILITY.get(capability)
+    )
+    if canonical is None:
+        raise AcceptanceError(f"capability_unknown:{capability}")
+    return canonical, CAPABILITY_ENTRYPOINTS[canonical]
+
+
+def _is_type_checking_guard(test: ast.AST) -> bool:
+    """Return whether an ``if`` guard checks ``TYPE_CHECKING``."""
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+class _RuntimeImportVisitor(ast.NodeVisitor):
+    """Collect runtime imports, string constants, and schema calls skipping TYPE_CHECKING."""
+
+    def __init__(self, *, collect_strings: bool) -> None:
+        """Initialize runtime AST collection state.
+
+        :param collect_strings: Whether string literals are collected from this module.
+        """
+        self.collect_strings = collect_strings
+        self.imports: list[ast.Import] = []
+        self.import_froms: list[ast.ImportFrom] = []
+        self.strings: list[str] = []
+        self.validate_calls: list[ast.AST] = []
+
+    def visit_If(self, node: ast.If) -> None:
+        """Skip ``if TYPE_CHECKING:`` body while still visiting ``orelse``.
+
+        :param node: Conditional AST node under inspection.
+        """
+        self.visit(node.test)
+        if not _is_type_checking_guard(node.test):
+            for stmt in node.body:
+                self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        """Record an ``import ...`` statement.
+
+        :param node: Import statement AST node.
+        """
+        self.imports.append(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """Record a ``from ... import ...`` statement.
+
+        :param node: ImportFrom statement AST node.
+        """
+        self.import_froms.append(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        """Record non-empty string constants when scanning non-catalog modules.
+
+        :param node: Constant AST node.
+        """
+        if self.collect_strings and isinstance(node.value, str) and node.value:
+            self.strings.append(node.value)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        """Record ``validate_specification(_, schema)`` schema arguments.
+
+        :param node: Call expression AST node.
+        """
+        func = node.func
+        is_validate = (
+            isinstance(func, ast.Name) and func.id == "validate_specification"
+        ) or (isinstance(func, ast.Attribute) and func.attr == "validate_specification")
+        if is_validate:
+            if len(node.args) >= 2:
+                self.validate_calls.append(node.args[1])
+            else:
+                for kw in node.keywords:
+                    if kw.arg == "name":
+                        self.validate_calls.append(kw.value)
+        self.generic_visit(node)
+
+
+def _is_regular_non_symlink(path: Path) -> bool:
+    """Return True only for an existing regular non-symlink file."""
+    return path.is_file() and not path.is_symlink()
+
+
+def _resolve_module_path(skill_root: Path, dotted_module: str) -> Optional[Path]:
+    """Resolve one dotted module path under ``skill_root`` to ``.py`` or ``__init__.py``."""
+    if not dotted_module:
+        return None
+    parts = dotted_module.split(".")
+    base = skill_root.joinpath(*parts)
+    module_file = base.with_suffix(".py")
+    if _is_regular_non_symlink(module_file):
+        return module_file
+    package_init = base / "__init__.py"
+    if _is_regular_non_symlink(package_init):
+        return package_init
+    return None
+
+
+def _parent_package_inits(skill_root: Path, file_path: Path) -> list[Path]:
+    """Return all existing parent ``__init__.py`` files under ``skill_root / 'lib'``."""
+    lib_root = skill_root / "lib"
+    inits: list[Path] = []
+    current = file_path.parent
+    while current != skill_root and current.is_relative_to(lib_root):
+        init_file = current / "__init__.py"
+        if _is_regular_non_symlink(init_file):
+            inits.append(init_file)
+        current = current.parent
+    return inits
+
+
+def _module_string_constants(tree: ast.AST) -> dict[str, str]:
+    """Extract top-level string constant assignments from one AST module."""
+    constants: dict[str, str] = {}
+    if not isinstance(tree, ast.Module):
+        return constants
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
+            if isinstance(stmt.value.value, str):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        constants[target.id] = stmt.value.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            constants[stmt.target.id] = stmt.value.value
+    return constants
+
+
+def _imported_string_constants(
+    skill_root: Path,
+    file_path: Path,
+    tree: ast.AST,
+    parsed_constants: Mapping[Path, Mapping[str, str]],
+) -> dict[str, str]:
+    """Resolve string constants imported from other modules in the closure."""
+    imported: dict[str, str] = {}
+    if not isinstance(tree, ast.Module):
+        return imported
+    rel_parts = file_path.relative_to(skill_root).parts
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        target_mod: Optional[str] = None
+        if node.level > 0:
+            pkg_parts = rel_parts[:-1]
+            if node.level - 1 <= len(pkg_parts):
+                base_parts = pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                mod_parts = list(base_parts) + (
+                    node.module.split(".") if node.module else []
+                )
+                target_mod = ".".join(mod_parts)
+        elif node.module and (node.module == "lib" or node.module.startswith("lib.")):
+            target_mod = node.module
+        if not target_mod:
+            continue
+        target_path = _resolve_module_path(skill_root, target_mod)
+        if target_path is None or target_path not in parsed_constants:
+            continue
+        target_consts = parsed_constants[target_path]
+        for alias in node.names:
+            if alias.name in target_consts:
+                local_name = alias.asname or alias.name
+                imported[local_name] = target_consts[alias.name]
+    return imported
+
+
+def _catalog_command_schemas(
+    catalog_tree: ast.AST,
+    capability: str,
+    entrypoints: Sequence[str],
+    catalog_constants: Mapping[str, str],
+) -> set[str]:
+    """Extract schema strings only from the matching ``COMMANDS`` entry in ``catalog.py``."""
+    if not isinstance(catalog_tree, ast.Module):
+        return set()
+    script_names = {
+        alias for ep in entrypoints for alias in (ep, ep.removeprefix("bin/"))
+    }
+    commands_dict: Optional[ast.Dict] = None
+    for stmt in catalog_tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "COMMANDS"
+                for target in stmt.targets
+            )
+            and isinstance(stmt.value, ast.Dict)
+        ):
+            commands_dict = stmt.value
+            break
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "COMMANDS"
+            and isinstance(stmt.value, ast.Dict)
+        ):
+            commands_dict = stmt.value
+            break
+    if commands_dict is None:
+        return set()
+
+    matched_schemas: set[str] = set()
+    for key_node, value_node in zip(commands_dict.keys, commands_dict.values):
+        if key_node is None:
+            continue
+        entry_matches = (
+            isinstance(key_node, ast.Constant)
+            and isinstance(key_node.value, str)
+            and key_node.value in script_names
+        )
+        if not entry_matches and isinstance(value_node, ast.Dict):
+            for k, v in zip(value_node.keys, value_node.values):
+                if (
+                    isinstance(k, ast.Constant)
+                    and k.value == "kind"
+                    and isinstance(v, ast.Constant)
+                    and v.value == capability
+                ):
+                    entry_matches = True
+                    break
+        if not entry_matches:
+            continue
+        for subnode in ast.walk(value_node):
+            text: Optional[str] = None
+            if isinstance(subnode, ast.Constant) and isinstance(subnode.value, str):
+                text = subnode.value
+            elif isinstance(subnode, ast.Name) and subnode.id in catalog_constants:
+                text = catalog_constants[subnode.id]
+            if text is not None:
+                for match in _SCHEMA_REF_RE.findall(text):
+                    if not match.startswith("*"):
+                        matched_schemas.add(match)
+    return matched_schemas
+
+
+def _collect_json_refs(document: object) -> set[str]:
+    """Recursively gather all ``$ref`` strings from a decoded JSON Schema."""
+    refs: set[str] = set()
+    if isinstance(document, Mapping):
+        raw_ref = document.get("$ref")
+        if isinstance(raw_ref, str):
+            refs.add(raw_ref)
+        for value in document.values():
+            refs.update(_collect_json_refs(value))
+    elif isinstance(document, list):
+        for item in document:
+            refs.update(_collect_json_refs(item))
+    return refs
+
+
+def _resolve_schema_file(schemas_root: Path, schema_ref: str, capability: str) -> Path:
+    """Resolve one relative schema name under ``schemas_root``."""
+    relative = schema_ref.removeprefix("schemas/")
+    candidate = (schemas_root / relative).resolve()
+    if not candidate.is_relative_to(schemas_root) or not _is_regular_non_symlink(
+        candidate
+    ):
+        raise AcceptanceError(f"capability_schema_missing:{capability}:{schema_ref}")
+    return candidate
+
+
+def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
+    """Compute the deterministic runtime + schema file closure for ``capability``.
+
+    :param root: Skill root directory containing ``bin/``, ``lib/``, and ``schemas/``.
+    :param capability: Canonical capability key or entrypoint script identifier.
+    :returns: Sorted regular non-symlink files in the capability's closure.
+    :raises AcceptanceError: If the root, entrypoint, import, asset, or schema
+        closure cannot be resolved or contains invalid syntax/JSON.
+    """
+    skill_root = Path(root).resolve()
+    if not skill_root.is_dir():
+        raise AcceptanceError(f"capability_root_missing:{skill_root}")
+    canonical, entrypoints = _resolve_capability(capability)
+
+    queue: list[Path] = []
+    for rel in entrypoints:
+        entry_path = (skill_root / rel).resolve()
+        if not entry_path.is_relative_to(
+            skill_root / "bin"
+        ) or not _is_regular_non_symlink(entry_path):
+            raise AcceptanceError(f"capability_entrypoint_missing:{canonical}")
+        queue.append(entry_path)
+
+    visited_py: set[Path] = set()
+    collected_files: set[Path] = set()
+    parsed_asts: dict[Path, ast.AST] = {}
+    non_catalog_strings: list[tuple[Path, str]] = []
+    validate_calls: list[tuple[Path, ast.AST]] = []
+
+    def enqueue_lib_file(path: Path) -> None:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(skill_root) or not _is_regular_non_symlink(
+            resolved
+        ):
+            raise AcceptanceError(f"capability_unresolved_import:{canonical}")
+        if resolved not in visited_py:
+            queue.append(resolved)
+        if resolved.is_relative_to(skill_root / "lib"):
+            for init_path in _parent_package_inits(skill_root, resolved):
+                init_resolved = init_path.resolve()
+                if init_resolved not in visited_py:
+                    queue.append(init_resolved)
+
+    while queue:
+        current = queue.pop(0)
+        if current in visited_py:
+            continue
+        if not _is_regular_non_symlink(current):
+            raise AcceptanceError(f"capability_unresolved_import:{canonical}")
+        visited_py.add(current)
+        collected_files.add(current)
+
+        rel_current = current.relative_to(skill_root)
+        is_catalog = rel_current.as_posix() == "lib/python/core/catalog.py"
+        try:
+            tree = ast.parse(current.read_text(encoding="utf-8"), filename=str(current))
+        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+            raise AcceptanceError(f"capability_parse_failed:{canonical}") from exc
+        parsed_asts[current] = tree
+
+        visitor = _RuntimeImportVisitor(collect_strings=not is_catalog)
+        visitor.visit(tree)
+        for text in visitor.strings:
+            non_catalog_strings.append((current, text))
+        if not is_catalog:
+            for schema_arg in visitor.validate_calls:
+                validate_calls.append((current, schema_arg))
+
+        in_bin = rel_current.parts[0] == "bin"
+        for imp in visitor.imports:
+            for alias in imp.names:
+                mod = alias.name
+                if in_bin and mod == "_bootstrap":
+                    bootstrap = skill_root / "bin" / "_bootstrap.py"
+                    if not _is_regular_non_symlink(bootstrap):
+                        raise AcceptanceError(
+                            f"capability_unresolved_import:{canonical}"
+                        )
+                    enqueue_lib_file(bootstrap)
+                elif mod == "lib" or mod.startswith("lib."):
+                    resolved = _resolve_module_path(skill_root, mod)
+                    if resolved is None:
+                        raise AcceptanceError(
+                            f"capability_unresolved_import:{canonical}"
+                        )
+                    enqueue_lib_file(resolved)
+
+        for imp_from in visitor.import_froms:
+            if imp_from.level > 0:
+                pkg_parts = rel_current.parts[:-1]
+                if imp_from.level - 1 > len(pkg_parts):
+                    raise AcceptanceError(f"capability_unresolved_import:{canonical}")
+                base_parts = pkg_parts[: len(pkg_parts) - (imp_from.level - 1)]
+                mod_parts = list(base_parts) + (
+                    imp_from.module.split(".") if imp_from.module else []
+                )
+                target_mod = ".".join(mod_parts)
+                resolved_any = False
+                resolved_mod = _resolve_module_path(skill_root, target_mod)
+                if resolved_mod is not None:
+                    enqueue_lib_file(resolved_mod)
+                    resolved_any = True
+                for alias in imp_from.names:
+                    if alias.name == "*":
+                        continue
+                    sub_mod = f"{target_mod}.{alias.name}" if target_mod else alias.name
+                    resolved_sub = _resolve_module_path(skill_root, sub_mod)
+                    if resolved_sub is not None:
+                        enqueue_lib_file(resolved_sub)
+                        resolved_any = True
+                if not resolved_any:
+                    raise AcceptanceError(f"capability_unresolved_import:{canonical}")
+            else:
+                mod = imp_from.module or ""
+                if in_bin and mod == "_bootstrap":
+                    bootstrap = skill_root / "bin" / "_bootstrap.py"
+                    if not _is_regular_non_symlink(bootstrap):
+                        raise AcceptanceError(
+                            f"capability_unresolved_import:{canonical}"
+                        )
+                    enqueue_lib_file(bootstrap)
+                elif mod == "lib" or mod.startswith("lib."):
+                    resolved_any = False
+                    resolved_mod = _resolve_module_path(skill_root, mod)
+                    if resolved_mod is not None:
+                        enqueue_lib_file(resolved_mod)
+                        resolved_any = True
+                    for alias in imp_from.names:
+                        if alias.name == "*":
+                            continue
+                        sub_mod = f"{mod}.{alias.name}"
+                        resolved_sub = _resolve_module_path(skill_root, sub_mod)
+                        if resolved_sub is not None:
+                            enqueue_lib_file(resolved_sub)
+                            resolved_any = True
+                    if not resolved_any:
+                        raise AcceptanceError(
+                            f"capability_unresolved_import:{canonical}"
+                        )
+
+    # Non-Python runtime assets under lib/
+    lib_root = (skill_root / "lib").resolve()
+    bash_root = (lib_root / "bash").resolve()
+    bash_by_name: dict[str, list[Path]] = {}
+    if bash_root.is_dir():
+        for bash_file in sorted(bash_root.rglob("*")):
+            if _is_regular_non_symlink(bash_file) and bash_file.suffix in {
+                ".sh",
+                ".bash",
+            }:
+                bash_by_name.setdefault(bash_file.name, []).append(bash_file.resolve())
+
+    for source_file, text in non_catalog_strings:
+        if text.startswith("lib/"):
+            asset = (skill_root / text).resolve()
+            if asset.is_relative_to(lib_root) and _is_regular_non_symlink(asset):
+                collected_files.add(asset)
+        elif "/" not in text and text.endswith((".sh", ".bash")):
+            for asset in bash_by_name.get(text, ()):
+                collected_files.add(asset)
+        elif "/" not in text and text.endswith((".yml", ".yaml", ".py")):
+            sibling = (source_file.parent / text).resolve()
+            if sibling.is_relative_to(lib_root) and _is_regular_non_symlink(sibling):
+                collected_files.add(sibling)
+
+    # Referenced schemas + transitive $ref closure
+    schemas_root = (skill_root / "schemas").resolve()
+    parsed_constants = {
+        path: _module_string_constants(tree) for path, tree in parsed_asts.items()
+    }
+    direct_schema_refs: set[str] = set()
+    for _, text in non_catalog_strings:
+        if (
+            text.endswith(".schema.json")
+            and "*" not in text
+            and not text.startswith(("http://", "https://"))
+        ):
+            direct_schema_refs.add(text)
+    for source_file, schema_arg in validate_calls:
+        if isinstance(schema_arg, ast.Constant) and isinstance(schema_arg.value, str):
+            direct_schema_refs.add(schema_arg.value)
+        elif isinstance(schema_arg, ast.Name):
+            local_consts = parsed_constants.get(source_file, {})
+            if schema_arg.id in local_consts:
+                direct_schema_refs.add(local_consts[schema_arg.id])
+            else:
+                imported_consts = _imported_string_constants(
+                    skill_root, source_file, parsed_asts[source_file], parsed_constants
+                )
+                if schema_arg.id in imported_consts:
+                    direct_schema_refs.add(imported_consts[schema_arg.id])
+
+    catalog_path = (skill_root / "lib/python/core/catalog.py").resolve()
+    if catalog_path in parsed_asts:
+        direct_schema_refs.update(
+            _catalog_command_schemas(
+                parsed_asts[catalog_path],
+                canonical,
+                entrypoints,
+                parsed_constants.get(catalog_path, {}),
+            )
+        )
+
+    if direct_schema_refs:
+        if not schemas_root.is_dir():
+            raise AcceptanceError(f"capability_schema_missing:{canonical}:schemas")
+        id_to_path: dict[str, Path] = {}
+        for schema_file in sorted(schemas_root.rglob("*.schema.json")):
+            if not _is_regular_non_symlink(schema_file):
+                continue
+            resolved_schema = schema_file.resolve()
+            try:
+                schema_doc = json.loads(resolved_schema.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise AcceptanceError(
+                    f"capability_schema_invalid:{canonical}:{schema_file.name}"
+                ) from exc
+            if isinstance(schema_doc, Mapping) and isinstance(
+                schema_doc.get("$id"), str
+            ):
+                id_to_path[schema_doc["$id"]] = resolved_schema
+
+        schema_queue: list[Path] = [
+            _resolve_schema_file(schemas_root, ref, canonical)
+            for ref in sorted(direct_schema_refs)
+        ]
+        visited_schemas: set[Path] = set()
+        while schema_queue:
+            current_schema = schema_queue.pop(0)
+            if current_schema in visited_schemas:
+                continue
+            visited_schemas.add(current_schema)
+            collected_files.add(current_schema)
+            try:
+                schema_doc = json.loads(current_schema.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise AcceptanceError(
+                    f"capability_schema_invalid:{canonical}:{current_schema.name}"
+                ) from exc
+            for raw_ref in sorted(_collect_json_refs(schema_doc)):
+                target_part, _, _ = raw_ref.partition("#")
+                if not target_part:
+                    continue
+                if target_part in id_to_path:
+                    target_path = id_to_path[target_part]
+                else:
+                    candidate = (current_schema.parent / target_part).resolve()
+                    if candidate.is_relative_to(
+                        schemas_root
+                    ) and _is_regular_non_symlink(candidate):
+                        target_path = candidate
+                    elif target_part.startswith("schemas/"):
+                        target_path = _resolve_schema_file(
+                            schemas_root, target_part, canonical
+                        )
+                    else:
+                        raise AcceptanceError(
+                            f"capability_schema_missing:{canonical}:{target_part}"
+                        )
+                if target_path not in visited_schemas:
+                    schema_queue.append(target_path)
+
+    filtered: list[Path] = []
+    for path in collected_files:
+        if not _is_regular_non_symlink(path):
+            continue
+        relative = path.relative_to(skill_root)
+        if any(part in EXCLUDED_DIRECTORIES for part in relative.parts):
+            continue
+        if (
+            path.suffix in EXCLUDED_SUFFIXES
+            or path.suffix in FUNCTIONAL_EXCLUDED_SUFFIXES
+            or path.name in EXCLUDED_NAMES
+        ):
+            continue
+        filtered.append(path)
+    return tuple(sorted(filtered, key=lambda item: item.relative_to(skill_root)))
+
+
+def capability_digest(root: Path, capability: str) -> str:
+    """Hash one capability's runtime code, assets, and referenced schemas.
+
+    Walks the capability's entrypoint(s), static AST runtime imports under
+    ``lib/`` (skipping ``if TYPE_CHECKING:`` blocks), referenced non-Python runtime
+    assets under ``lib/``, and referenced JSON schemas including their transitive
+    ``$ref`` targets, hashing with the same deterministic tree encoder used by
+    ``functional_digest``.
+
+    :param root: Installed or checked-out ``ci-skills`` directory.
+    :param capability: Canonical capability key (e.g., ``gitlab_mirror``) or
+        entrypoint script name.
+    :returns: Lowercase SHA-256 hex digest of the capability's closure.
+    :raises AcceptanceError: If the capability is unknown or any closure file,
+        import, asset, or schema cannot be resolved.
+    :raises OSError: If a closure file cannot be read for hashing.
+    """  # noqa: DOC502 - File reading propagates OSError.
+    skill_root = Path(root).resolve()
+    files = _capability_files(skill_root, capability)
+    return _digest_entries(_file_entries(skill_root, files))[DIGEST_VALUE_KEY]
 
 
 def _operation_key(receipt: JSONObject) -> Optional[OperationKey]:
@@ -568,16 +1216,10 @@ def check_candidate_identity(receipt: JSONObject, skill_root: Path) -> Sequence[
     return []
 
 
-@lru_cache(maxsize=32)
-def _source_functional_digest(skill_root: Path, revision: str) -> Optional[str]:
-    """Measure a retained source snapshot without altering the checkout.
-
-    :param skill_root: Current repository's installable skill directory.
-    :param revision: Verified forty-character source commit from the receipt.
-    :returns: Original functional digest, or None when source is unavailable.
-    """
-    from lib.python.core.provenance import functional_digest
-
+def _extract_source_snapshot(
+    skill_root: Path, revision: str, destination: Path
+) -> bool:
+    """Extract ``revision:skill_root.name`` into ``destination`` without altering checkout."""
     try:
         archive = subprocess.run(
             [
@@ -593,12 +1235,30 @@ def _source_functional_digest(skill_root: Path, revision: str) -> Optional[str]:
             timeout=30,
         )
         if archive.returncode:
-            return None
-        with TemporaryDirectory(prefix="ci-skills-receipt-source-") as directory:
-            with tarfile.open(fileobj=BytesIO(archive.stdout)) as source:
-                source.extractall(directory, filter="data")
-            return functional_digest(Path(directory))
+            return False
+        with tarfile.open(fileobj=BytesIO(archive.stdout)) as source:
+            source.extractall(destination, filter="data")
+        return True
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError):
+        return False
+
+
+@lru_cache(maxsize=32)
+def _source_functional_digest(skill_root: Path, revision: str) -> Optional[str]:
+    """Measure a retained source snapshot without altering the checkout.
+
+    :param skill_root: Current repository's installable skill directory.
+    :param revision: Verified forty-character source commit from the receipt.
+    :returns: Original functional digest, or None when source is unavailable.
+    """
+    from lib.python.core.provenance import functional_digest
+
+    try:
+        with TemporaryDirectory(prefix="ci-skills-receipt-source-") as directory:
+            if not _extract_source_snapshot(skill_root, revision, Path(directory)):
+                return None
+            return functional_digest(Path(directory))
+    except (OSError, ValueError):
         return None
 
 
@@ -1507,6 +2167,123 @@ class AcceptanceReview:
         self.matched_operations: MutableMapping[
             ReceiptPairKey, MutableMapping[str, tuple[str, JSONObject]]
         ] = {}
+        self._head_capability_digests: dict[str, str] = {}
+        self._snapshot_root_dirs: dict[str, Optional[Path]] = {}
+        self._snapshot_func_digests: dict[str, Optional[str]] = {}
+        self._snapshot_cap_digests: dict[tuple[str, str], Optional[str]] = {}
+        self._snapshot_tmpdir = TemporaryDirectory(
+            prefix="ci-skills-acceptance-snapshots-"
+        )
+        weakref.finalize(self, self._snapshot_tmpdir.cleanup)
+
+    def close(self) -> None:
+        """Release temporary source snapshot directories allocated during review."""
+        self._snapshot_tmpdir.cleanup()
+
+    def _snapshot_root(self, revision: str) -> Optional[Path]:
+        """Extract and cache ``revision`` once per review."""
+        if revision in self._snapshot_root_dirs:
+            return self._snapshot_root_dirs[revision]
+        dest = Path(self._snapshot_tmpdir.name) / revision
+        dest.mkdir(parents=True, exist_ok=True)
+        if not _extract_source_snapshot(self.skill_root, revision, dest):
+            self._snapshot_root_dirs[revision] = None
+            return None
+        self._snapshot_root_dirs[revision] = dest
+        return dest
+
+    def _source_functional_digest(self, revision: str) -> Optional[str]:
+        """Compute and cache ``functional_digest`` for ``revision``."""
+        if revision in self._snapshot_func_digests:
+            return self._snapshot_func_digests[revision]
+        from lib.python.core.provenance import functional_digest
+
+        snapshot = self._snapshot_root(revision)
+        if snapshot is None:
+            self._snapshot_func_digests[revision] = None
+            return None
+        try:
+            digest = functional_digest(snapshot)
+        except (OSError, ValueError):
+            digest = None
+        self._snapshot_func_digests[revision] = digest
+        return digest
+
+    def _head_capability_digest(self, capability: str) -> str:
+        """Compute and cache ``capability_digest`` for the candidate ``skill_root``."""
+        if capability not in self._head_capability_digests:
+            self._head_capability_digests[capability] = capability_digest(
+                self.skill_root, capability
+            )
+        return self._head_capability_digests[capability]
+
+    def _source_capability_digest(
+        self, revision: str, capability: str
+    ) -> Optional[str]:
+        """Compute and cache ``capability_digest`` at ``revision``."""
+        key = (revision, capability)
+        if key in self._snapshot_cap_digests:
+            return self._snapshot_cap_digests[key]
+        snapshot = self._snapshot_root(revision)
+        if snapshot is None:
+            self._snapshot_cap_digests[key] = None
+            return None
+        try:
+            digest = capability_digest(snapshot, capability)
+        except (AcceptanceError, OSError, ValueError):
+            digest = None
+        self._snapshot_cap_digests[key] = digest
+        return digest
+
+    def resolve_receipt_digest(
+        self, name: str, receipt: JSONObject
+    ) -> tuple[str, list[str]]:
+        """Resolve the expected functional digest for ``receipt``, allowing safe carry-forward.
+
+        When ``receipt.skill.functional_digest`` equals the candidate's current
+        ``functional_digest``, that digest is returned directly. When they differ,
+        carry-forward succeeds only if the receipt's source revision is verified,
+        its ``kind`` maps to a known capability, ``receipt.skill.functional_digest``
+        matches ``functional_digest(R)`` from git history, and
+        ``capability_digest(HEAD, C) == capability_digest(R, C)``. Otherwise the
+        current candidate's ``functional_digest`` is returned alongside any specific
+        carry-forward failure tokens so callers also preserve
+        ``<name>:functional_digest_mismatch``.
+
+        :param name: Receipt file name prefixed to each reported problem.
+        :param receipt: Parsed receipt object under evaluation.
+        :returns: Expected digest for ``_check_common`` and carry-forward problems.
+        """
+        reported = _mapping(receipt.get(SKILL_FIELD)).get(FUNCTIONAL_DIGEST_KEY)
+        if not reported or reported == self.functional_digest:
+            return self.functional_digest, []
+        if _check_source_revision(receipt):
+            return self.functional_digest, []
+        revision = receipt.get(TESTED_REVISION_FIELD)
+        if receipt.get(KIND_FIELD) == "gitlab_access" and revision is None:
+            revision = _mapping(
+                _mapping(receipt.get(SKILL_FIELD)).get(REVISION_FIELD)
+            ).get("value")
+        if not isinstance(revision, str):
+            return self.functional_digest, []
+        capability = _receipt_capability(receipt)
+        if capability is None:
+            return self.functional_digest, [f"{name}:capability_unknown"]
+        original_functional = self._source_functional_digest(revision)
+        if original_functional is None:
+            return self.functional_digest, [f"{name}:carry_forward_source_unavailable"]
+        if reported != original_functional:
+            return self.functional_digest, [
+                f"{name}:recorded_functional_digest_mismatch"
+            ]
+        try:
+            head_cap = self._head_capability_digest(capability)
+        except (AcceptanceError, OSError, ValueError):
+            return self.functional_digest, [f"{name}:capability_digest_mismatch"]
+        orig_cap = self._source_capability_digest(revision, capability)
+        if orig_cap is None or head_cap != orig_cap:
+            return self.functional_digest, [f"{name}:capability_digest_mismatch"]
+        return str(reported), []
 
     def setup_receipts(self) -> None:
         """Require the full live access receipt and retain each GitLab access context.
@@ -1516,11 +2293,12 @@ class AcceptanceReview:
         for name, receipt in self.setup.items():
             kind = receipt.get(KIND_FIELD)
             try:
+                digest, carry_problems = self.resolve_receipt_digest(name, receipt)
                 if kind == RECEIPT_KIND:
                     found = _check_receipt(
                         name,
                         receipt,
-                        self.functional_digest,
+                        digest,
                         self.now,
                         self.max_age_days,
                     )
@@ -1537,7 +2315,7 @@ class AcceptanceReview:
                         name,
                         receipt,
                         {**context, KIND_FIELD: kind},
-                        self.functional_digest,
+                        digest,
                         self.now,
                         self.max_age_days,
                     )
@@ -1552,6 +2330,7 @@ class AcceptanceReview:
                         found.append(f"{name}:setup_context_incomplete")
                 else:
                     found = [f"{name}:setup_kind_unexpected"]
+                found.extend(carry_problems)
                 found.extend(
                     f"{name}:{reason}" for reason in _check_source_revision(receipt)
                 )
@@ -1856,14 +2635,16 @@ def _check_chain_runner_readback(
         return [f"{name}:runner_get_readback_mismatch"]
     matching = 0
     for read_name, item in reads:
+        digest, carry_problems = review.resolve_receipt_digest(read_name, item)
         found = _check_gitlab_receipt(
             read_name,
             item,
             {**context, KIND_FIELD: "gitlab_runner", "operation": "get"},
-            review.functional_digest,
+            digest,
             review.now,
             review.max_age_days,
         )
+        found.extend(carry_problems)
         found.extend(_check_source_revision(item))
         read_records = item.get("records")
         record = (
@@ -2243,18 +3024,24 @@ def _check_targeted_receipt(
     """
     kind = receipt.get(KIND_FIELD)
     operation = receipt.get("operation")
+    digest, carry_problems = review.resolve_receipt_digest(name, receipt)
     arguments = (
         name,
         receipt,
-        review.functional_digest,
+        digest,
         review.now,
         review.max_age_days,
     )
     if kind == RECEIPT_KIND:
-        return [*_check_receipt(*arguments), *_check_source_revision(receipt)]
+        return [
+            *_check_receipt(*arguments),
+            *carry_problems,
+            *(f"{name}:{reason}" for reason in _check_source_revision(receipt)),
+        ]
     if kind == "image_build_readiness" and operation == "probe":
-        return _check_image_build_readiness_receipt(*arguments)
+        return [*_check_image_build_readiness_receipt(*arguments), *carry_problems]
     problems = _check_common(*arguments)
+    problems.extend(carry_problems)
     problems.extend(f"{name}:{item}" for item in _check_source_revision(receipt))
     try:
         if kind == "image_build_readiness" and operation == "chain":
@@ -2297,11 +3084,12 @@ def _check_targeted_receipt(
                         "operation": operation,
                         "result_action": receipt.get("result_action"),
                     },
-                    review.functional_digest,
+                    digest,
                     review.now,
                     review.max_age_days,
                 )
             )
+            problems.extend(carry_problems)
             problems.extend(
                 f"{name}:{item}" for item in _check_source_revision(receipt)
             )
@@ -2361,42 +3149,53 @@ def evaluate(
         now if now is not None else datetime.now(UTC),
         max_age_days,
     )
-    if aggregate:
-        review.setup_receipts()
-        review.operation_receipts()
-        review.repeated_receipts()
-    else:
-        if not receipts:
-            review.problems.append("receipts_missing")
-        for name, receipt in receipts.items():
-            problems = _check_targeted_receipt(name, receipt, review)
-            review.problems.extend(problems)
-            if not problems:
-                review.accepted.append(name)
-    review.runner_control_receipts()
-    review.mirror_receipts()
-    review.agent_receipts()
-    if required_operations is not None:
-        review.required_coverage(required_operations)
-    result = review.result()
-    result["mode"] = "aggregate" if aggregate else "targeted"
-    revisions = {
-        revision
-        for receipt in receipts.values()
-        if isinstance(
-            revision := _mapping(
-                _mapping(receipt.get(SKILL_FIELD)).get(REVISION_FIELD)
-            ).get("value"),
-            str,
+    try:
+        if aggregate:
+            review.setup_receipts()
+            review.operation_receipts()
+            review.repeated_receipts()
+        else:
+            if not receipts:
+                review.problems.append("receipts_missing")
+            for name, receipt in receipts.items():
+                problems = _check_targeted_receipt(name, receipt, review)
+                review.problems.extend(problems)
+                if not problems:
+                    review.accepted.append(name)
+        review.runner_control_receipts()
+        review.mirror_receipts()
+        review.agent_receipts()
+        if required_operations is not None:
+            review.required_coverage(required_operations)
+        result = review.result()
+        result["mode"] = "aggregate" if aggregate else "targeted"
+        revisions: set[str] = set()
+        revisions_by_capability: dict[str, set[str]] = {}
+        head_revisions: set[str] = set()
+        for receipt in receipts.values():
+            skill = _mapping(receipt.get(SKILL_FIELD))
+            revision = _mapping(skill.get(REVISION_FIELD)).get("value")
+            if not isinstance(revision, str):
+                continue
+            revisions.add(revision)
+            capability = _receipt_capability(receipt)
+            if capability is not None:
+                revisions_by_capability.setdefault(capability, set()).add(revision)
+            if skill.get(FUNCTIONAL_DIGEST_KEY) == review.functional_digest:
+                head_revisions.add(revision)
+        result[TESTED_REVISION_FIELD] = (
+            next(iter(revisions)) if len(revisions) == 1 else None
         )
-    }
-    result[TESTED_REVISION_FIELD] = (
-        next(iter(revisions)) if len(revisions) == 1 else None
-    )
-    if len(revisions) > 1:
-        result["problems"] = sorted([*result["problems"], "mixed_tested_revisions"])
-        result[STATUS_FIELD] = BLOCKED
-    return result
+        same_capability_conflict = any(
+            len(cap_revs) > 1 for cap_revs in revisions_by_capability.values()
+        )
+        head_revision_conflict = len(head_revisions) > 1
+        if same_capability_conflict or head_revision_conflict:
+            result["problems"] = sorted([*result["problems"], "mixed_tested_revisions"])
+            result[STATUS_FIELD] = BLOCKED
+        return result
+    finally:
+        review.close()
 
 
 def main() -> int:

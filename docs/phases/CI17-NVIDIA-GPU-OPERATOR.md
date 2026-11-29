@@ -1,14 +1,23 @@
-# NOT_IMPLEMENTED: CI17 — NVIDIA GPU Operator atomic `Nvidia*` callbacks and chain combos on OpenShift
+# PARTIALLY_IMPLEMENTED: CI17 — NVIDIA GPU Operator atomic `Nvidia*` callbacks and chain combos on OpenShift
 
 - grounding: GROUNDED
 - verification: UNVERIFIED
 - planningStage: PLANNED
+- reconciled: 2026-11-29 — CI17-M1 code, schema, catalog, and G-CI17-01 unit tests delivered in PR #165 (47c55eb);
+  live proofs G-CI17-02..04 and M2–M5 remain open.
 
 ## Authority
 
-Main at `1ad150e` and [CI16][ci16] introduce generic OLM package management (`ocp_operator.py`) with NVIDIA Network
-Operator as the initial consumer, and have no code for NVIDIA GPU Operator lifecycle operations on OpenShift. This
-phase is general-purpose for any OpenShift cluster (zero site-specific assumptions) and is grounded in the official
+Main at `1ad150e` and [CI16][ci16] started without NVIDIA GPU Operator code;
+[PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`) delivered `CI17-M1` (`NvidiaHealthCheck`,
+`NvidiaPauseOperator`, `nvidia-gpu-operator.schema.json`, `tools.json`, and `G-CI17-01` unit tests). Mutation authority
+for `NvidiaPauseOperator` (`CI17-M1`) rests on `KUBERNETES_AUTHORITY` (`[kubernetes]` in `target.toml`),
+`GPU_OPERATOR_MODE_POLICY` (`LIVE_PLAN` default; `APPLY` requires `--confirm-plan`), RFC 6902 UID + `resourceVersion`
+preconditions, and NVIDIA [Driver Upgrades][nvidia-driver-upgrades] / OpenShift `MachineConfigPool`; live execution
+(`G-CI17-03`, `G-CI17-04`) remains **UNVERIFIED**. Teardown scope (`NvidiaCleanup`, M4) rests on NVIDIA
+[Cleanup][nvidia-ocp-cleanup] / [DRA Uninstall][nvidia-ocp-dra], CI16 `DEC-CI16-11/19`, and `DEC-CI17-21` and remains
+**PROPOSED / UNIMPLEMENTED / UNVERIFIED**. This phase is general-purpose for any OpenShift cluster (zero
+site-specific assumptions) and is grounded in the official
 [NVIDIA GPU Operator on OpenShift documentation][nvidia-ocp-docs] — including [Install][nvidia-ocp-install],
 [DRA (`GPUCluster`)][nvidia-ocp-dra], [Precompiled Drivers][nvidia-ocp-precompiled],
 [GPU Monitoring Dashboard][nvidia-ocp-dashboard], [Driver Upgrades][nvidia-driver-upgrades], and
@@ -72,39 +81,49 @@ flowchart LR
 
 ## Implementation Plan
 
-### NOT_IMPLEMENTED: Atomic `Nvidia*` callbacks and staged chain combos
+### PARTIALLY_IMPLEMENTED: Atomic `Nvidia*` callbacks and staged chain combos
 
-Proposed `ci-skills/bin/nvidia_gpu_operator.py` backed by `ci-skills/lib/python/core/kubernetes/nvidia_gpu/`. OLM
-install/removal of `nfd` and `gpu-operator-certified` reuses CI16's `olm_callbacks` and `olm_resources`. Note:
-`WorkflowExecutor` invokes `K8SCallback.cleanup()` after both success and failure, so `cleanup()` is reserved strictly
-for temporary invocation-owned objects; operator teardown lives exclusively in `NvidiaCleanup`.
+`ci-skills/bin/nvidia_gpu_operator.py` and `ci-skills/lib/python/core/kubernetes/nvidia_gpu/` M1 (`NvidiaHealthCheck`,
+`NvidiaPauseOperator`) shipped in [PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`); M2–M5
+callbacks and staged combos remain planned. OLM install/removal of `nfd` and `gpu-operator-certified` reuses CI16's
+`olm_callbacks` and `olm_resources`. Note: `WorkflowExecutor` invokes `K8SCallback.cleanup()` after both success and
+failure, so `cleanup()` is reserved strictly for temporary invocation-owned objects; operator teardown lives exclusively
+in `NvidiaCleanup` (**PROPOSED / UNIMPLEMENTED / UNVERIFIED**).
 
 | Atomic Callback | Scope / Args | Grounded NVIDIA OpenShift & CRD Semantics |
 | --- | --- | --- |
-| `NvidiaHealthCheck` | `node="*"` or pool | Pods, DaemonSets, DRA `DeviceClass`/`ResourceSlice`, non-std/MOK/MCP |
-| `NvidiaPauseOperator` | node, policy, MCP | Pause/resume `gpu.deploy.*`, `upgrade.skip`, `autoUpgrade`, `MCP.paused` |
-| `NvidiaPrerequisite` | registry, NLS, NFD | Verifies NFD; creates registry pull & NLS secrets ([Install][nvidia-ocp-install]) |
-| `NvidiaClusterPolicy` | driver/spec fields | `ClusterPolicy` (Device Plugin; blocks if `GPUCluster` exists) |
-| `NvidiaDraCluster` | `GPUCluster` CR | `GPUCluster` + `gpu.nvidia.com` `DeviceClass` ([DRA][nvidia-ocp-dra]) |
-| `NvidiaDriverPool` | `NVIDIADriver` CR | Per-pool `NVIDIADriver` (stock DTK or custom precompiled; [Pre][nvidia-ocp-precompiled]) |
-| `NvidiaCudaUpgrade` | `node`, `driver` | Fleet plan, 1 governing driver CR per confirmed apply ([Up][nvidia-driver-upgrades]) |
-| `NvidiaContainerToolkit` | `enabled`, `cdi` | Aligns `spec.toolkit`/`cdi`/`runtimeClass` with OCP CRI-O & MCP |
-| `NvidiaMachineConfig` | `role`, preset | Confirmed separately: MOK/Secure Boot, IOMMU, CDI + MCP wait |
-| `NvidiaEnableFeatureDiscovery` | `enabled`, tag | Verifies NFD, patches `/spec/gfd/enabled`, checks `gpu.*` labels |
-| `NvidiaEnableMonitoring` | namespace, DCGM | Labels `openshift.io/cluster-monitoring=true` + DCGM monitor |
-| `NvidiaEnableConsole` | OCP Console | Enables/verifies OCP Console GPU dashboard ([Dash][nvidia-ocp-dashboard]) |
-| `NvidiaTimeSlicing` | ConfigMap profiles | Multi-profile time-slicing ConfigMap (`small`/`medium`/`large`) |
-| `NvidiaMachineSetLabel` | `MachineSet`, label | Patches `machineset` in `openshift-machine-api` template labels |
-| `NvidiaUpgradePolicy` | CR, `drain`, retry | Updates `upgradePolicy` and separately confirmed failed-node retry |
-| `NvidiaCleanup` | mode, scope | Mode-specific teardown (`clean-up.html` vs `dra-gpu-ocp.html#uninstall`) |
+| `NvidiaHealthCheck` | `node="*"` or pool | M1 delivered (PR #165): Pods, DS, DRA, non-std/MOK/MCP |
+| `NvidiaPauseOperator` | `--scope`, target | M1 delivered (PR #165; live unverified): node/policy/MCP |
+| `NvidiaPrerequisite` | registry, NLS, NFD | M2 planned: NFD check; registry & NLS secrets ([Install][i]) |
+| `NvidiaClusterPolicy` | driver/spec fields | M2 planned: `ClusterPolicy` (blocks if `GPUCluster` exists) |
+| `NvidiaDraCluster` | `GPUCluster` CR | M2 planned: `GPUCluster` + `DeviceClass` ([DRA][d]) |
+| `NvidiaDriverPool` | `NVIDIADriver` CR | M2 planned: per-pool DTK/precompiled ([Pre][p]) |
+| `NvidiaCudaUpgrade` | `node`, `driver` | M4 planned: fleet plan, 1 governing CR ([Up][u]) |
+| `NvidiaContainerToolkit` | `enabled`, `cdi` | M3 planned: `toolkit`/`cdi`/`runtimeClass` + OCP MCP |
+| `NvidiaMachineConfig` | `role`, preset | M3 planned: MOK/Secure Boot, IOMMU, CDI + MCP wait |
+| `NvidiaEnableFeatureDiscovery` | `enabled`, tag | M3 planned: NFD, `/spec/gfd/enabled`, `gpu.*` labels |
+| `NvidiaEnableMonitoring` | mode, DCGM | M3 planned: cluster-monitoring + mode-correct DCGM |
+| `NvidiaEnableConsole` | OCP Console | M3 planned: OCP Console GPU dashboard ([Dash][db]) |
+| `NvidiaTimeSlicing` | ConfigMap profiles | M3 planned: time-slicing ConfigMap (`small`/`med`/`large`) |
+| `NvidiaMachineSetLabel` | `MachineSet`, label | M3 planned: patches `machineset` template labels |
+| `NvidiaUpgradePolicy` | CR, `drain`, retry | M4 planned: `upgradePolicy` + failed-node retry |
+| `NvidiaCleanup` | mode, scope | M4 proposed/unverified: teardown ([Clean][c], [DRA][d]) |
 
-Chain combos in `chains.py` use **staged confirmed plans** (each stage server-validated before apply):
+Required `NvidiaPauseOperator` scope/target argument pairs (`cli.py:84-101`):
+`--scope upgrade-skip|operands|driver --node <node>`, `--scope auto-upgrade [--nvidia-driver <name>]`, and
+`--scope mcp --mcp <pool>`.
 
-- `install-gpu-operator`: CI16 NFD → `NvidiaPrerequisite` → CI16 GPU Op → `NvidiaClusterPolicy` →
-  `NvidiaEnableMonitoring` → `NvidiaEnableConsole` → `NvidiaContainerToolkit` → `NvidiaEnableFeatureDiscovery` →
-  `NvidiaHealthCheck`.
-- `install-gpu-dra`: CI16 NFD → `NvidiaPrerequisite` → CI16 GPU Op (`v26.7+`) → `NvidiaDraCluster` →
-  `NvidiaDriverPool` → `NvidiaEnableMonitoring` → `NvidiaHealthCheck`.
+Chain combos in `chains.py` use **staged confirmed plans** (each stage server-validated before apply). Both
+`install-gpu-operator` and `install-gpu-dra` ensure the `nvidia-gpu-operator` `Namespace` first
+(`EnsureOperatorNamespace`) before `NvidiaPrerequisite` creates `docker-registry` / `licensing-config` Secrets and
+before `ci16_gpu_operator` installs the OperatorGroup/Subscription:
+
+- `install-gpu-operator`: CI16 NFD → `EnsureOperatorNamespace(nvidia-gpu-operator)` → `NvidiaPrerequisite` →
+  CI16 GPU Op → `NvidiaClusterPolicy` → `NvidiaEnableMonitoring` (`ClusterPolicy.spec.dcgmExporter.serviceMonitor`) →
+  `NvidiaEnableConsole` → `NvidiaContainerToolkit` → `NvidiaEnableFeatureDiscovery` → `NvidiaHealthCheck`.
+- `install-gpu-dra`: CI16 NFD → `EnsureOperatorNamespace(nvidia-gpu-operator)` → `NvidiaPrerequisite` →
+  CI16 GPU Op (`v26.7+`) → `NvidiaDraCluster` → `NvidiaDriverPool` → `NvidiaEnableMonitoring` (DRA `GPUCluster` DCGM
+  monitoring, never `ClusterPolicy`; field path proposed/unverified) → `NvidiaHealthCheck`.
 - `upgrade-cuda`: `NvidiaHealthCheck` → optional `NvidiaPauseOperator` / `NvidiaUpgradePolicy` →
   `NvidiaCudaUpgrade(node, driver)` (one governing driver CR) → `NvidiaHealthCheck`.
 - `secure-boot-driver-prep`: `NvidiaHealthCheck` → `NvidiaPauseOperator(pause)` → `NvidiaMachineConfig(mok)` (separate
@@ -118,10 +137,10 @@ Chain combos in `chains.py` use **staged confirmed plans** (each stage server-va
 
 ### Contracts and open decisions
 
-No JSON contract or schema file is created in this planning PR. Before implementation begins, present and obtain
-explicit operator approval for `ci-skills/schemas/results/nvidia-gpu-operator.schema.json` and the generated
-`ci-skills/tools.json` entry registered from `core/catalog.py`. A paired skill reference
-`ci-skills/references/nvidia-gpu-operator.md` will be registered in `reference.py`.
+`ci-skills/schemas/results/nvidia-gpu-operator.schema.json` and `ci-skills/tools.json` M1 entries were approved and
+merged in [PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`). Any M2–M5 schema or catalog
+extensions still require prior explicit operator approval before writing JSON/contract files, and paired skill
+reference `ci-skills/references/nvidia-gpu-operator.md` remains planned for `CI17-M5` (registered in `reference.py`).
 
 Explicitly deferred out of CI17: MIG profile mutation workflows (`mig-ocp.html`), MPS tuning, automatic driver rollback,
 multi-pool simultaneous driver upgrades in one apply, and disconnected mirror creation (CI17 consumes existing cluster
@@ -133,8 +152,8 @@ Planning PR IDs are not forge PR numbers.
 
 | PR / wave | Coherent deliverable | Dependency |
 | --- | --- | --- |
-| PR-001 / W-001 | This phase document, the ExecPlan and the index row | none |
-| PR-002 / W-002 | Approved schema, helpers, `NvidiaHealthCheck`, `NvidiaPauseOperator` (`CI17-M1`) | PR-001, CI16-M1 |
+| PR-001 / W-001 | Delivered: phase document, ExecPlan and index row | none |
+| PR-002 / W-002 | Code delivered (`PR #165` `47c55eb`, `G-CI17-01`); `G-CI17-02..04` open | PR-001, CI16-M1 |
 | PR-003 / W-003 | `NvidiaPrerequisite`, policy, `NvidiaDraCluster`, `NvidiaDriverPool` (`CI17-M2`) | PR-002, CI16-M3 |
 | PR-004 / W-004 | GFD, monitoring, console, toolkit, MCO, time-slicing, `MachineSet` (`CI17-M3`) | PR-003 |
 | PR-005 / W-005 | `NvidiaCudaUpgrade` (1 CR), `NvidiaUpgradePolicy`, `NvidiaCleanup` (`CI17-M4`) | PR-004, CI16-M4 |
@@ -142,10 +161,11 @@ Planning PR IDs are not forge PR numbers.
 
 ## Gates
 
-The gates are proposed and defined once in the [ExecPlan verification gates][exec-gates]: `G-CI17-01` unit and contract
-tests per `Nvidia*` callback, `G-CI17-02` live read-only `NvidiaHealthCheck` (standard + non-standard/MCO),
-`G-CI17-03` live `--live-plan` dry-run, `G-CI17-04` bounded atomic write and restore (including pause/resume), and
-`G-CI17-05` staged chain combo and live full-teardown read-back acceptance.
+`G-CI17-01` M1 unit/contract tests (`tests/python/test_nvidia_gpu_operator.py`, 18 tests) pass in `PR #165`
+(`47c55eb`). `G-CI17-02..05` are proposed live gates with owner, rejection, and fail-closed rules defined in the
+[ExecPlan verification gates][exec-gates]: `G-CI17-02` live read-only `NvidiaHealthCheck`, `G-CI17-03` live
+`--live-plan` dry-run, `G-CI17-04` bounded atomic write and restore (including pause/resume), and `G-CI17-05`
+staged chain combo and live full-teardown read-back acceptance (proposed M5).
 
 [ci16]: CI16-OLM-OPERATOR.md
 [exec]: ../exec-plans/active/ci17-nvidia-gpu-operator.md
@@ -157,3 +177,9 @@ tests per `Nvidia*` callback, `G-CI17-02` live read-only `NvidiaHealthCheck` (st
 [nvidia-ocp-dashboard]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/enable-gpu-monitoring-dashboard.html
 [nvidia-driver-upgrades]: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-driver-upgrades.html
 [nvidia-ocp-cleanup]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/clean-up.html
+[i]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/install-gpu-ocp.html
+[d]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/dra-gpu-ocp.html
+[p]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/gpu-operator-with-precompiled-drivers.html
+[db]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/enable-gpu-monitoring-dashboard.html
+[u]: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-driver-upgrades.html
+[c]: https://docs.nvidia.com/datacenter/cloud-native/openshift/latest/clean-up.html

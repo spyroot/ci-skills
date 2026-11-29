@@ -1,7 +1,7 @@
 # CI-Skills Open PR Integration
 
 Date: 2026-11-28
-Status: In progress — CP4 (PR #173) and CP5 (PR #164) merged 2026-11-29; CP1 in flight
+Status: CP1 in progress. Main at `3d868ac` includes #164, #173, #185, #186 and #187.
 
 ## Progress log
 
@@ -11,10 +11,20 @@ Status: In progress — CP4 (PR #173) and CP5 (PR #164) merged 2026-11-29; CP1 i
   ceiling) cleared.
 - 2026-11-29: CP5 merged. PR #164 (CI17 plan reconciliation) landed as
   `feaf5555`.
-- CP1 in flight: PR #176 (focused mutation gate) with follow-up PR #179;
-  #176 carries refreshed acceptance receipts at its candidate digest.
-- Follow-up fix-first items from the CP4 evidence capture are tracked as
-  issues #180–#184.
+- 2026-11-29: PR #185 (`57accb0`) updated this integration plan; Phase 0
+  zero-digest docs reconciliation PR reconciles `docs/plans/index.md`,
+  CI15/16/17 (including CP5 bullets), completed `gitlab-private-public-targets.md`,
+  `gitlab-toolbelt-plan.md`, `tech-debt-tracker.md`, `combos.md`, and `README.md`.
+- PR #187 (`8cdc6c3`) added guidance when a cleanup attachment already exists. PR #186 (`3d868ac`)
+  added compensation for a failed native Agent installation. Both merged into `main` on November 29.
+  Issues #180 through #184 remained open at that revision.
+- CP1 at `3d868ac`: #179 targets #176. GitHub accepted all eight receipts on #179 individually but
+  rejected the Agent series because verification preceded repeat-connect. #176 still awaited integration.
+  Draft #163 closed as superseded.
+- CP3: #178 merged into #174’s topic branch at `917e1d3`. #174 then closed. Main at `3d868ac` lacks
+  the compact-help schema and the deferred imports for MR and pipeline help.
+- Also open at this revision were #177 (CI15 Conda bootstrap), #188 (phase documentation) and
+  #189 (capability-based receipt reuse and live-smoke cleanup).
 
 ## Goal
 
@@ -48,11 +58,11 @@ CI/provider wait time is recorded separately.
 | ID | Deliverable | Entry | Exit | Initial state |
 | --- | --- | --- | --- | --- |
 | CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
-| CP1 | Replace #163 | CP0 | Mutation clean; merged | IN_FLIGHT (#176, follow-up #179) |
+| CP1 | Replace #163 | CP0 | Mutation clean; merged | IN_FLIGHT (#176 b30d6ab conflict + #179 4d0a2bf) |
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
-| CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 |
+| CP3 | PR #174 | CP2 | Offline and receipts green; merged | PENDING MAIN (topic `917e1d3`) |
 | CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | MERGED 2026-11-29 (`e8944d3`, P0 precedence) |
-| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`) |
+| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`; Phase 0 docs PR #188) |
 | CP6 | Release read-back | CP5 | Approved aggregate within budget | BLOCKED_BY_CP5 |
 | CP7 | Bash pilot | CP6 | First bounded shell slice merged | DEFERRED |
 
@@ -231,12 +241,15 @@ available. Independent non-mutating work may run concurrently; operations sharin
 
 | Requirement | Implementation / document | Test or gate | Observed state |
 | --- | --- | --- | --- |
-| #163 mutation intent | Workflow and `pyproject.toml` | No unexplained mutants | PLANNED / CP1 |
+| #163 mutation intent | Workflow and `pyproject.toml` | No unexplained mutants | IN_FLIGHT / CP1 (#176 + #179) |
 | Practical coverage | Config and reports | 80% branch floor | EXISTING; expand later |
 | Exact implementation | Smoke workflow and cases | Locked target/time evidence | PLANNED / CP2 |
 | Asset safety | Inventory and lifecycle owners | ID/UID and absence proof | EXISTING; extend in CP2 |
-| Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | OPEN / CP3 |
-| Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | OPEN / CP4 |
-| CI17 reconciliation | #164 documents | Docs gates and contract audit | OPEN / CP5 |
+| Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | PENDING MAIN / CP3 |
+| Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | MERGED e8944d3 (CP4); G-005 open |
+| CI17 reconciliation | #164 documents | Docs gates and contract audit | MERGED feaf555 (CP5); Phase 0 docs PR #188 |
+| CI15 Conda bootstrap | PR #177 (`c42344b`) | G-003 live proof | OPEN (Phase 5) |
+| Runtime resilience | PR #186, partial Agent install cleanup | Required CI passed | MERGED `3d868ac` |
+| Cleanup attach error | PR #187 (`8cdc6c3`, `#183`) | `test_agent_cleanup_qualification.py` | MERGED 8cdc6c3 |
 | Bounded execution | This checkpoint table | One active checkpoint | READY / CP0 |
 | Shell quality | `bless.bash`, Bats and workflow | kcov plus killed mutants | DEFERRED / CP7 |
