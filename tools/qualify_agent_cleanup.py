@@ -195,9 +195,15 @@ def _read(path: str) -> dict[str, Any]:
 
 
 def _write(path: str, document: Mapping[str, Any]) -> None:
-    with Path(path).open("x", encoding="utf-8") as output:
-        json.dump(document, output, indent=2, sort_keys=True)
-        output.write("\n")
+    try:
+        with Path(path).open("x", encoding="utf-8") as output:
+            json.dump(document, output, indent=2, sort_keys=True)
+            output.write("\n")
+    except FileExistsError as error:
+        raise AgentCleanupError(
+            "agent_cleanup_output_exists: remove the existing receipt first "
+            f"({path}) or pass a new --out path"
+        ) from error
 
 
 def observe(
