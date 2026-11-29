@@ -364,7 +364,7 @@ def test_offline_agent_preserves_explicit_target_and_routing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pass explicit project binding and instance selection into offline resolution."""
-    selection = CLI.GitLabSelection("private", None)
+    selection = CLI.GitLabSelection(ENDPOINTS.GITLAB_PRIVATE_SELECTOR, None)
     path = str(target_file)
     selected = CLI.resolve_agent_target(path, None, PROJECT, selection, dry_run=True)
     resolver = Mock(return_value=selected)
@@ -376,8 +376,8 @@ def test_offline_agent_preserves_explicit_target_and_routing(
             "consumer.toml",
             PROJECT_ARG,
             PROJECT,
-            "--gitlab",
-            "private",
+            ENDPOINTS.GITLAB_TARGET_OPTION,
+            ENDPOINTS.GITLAB_PRIVATE_SELECTOR,
         ]
     )
     args.target = path
