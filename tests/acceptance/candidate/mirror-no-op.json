@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-11-29T19:06:22.237845+00:00",
+  "captured_at": "2026-11-29T16:23:15.683898+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,14 +15,14 @@
   "kind": "gitlab_mirror",
   "mutated": false,
   "operation": "sync",
-  "plan_digest": "a547bbba646995a452e32f3c73f660dc51ec8eaa352d6a678c0aeb5fbda28217",
+  "plan_digest": "c48ee89f09fd910ffcdd5574e9ad389c13b8566ef450848185a6d2a9e9920e50",
   "records": [
     {
       "action": "NO_OP",
       "before": {
         "destination": {
           "host": "github.com",
-          "id": 1476965597,
+          "id": 1476819640,
           "path": "spyroot/test-mirror-push"
         },
         "destination_refs": {
@@ -32,10 +32,10 @@
         "mirror": {
           "auth_method": "password",
           "enabled": true,
-          "id": 72,
+          "id": 68,
           "keep_divergent_refs": true,
           "last_error_present": false,
-          "last_successful_update_at": "2026-11-29T19:04:54.564Z",
+          "last_successful_update_at": "2026-11-29T16:21:56.502Z",
           "only_protected_branches": false,
           "update_status": "finished"
         },
@@ -56,7 +56,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1476965597,
+        "id": 1476819640,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -66,10 +66,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 72,
+        "id": 68,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-11-29T19:04:54.564Z",
+        "last_successful_update_at": "2026-11-29T16:21:56.502Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -101,12 +101,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "df99e0fe7d867aa918013d68b7c862a895fc002b85f6d4ea0cbd6ef422466c12",
+    "digest": "866f54df21d6320321ea9950072e4080fe9b1590f2803c2056abaf632865d8ea",
     "file_count": 334,
-    "functional_digest": "70dbcd2d8cc839e189d535aa25217759e2c438fa6d7a2aafec8d04bd58861a4e",
+    "functional_digest": "87da9daaec3ab5e68f88a363fcb4e4be6178885d91d35ef5843921c1d73ea18a",
     "revision": {
       "source": "installer_record",
-      "value": "9325ebb71c9454b35c51b58504a29d948696de3b",
+      "value": "277c8b9d40d2caeb422c9c02c8be91d93c795272",
       "verified": true
     }
   },
@@ -124,17 +124,17 @@
     "before": {
       "destination": {
         "host": "github.com",
-        "id": 1476965597,
+        "id": 1476819640,
         "path": "spyroot/test-mirror-push"
       },
-      "mirror_id": 72,
+      "mirror_id": 68,
       "source": {
         "host": "gitlab.dcloud.run",
         "id": 261,
         "path": "hott/test-mirror-push"
       }
     },
-    "captured_at": "2026-11-29T19:08:06.455857+00:00",
+    "captured_at": "2026-11-29T16:24:25.687595+00:00",
     "delete": {
       "destination_http_status": 204,
       "mirror_http_status": 204
@@ -152,9 +152,9 @@
         "path": "hott/test-mirror-push"
       }
     },
-    "skill_digest": "df99e0fe7d867aa918013d68b7c862a895fc002b85f6d4ea0cbd6ef422466c12",
+    "skill_digest": "866f54df21d6320321ea9950072e4080fe9b1590f2803c2056abaf632865d8ea",
     "status": "PASS",
-    "tested_revision": "9325ebb71c9454b35c51b58504a29d948696de3b"
+    "tested_revision": "277c8b9d40d2caeb422c9c02c8be91d93c795272"
   },
   "status": "PASS",
   "summary": {
@@ -162,6 +162,6 @@
     "record_count": 1
   },
   "target": "https://gitlab.dcloud.run",
-  "target_source": "user",
-  "tested_revision": "9325ebb71c9454b35c51b58504a29d948696de3b"
+  "target_source": "env:CI_SKILLS_TARGET",
+  "tested_revision": "277c8b9d40d2caeb422c9c02c8be91d93c795272"
 }
