@@ -215,16 +215,44 @@ def connect_fresh_agent(
     if not math.isfinite(timeout) or timeout <= 0:
         raise KubernetesError("agent_connection_timeout")
     deadline = RequestDeadline(time.monotonic() + timeout, time.monotonic)
-    installed = install_fresh_agent(
-        gitlab,
-        kubernetes,
-        selection,
-        pending,
-        kas,
-        chart,
-        image.digest,
-        timeout=deadline.remaining(),
-    )
+    try:
+        installed = install_fresh_agent(
+            gitlab,
+            kubernetes,
+            selection,
+            pending,
+            kas,
+            chart,
+            image.digest,
+            timeout=deadline.remaining(),
+        )
+    except (APIError, HelmError, KubernetesError, OSError, TypeError, ValueError):
+        # The install failed partway (for example a native helm install
+        # timeout after registration). Compensate through the run journal so
+        # no run-created object survives, then propagate the original error.
+        try:
+            cluster_uid = json_string(pending.get("cluster_uid"))
+            namespace_uid = json_string(pending.get("namespace_uid"))
+            if cluster_uid and namespace_uid:
+                store = AgentRecoveryStore(
+                    kubernetes,
+                    selection,
+                    gitlab.session.origin,
+                    cluster_uid,
+                    namespace_uid,
+                )
+                record = store.read()
+                if record is not None:
+                    compensate_installed_agent(
+                        gitlab,
+                        kubernetes,
+                        selection,
+                        record,
+                        timeout=deadline.remaining(),
+                    )
+        except (APIError, HelmError, KubernetesError, OSError, TypeError, ValueError):
+            raise KubernetesError("agent_install_compensation_unverified") from None
+        raise
     try:
         return confirm_fresh_agent_connection(
             gitlab,
