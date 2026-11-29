@@ -452,7 +452,7 @@ def test_cleanup_parser_requires_each_file_argument(
             (
                 "installed skill directory",
                 "connect APPLIED receipt",
-                "new file to write",
+                "--overwrite)",
                 "read budget in seconds",
                 "PATH project binding the series used",
             ),
@@ -1238,16 +1238,17 @@ def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
     out = tmp_path / FILES["stage"]
     out.write_text("existing-stage", encoding="utf-8")
 
-    code, selected, logical, _ = _observe(
-        monkeypatch,
-        tmp_path,
-        connect,
-        authorities,
-        CLI.BINDING_OPTION,
-        BINDING,
-        GITLAB_OPTION,
-        PUBLIC,
-    )
+    with monkeypatch.context() as first_observation:
+        code, selected, logical, _ = _observe(
+            first_observation,
+            tmp_path,
+            connect,
+            authorities,
+            CLI.BINDING_OPTION,
+            BINDING,
+            GITLAB_OPTION,
+            PUBLIC,
+        )
     status, reason = _reason(capsys)
     assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
     assert reason.startswith("agent_cleanup_output_exists")
