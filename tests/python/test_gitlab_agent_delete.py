@@ -915,4 +915,3 @@ def test_borrowed_namespace_delete_leaves_unrecorded_lease_untouched(
     case.scope.assert_called_once()
     case.namespace_guard.assert_not_called()
     assert case.objects[LEASE_ROW] == native
-
