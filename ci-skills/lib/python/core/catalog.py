@@ -1795,6 +1795,49 @@ NODE_LOCAL_COMMANDS: Mapping[str, NodeDefinition] = {
     },
 }
 
+# Verb-specific optional flags for compact help. Required flags come from the
+# existing subcommand records. Remaining parser options apply to every verb.
+HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
+    "bin/ci-api": {
+        "check": (),
+        "get": ("--field", "--decode-base64", "--lines", "--paginate"),
+    },
+    "gitlab_mr.py": {
+        "create": ("--description-file", "--milestone-id"),
+        "update": (),
+    },
+    "gitlab_pipeline.py": {
+        "get": (),
+        "start": (
+            "--ref",
+            "--variable",
+            "--require-protected-ref",
+            "--expected-sha",
+            "--live-plan",
+            "--apply",
+            "--confirm-plan",
+            "--timeout",
+            "--receipt-out",
+        ),
+        "watch": ("--related-name", "--interval", "--timeout", "--receipt-out"),
+    },
+    "gitlab_job.py": {
+        "get": (),
+        "list": (
+            "--project",
+            "--status",
+            "--pipeline-id",
+            "--ref",
+            "--last",
+            "--from",
+            "--to",
+            "--name-glob",
+            "--limit",
+            "--stuck-after",
+        ),
+    },
+}
+
 READ_OPTIONS: Final[Mapping[str, str]] = {
     option: UNIVERSAL_OPTIONS[option]
     for option in (
