@@ -3080,7 +3080,9 @@ def _check_targeted_receipt(
                 f"{name}:{problem}" for problem in check_agent_receipt(receipt)
             )
         elif kind == "ocp_node_onboard" and operation == "verify":
-            review.validate_receipt_schema(receipt, "results/ocp-node-onboard.schema.json")
+            review.validate_receipt_schema(
+                receipt, "results/ocp-node-onboard.schema.json"
+            )
             problems.extend(_check_ocp_verify_readback(name, receipt))
         elif kind in GITLAB_RECEIPT_KINDS:
             context = _gitlab_context(
@@ -3113,7 +3115,9 @@ def _check_targeted_receipt(
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
             ):
-                review.validate_receipt_schema(receipt, "results/gitlab-action.schema.json")
+                review.validate_receipt_schema(
+                    receipt, "results/gitlab-action.schema.json"
+                )
             if kind in {"gitlab_repository", "gitlab_merge_request"}:
                 supported = (
                     {"commit"} if kind == "gitlab_repository" else {"create", "update"}
