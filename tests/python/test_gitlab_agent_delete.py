@@ -28,6 +28,7 @@ DELETE = import_script_module("lib.python.core.gitlab.cluster_agent.delete")
 ABSENCE = import_script_module("lib.python.core.gitlab.cluster_agent.absence")
 KINDS = import_script_module("lib.python.core.kubernetes.kinds")
 TERMS = import_script_module("lib.python.core.gitlab.cluster_agent.terms")
+REPORT = import_script_module("lib.python.core.report")
 RECOVERY = ORIGINAL.RECOVERY
 RECOVERY_TEST = ORIGINAL.RECOVERY_TEST
 PROVIDER = ORIGINAL.PROVIDER
@@ -44,6 +45,7 @@ ORIGIN: Final = RECOVERY_TEST.ORIGIN
 ORIGIN_FIELD: Final = "origin"
 OTHER_ORIGIN: Final = "https://gitlab.other.example"
 ORIGIN_ENDING_IN_X: Final = f"{ORIGIN}X"
+FOREIGN_PROJECT_PATH: Final = "other/agent-consumer"
 AGENT_ID: Final = RECOVERY_TEST.AGENT_ID
 TOKEN_ID: Final = ORIGINAL.TOKEN_ID
 SELECTED: Final = replace(
@@ -267,6 +269,7 @@ def test_tracked_delete_removes_only_original_native_ids(
     case = tracked
     if owns_namespace:
         _own_namespace(case)
+    # Preserve the configured hostname spelling when trimming the path slash.
     case.record.document[ORIGIN_FIELD] = ORIGIN_ENDING_IN_X
     case.journal = deepcopy(case.record)
     case.gitlab.session.origin = f"{ORIGIN_ENDING_IN_X}/"
@@ -577,6 +580,23 @@ def test_public_tracked_delete_plan_and_confirmation(
     baseline = _delete_snapshot(case)
     args = (case.gitlab, case.kube, case.selection, case.record)
     digest = DELETE.plan_tracked_delete(*args, timeout=TIMEOUT)
+
+    # Bind the saved confirmation to the caller's immutable intent and the
+    # native identities observed during planning.
+    assert digest == REPORT.plan_digest(
+        {
+            "operation": TERMS.DELETE,
+            "ownership": case.record.document,
+            "journal_uid": case.record.uid,
+            "journal_version": case.record.resource_version,
+            "present_uids": sorted(case.rows[key][UID] for key in case.objects),
+            "agent_present": True,
+            "token_present": state != DELETING,
+            "release_present": state != DELETING,
+            "candidate_revision": case.gitlab.session.skill["revision"]["value"],
+            FUNCTIONAL_DIGEST: INITIAL_DIGEST,
+        }
+    )
     _assert_no_delete_writes(case)
     assert _delete_snapshot(case) == baseline
 
@@ -1054,6 +1074,12 @@ def test_tracked_delete_rejects_invalid_budget_before_native_reads(
     _assert_nothing_read_or_written(tracked)
 
 
+def _mismatched_journal_project(case: SimpleNamespace) -> None:
+    """Read a consistent journal whose project differs from the selected one."""
+    case.record.document["project_path"] = FOREIGN_PROJECT_PATH
+    case.journal = deepcopy(case.record)
+
+
 def _change_recorded_storage_name(case: SimpleNamespace) -> None:
     """Keep the scalar and row in agreement on a noncanonical Helm storage name."""
     case.record.document[RELEASE_STORAGE_NAME] = WRONG_STORAGE_NAME
@@ -1064,6 +1090,9 @@ def _change_recorded_storage_name(case: SimpleNamespace) -> None:
 @pytest.mark.parametrize(
     ("mutate", "reason"),
     (
+        pytest.param(
+            _mismatched_journal_project, RECORD_MISMATCH, id="wrong-journal-project"
+        ),
         pytest.param(
             lambda case: case.record.document.update({ORIGIN_FIELD: OTHER_ORIGIN}),
             RECORD_MISMATCH,

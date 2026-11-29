@@ -348,11 +348,14 @@ def test_parallel_absence_propagates_each_marker_failure(
 
 def test_parallel_absence_overlaps_independent_native_reads(
     logical_absence: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fresh-connect metadata reads must progress while another read is pending."""
     case = logical_absence
     first_batch = set(COMMANDS[:3])
     ready = Barrier(3, timeout=5)
+    executor = Mock(wraps=ABSENCE.ThreadPoolExecutor)
+    monkeypatch.setattr(ABSENCE, "ThreadPoolExecutor", executor)
 
     def read(*arguments: str, **_kwargs: object) -> RUNTIME.CommandResult:
         if (arguments[1], arguments[3], arguments[4]) in first_batch:
@@ -364,6 +367,7 @@ def test_parallel_absence_overlaps_independent_native_reads(
     assert _verify(case, parallel=True) == ABSENCE.LogicalAgentAbsence(
         PROJECT, RELEASE, CLUSTER_UID
     )
+    executor.assert_called_once_with(max_workers=3)
     assert case.kube.command.call_count == len(COMMANDS)
     case.cluster.assert_called_once_with(case.kube)
     _assert_read_only(case)
@@ -392,16 +396,24 @@ def test_logical_absence_stops_when_provider_reads_exhaust_the_shared_deadline(
     _assert_read_only(case)
 
 
-def test_logical_absence_accepts_a_positive_one_second_budget(
-    logical_absence: SimpleNamespace,
+def test_absence_accepts_one_second_budget_and_defaults_to_serial_reads(
+    logical_absence: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A positive bounded read budget remains valid at the one-second boundary."""
+    """Honor the positive timeout boundary and use the bound monotonic clock."""
     case = logical_absence
+    monkeypatch.setattr(ABSENCE.time, "monotonic", lambda: 100.0)
+    factory = Mock(return_value=case.provider)
+    executor = Mock(wraps=ABSENCE.ThreadPoolExecutor)
+    monkeypatch.setattr(ABSENCE, "AgentProvider", factory)
+    monkeypatch.setattr(ABSENCE, "ThreadPoolExecutor", executor)
 
     assert ABSENCE.verify_agent_logical_absence(
-        case.gitlab, case.kube, SELECTED, timeout=1.0
+        case.gitlab, case.kube, SELECTED, timeout=1
     ) == ABSENCE.LogicalAgentAbsence(PROJECT, RELEASE, CLUSTER_UID)
 
-    assert case.kube.command.call_count == len(COMMANDS)
+    factory.assert_called_once_with(case.gitlab)
+    executor.assert_not_called()
+    assert len(case.kube.command.call_args_list) == len(COMMANDS)
+    assert all(item.kwargs["timeout"] == 1 for item in case.kube.command.call_args_list)
     case.cluster.assert_called_once_with(case.kube)
     _assert_read_only(case)

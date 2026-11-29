@@ -2146,7 +2146,8 @@ def reference_slug(name: str) -> str:
     :param name: Registry key, the reference's display name.
     :returns: Lowercase identifier made of letters, digits, hyphens and underscores.
     """
-    return re.sub(r"[^a-z0-9_-]", "", name.casefold().replace(" ", "-")) or "reference"
+    normalized = re.sub(r"[^a-z0-9_ -]", "", name.casefold())
+    return normalized.replace(" ", "-") or "reference"
 
 
 def reference_entry(name: str) -> MutableMapping[str, JSONValue]:
@@ -2270,7 +2271,7 @@ def missing_required_options(script: str, args: Namespace) -> list[str]:
     """
     entry = COMMANDS[script]
     action = getattr(args, "action", None)
-    verb = entry.get("subcommands", {}).get(action, {}) if action else {}
+    verb = entry.get("subcommands", {}).get(action, {})
     required = verb.get("required_options", entry.get("required_options", ()))
     missing = []
     for option in required:
@@ -2329,9 +2330,8 @@ def describe(script: str) -> MutableMapping[str, JSONValue]:
         if discovery
         else COMMANDS[script]
     )
-    authorities = json_strings(
-        entry.get("requires", entry.get("requires_authorities", ()))
-    )
+    authority_key = "requires_authorities" if read or discovery else "requires"
+    authorities = json_strings(entry[authority_key])
     access = command_authorities(script)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -2436,9 +2436,7 @@ def manifest() -> MutableMapping[str, JSONValue]:
             "schema_version": SCHEMA_VERSION,
             "kind": "skill_manifest",
             "skill": SKILL_NAME,
-            "read_only": not any(
-                entry.get("mutates", False) for entry in COMMANDS.values()
-            ),
+            "read_only": not any(entry.get("mutates") for entry in COMMANDS.values()),
             "default_output": "json when stdout is not a terminal, human when it is",
             "universal_options": UNIVERSAL_OPTIONS,
             "node_local_options": NODE_LOCAL_OPTIONS,
@@ -2461,7 +2459,7 @@ def manifest() -> MutableMapping[str, JSONValue]:
                         ),
                         "options": sorted(options_for(script)),
                         "returns": entry["returns"],
-                        "read_only": not entry.get("mutates", False),
+                        "read_only": not entry.get("mutates"),
                         "subcommands": entry.get("subcommands", {}),
                         "side_effects": entry.get("side_effects", "none"),
                         "execution_surface": entry.get(
@@ -2501,7 +2499,6 @@ def manifest() -> MutableMapping[str, JSONValue]:
                                 "examples",
                                 "output_modes",
                                 "usage",
-                                "options",
                             }
                         },
                         "options": sorted(entry["options"]),
