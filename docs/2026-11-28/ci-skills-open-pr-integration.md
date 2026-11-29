@@ -1,7 +1,30 @@
 # CI-Skills Open PR Integration
 
 Date: 2026-11-28
-Status: Planned
+Status: CP1 in progress. Main at `3d868ac` includes #164, #173, #185, #186 and #187.
+
+## Progress log
+
+- 2026-11-29: CP4 merged. PR #173 (kubernetes executor, chart 2.33.0/v19.5.0,
+  `MAX_ACTION_TIMEOUT` 600s, full 8-receipt live evidence) landed as `e8944d3`;
+  post-merge main CI success. P0 (agent receipt capture blocked by the 300s
+  ceiling) cleared.
+- 2026-11-29: CP5 merged. PR #164 (CI17 plan reconciliation) landed as
+  `feaf5555`.
+- 2026-11-29: PR #185 (`57accb0`) updated this integration plan; Phase 0
+  zero-digest docs reconciliation PR reconciles `docs/plans/index.md`,
+  CI15/16/17 (including CP5 bullets), completed `gitlab-private-public-targets.md`,
+  `gitlab-toolbelt-plan.md`, `tech-debt-tracker.md`, `combos.md`, and `README.md`.
+- PR #187 (`8cdc6c3`) added guidance when a cleanup attachment already exists. PR #186 (`3d868ac`)
+  added compensation for a failed native Agent installation. Both merged into `main` on November 29.
+  Issues #180 through #184 remained open at that revision.
+- CP1 at `3d868ac`: #179 targets #176. GitHub accepted all eight receipts on #179 individually but
+  rejected the Agent series because verification preceded repeat-connect. #176 still awaited integration.
+  Draft #163 closed as superseded.
+- CP3: #178 merged into #174’s topic branch at `917e1d3`. #174 then closed. Main at `3d868ac` lacks
+  the compact-help schema and the deferred imports for MR and pipeline help.
+- Also open at this revision were #177 (CI15 Conda bootstrap), #188 (phase documentation) and
+  #189 (capability-based receipt reuse and live-smoke cleanup).
 
 ## Goal
 
@@ -34,12 +57,12 @@ CI/provider wait time is recorded separately.
 
 | ID | Deliverable | Entry | Exit | Initial state |
 | --- | --- | --- | --- | --- |
-| CP0 | Integration baseline | Protected `main` | Scope and order fixed | COMPLETE |
-| CP1 | Replace #163 | CP0 | Mutation clean; merged | ACTIVE |
+| CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
+| CP1 | Replace #163 | CP0 | Mutation clean; merged | IN_FLIGHT (#176 b30d6ab conflict + #179 4d0a2bf) |
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
-| CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 |
-| CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | BLOCKED_BY_CP3 |
-| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | BLOCKED_BY_CP4 |
+| CP3 | PR #174 | CP2 | Offline and receipts green; merged | PENDING MAIN (topic `917e1d3`) |
+| CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | MERGED 2026-11-29 (`e8944d3`, P0 precedence) |
+| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`; Phase 0 docs PR #188) |
 | CP6 | Release read-back | CP5 | Approved aggregate within budget | BLOCKED_BY_CP5 |
 | CP7 | Bash pilot | CP6 | First bounded shell slice merged | DEFERRED |
 
@@ -99,7 +122,6 @@ A failed exact-candidate Agent connect left a fully journaled `PENDING` installa
 and confirm cleanup of that exact-owned journal through the existing installation-compensation implementation; it must
 continue rejecting changed IDs, UIDs, scope or journal state. A `DELETING` continuation without connected-runtime rows
 must remain resumable. Add the failing routing and confirmation tests first, prove the expected failure in authoritative
-CI, then make the smallest production change in `cluster_agent/delete.py`. After green CI, use the fixed candidate to
 CI, then make the smallest production change in `cluster_agent/delete.py`; its test-owner entry in `pyproject.toml`
 keeps that module in focused mutation. After green CI, use the fixed candidate to clean the recorded run, verify
 absence, and renew the policy-required live receipts before final QA.
@@ -219,12 +241,15 @@ available. Independent non-mutating work may run concurrently; operations sharin
 
 | Requirement | Implementation / document | Test or gate | Observed state |
 | --- | --- | --- | --- |
-| #163 mutation intent | Workflow and `pyproject.toml` | No unexplained mutants | PLANNED / CP1 |
+| #163 mutation intent | Workflow and `pyproject.toml` | No unexplained mutants | IN_FLIGHT / CP1 (#176 + #179) |
 | Practical coverage | Config and reports | 80% branch floor | EXISTING; expand later |
 | Exact implementation | Smoke workflow and cases | Locked target/time evidence | PLANNED / CP2 |
 | Asset safety | Inventory and lifecycle owners | ID/UID and absence proof | EXISTING; extend in CP2 |
-| Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | OPEN / CP3 |
-| Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | OPEN / CP4 |
-| CI17 reconciliation | #164 documents | Docs gates and contract audit | OPEN / CP5 |
+| Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | PENDING MAIN / CP3 |
+| Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | MERGED e8944d3 (CP4); G-005 open |
+| CI17 reconciliation | #164 documents | Docs gates and contract audit | MERGED feaf555 (CP5); Phase 0 docs PR #188 |
+| CI15 Conda bootstrap | PR #177 (`c42344b`) | G-003 live proof | OPEN (Phase 5) |
+| Runtime resilience | PR #186, partial Agent install cleanup | Required CI passed | MERGED `3d868ac` |
+| Cleanup attach error | PR #187 (`8cdc6c3`, `#183`) | `test_agent_cleanup_qualification.py` | MERGED 8cdc6c3 |
 | Bounded execution | This checkpoint table | One active checkpoint | READY / CP0 |
 | Shell quality | `bless.bash`, Bats and workflow | kcov plus killed mutants | DEFERRED / CP7 |

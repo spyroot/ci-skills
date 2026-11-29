@@ -1913,9 +1913,8 @@ Planned verbs, each shown unavailable until it ships (the verbs CI11-TOOLS names
 
 | Command | Planned verbs |
 | --- | --- |
-| `gitlab_job.py` | `get`, `list`, `watch`, `logs` |
-| `gitlab_pipeline.py` | `list`, `logs`, `children`, `start`, `retry`, `cancel` |
-| `gitlab_runner.py` | `reset-token` |
+| `gitlab_job.py` | `watch`, `logs` (`get`, `list` exist) |
+| `gitlab_pipeline.py` | `list`, `logs`, `children`, `retry`, `cancel` (`get`, `start`, `watch` exist) |
 | `gitlab_milestone.py` | `list` |
 
 References, each with its one summary:

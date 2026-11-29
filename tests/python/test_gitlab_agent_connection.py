@@ -754,3 +754,118 @@ def test_failed_connection_attempts_compensation_of_exact_installed_journal(
             timeout=TIMEOUT,
         )
     compensate.assert_called_once_with(*scope, case.record, timeout=TIMEOUT - 5.0)
+
+
+def test_failed_install_compensates_through_the_run_journal(
+    connectivity: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A native install failure must not leave run-created objects behind."""
+    case = connectivity
+    connect = INSTALL_TEST.CONNECT
+    chart = INSTALL_TEST.HELM.VerifiedChart(
+        tmp_path / INSTALL_TEST.CHART_ARCHIVE, RECOVERY_TEST.SELECTION.CHART_SHA256
+    )
+    scope = (case.gitlab, case.kube, SELECTION)
+    clock = Mock(side_effect=(0.0, 0.0, 2.0, 5.0))
+    monkeypatch.setattr(connect, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(
+        connect,
+        "install_fresh_agent",
+        Mock(side_effect=INSTALL_TEST.HELM.HelmError("helm_install_timeout")),
+    )
+    store = Mock()
+    store.read.return_value = case.record
+    monkeypatch.setattr(connect, "AgentRecoveryStore", Mock(return_value=store))
+    compensate = Mock()
+    monkeypatch.setattr(connect, "compensate_installed_agent", compensate)
+
+    with pytest.raises(INSTALL_TEST.HELM.HelmError, match="helm_install_timeout"):
+        connect.connect_fresh_agent(
+            *scope,
+            case.record.document,
+            INSTALL_TEST.KAS,
+            chart,
+            case.image,
+            timeout=TIMEOUT,
+        )
+
+    store.read.assert_called_once_with()
+    compensate.assert_called_once_with(
+        *scope, case.record, timeout=pytest.approx(TIMEOUT - 2.0)
+    )
+
+
+def test_failed_install_without_journal_skips_compensation(
+    connectivity: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pre-registration install failures have no journal and nothing to clean."""
+    case = connectivity
+    connect = INSTALL_TEST.CONNECT
+    chart = INSTALL_TEST.HELM.VerifiedChart(
+        tmp_path / INSTALL_TEST.CHART_ARCHIVE, RECOVERY_TEST.SELECTION.CHART_SHA256
+    )
+    scope = (case.gitlab, case.kube, SELECTION)
+    clock = Mock(side_effect=(0.0, 0.0, 2.0, 5.0))
+    monkeypatch.setattr(connect, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(
+        connect,
+        "install_fresh_agent",
+        Mock(side_effect=INSTALL_TEST.HELM.HelmError("helm_install_timeout")),
+    )
+    store = Mock()
+    store.read.return_value = None
+    monkeypatch.setattr(connect, "AgentRecoveryStore", Mock(return_value=store))
+    compensate = Mock()
+    monkeypatch.setattr(connect, "compensate_installed_agent", compensate)
+
+    with pytest.raises(INSTALL_TEST.HELM.HelmError, match="helm_install_timeout"):
+        connect.connect_fresh_agent(
+            *scope,
+            case.record.document,
+            INSTALL_TEST.KAS,
+            chart,
+            case.image,
+            timeout=TIMEOUT,
+        )
+
+    store.read.assert_called_once_with()
+    compensate.assert_not_called()
+
+
+def test_failed_install_with_failed_compensation_reports_unverified(
+    connectivity: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Unverifiable install cleanup blocks the original error by design."""
+    case = connectivity
+    connect = INSTALL_TEST.CONNECT
+    chart = INSTALL_TEST.HELM.VerifiedChart(
+        tmp_path / INSTALL_TEST.CHART_ARCHIVE, RECOVERY_TEST.SELECTION.CHART_SHA256
+    )
+    scope = (case.gitlab, case.kube, SELECTION)
+    clock = Mock(side_effect=(0.0, 0.0, 2.0, 5.0))
+    monkeypatch.setattr(connect, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(
+        connect,
+        "install_fresh_agent",
+        Mock(side_effect=INSTALL_TEST.HELM.HelmError("helm_install_timeout")),
+    )
+    store = Mock()
+    store.read.return_value = case.record
+    monkeypatch.setattr(connect, "AgentRecoveryStore", Mock(return_value=store))
+    monkeypatch.setattr(
+        connect,
+        "compensate_installed_agent",
+        Mock(side_effect=KUBERNETES.KubernetesError("fixture_compensate_failed")),
+    )
+
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match="agent_install_compensation_unverified"
+    ):
+        connect.connect_fresh_agent(
+            *scope,
+            case.record.document,
+            INSTALL_TEST.KAS,
+            chart,
+            case.image,
+            timeout=TIMEOUT,
+        )

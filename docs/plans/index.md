@@ -9,25 +9,26 @@ explicit scope, including any documented acceptance exception.
 ## Phase map
 
 Each row maps a phase to its ExecPlan, source reconciliation and original gate authority.
-Code was inspected at `ff1fdc8b2fee89486f63f6534be20c784bf119b4`; source presence is distinct from execution proof.
+Code was inspected at `57accb0201d8c0849f45b67b1e87b3cc185d461d`; source presence is distinct from execution proof.
 These links organize interface topics; their list order is not an implementation dependency. The
 [capability model](../capability-model.md#architecture-and-dependency-direction) traces the actual command path.
 The [CI11-TOOLS plan](../phases/CI11-TOOLS.md) distinguishes installed commands from remaining delivery; the generated
 [`tools.json`](../../ci-skills/tools.json) is the installed command contract.
 
-| Source phase | ExecPlan | Code present → remaining work | Gates |
-| --- | --- | --- | --- |
-| [CI01][ci01] | [Active][exec-ci01] | Installer → generic catalog/metadata | [Catalog][ci01-gates] |
-| [CI02][ci02] | [Active][exec-ci02] | Python ports/help → contract gaps/decisions | [Interface][ci02-gates] |
-| [CI07][ci07] | [Active][exec-ci07] | Selected schemas → full record coverage | [Validation][ci07-gates] |
-| [CI08][ci08] | [Active][exec-ci08] | Local navigation → routing metadata | [Routing][ci08-gates] |
-| [CI09][ci09] | [Active][exec-ci09] | Local reading → connections/pinned lifecycle | [References][ci09-gates] |
-| [CI11][ci11] | [Active][exec-ci11] | Help/ports/runner proof → C1–C9 and native hooks | [Tools][ci11-gates] |
-| [CI12][ci12] | [Completed][exec-ci12] | Tool Pod/ISO proved; accepted CSR/join mock boundary | [Onboarding][ci12-gates] |
-| [CI13][ci13] | [Active][exec-ci13] | Probe/historical chain proof → interruption/current-chain job | [Readiness][ci13-gates] |
-| [CI14][ci14] | [Completed][exec-ci14] | Qualified mirror and Agent delivery; receipts accepted on main | [Connections][ci14-gates] |
-| [CI15][ci15] | [Active][exec-ci15] | Runner and Debian Conda proof → remaining qualification | [Runners][ci15-gates] |
-| [CI16][ci16] | [Active][exec-ci16] | No OLM code → enable operator, apply shipped resources | [Operator][ci16-gates] |
+| Source phase | ExecPlan | Code status | Proof status | Gates |
+| --- | --- | --- | --- | --- |
+| [CI01][ci01] | [Active][exec-ci01] | PARTIAL (installer) | UNVERIFIED | [Catalog][ci01-gates] |
+| [CI02][ci02] | [Active][exec-ci02] | PARTIAL (Python ports) | UNVERIFIED | [Interface][ci02-gates] |
+| [CI07][ci07] | [Active][exec-ci07] | PARTIAL (schemas) | UNVERIFIED | [Validation][ci07-gates] |
+| [CI08][ci08] | [Active][exec-ci08] | PARTIAL (local nav) | UNVERIFIED | [Routing][ci08-gates] |
+| [CI09][ci09] | [Active][exec-ci09] | PARTIAL (local read) | UNVERIFIED | [References][ci09-gates] |
+| [CI11][ci11] | [Active][exec-ci11] | PARTIAL (help/ports) | PARTIAL (runner) | [Tools][ci11-gates] |
+| [CI12][ci12] | [Completed][exec-ci12] | IMPLEMENTED | VERIFIED (mock CSR/join) | [Onboarding][ci12-gates] |
+| [CI13][ci13] | [Completed][exec-ci13] | IMPLEMENTED | VERIFIED (PR #161 96602b5) | [Readiness][ci13-gates] |
+| [CI14][ci14] | [Completed][exec-ci14] | IMPLEMENTED | VERIFIED (mirror + Agent) | [Connections][ci14-gates] |
+| [CI15][ci15] | [Active][exec-ci15] | PARTIAL (#145,172,173) | PARTIAL (#127,96602b5; G3..6) | [Runners][ci15-gates] |
+| [CI16][ci16] | [Active][exec-ci16] | PARTIAL (M1 PR #162) | PARTIAL (M1 plans; G-02..04) | [Operator][ci16-gates] |
+| [CI17][ci17] | [Active][exec-ci17] | PARTIAL (M1 PR #165) | UNVERIFIED (unit; G-02..05) | [GPU][ci17-gates] |
 
 The ExecPlans retain each phase's existing decisions and requirement boundaries. Source-phase status prose is
 reconciled without changing normative requirements.
@@ -35,22 +36,31 @@ Historical structured phase snapshots can lag code; current delivery status is r
 section; the [debt tracker](../exec-plans/tech-debt-tracker.md) points to those discrepancies without changing the
 phases.
 [CI12 live evidence][ci12-evidence] retains its accepted mocked-join boundary;
-[CI13 evidence][ci13-evidence] retains outstanding interruption and chain proof.
+[CI13 evidence][ci13-evidence] is completed in [PR #161](https://github.com/spyroot/ci-skills/pull/161) (`96602b5`
+chain, consumer job, and interruption receipts), and CI13 is filed under completed.
 
 The completed [CI14 evidence][mirror-proof] and active [CI15 evidence][baseline] record the completed PRs and actual
-consumer job IDs and cleanup. CI14 is filed under completed. CI15 remains active, with historical Debian Conda
-consumer proof and current-candidate qualification still open.
+consumer job IDs and cleanup. CI14 is filed under completed. CI15 remains active: `--project-name`
+([PR #145](https://github.com/spyroot/ci-skills/pull/145)), the `#131` fix
+([PR #172](https://github.com/spyroot/ci-skills/pull/172)), and PR-004 Kubernetes executor code
+([PR #173](https://github.com/spyroot/ci-skills/pull/173), `e8944d3`) are merged in `main`, while `G-005`
+Kubernetes-executor live proof, current-candidate `G-003` Conda proof, `G-004` ARC, and `G-006` GitLab.com remain open.
+CI16-M1 (`--live-plan` and `[registry.*]`) shipped in [PR #162](https://github.com/spyroot/ci-skills/pull/162)
+(`ac279af`) with live-plan evidence (`af6ef55`), leaving `G-CI16-02..04` open. CI17-M1 (`health-check`, `pause`,
+`resume`, `G-CI17-01` unit tests) shipped in [PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`),
+leaving `G-CI17-02..05` live proofs open.
 
 Completed records live in [completed/](../exec-plans/completed/); unfinished plans live in
 [active/](../exec-plans/active/).
 
 ## Other delivery plans
 
-| Outcome | Active plan | Gate authority |
+| Outcome | Plan & status | Gate authority |
 | --- | --- | --- |
-| GitLab operations | [Toolbelt][exec-toolbelt]; standalone runner proof delivered | [Proof per block][toolbelt-gates] |
+| GitLab operations | [Toolbelt][exec-toolbelt]; 6-step chain done (#161) | [Proof per block][toolbelt-gates] |
 | Lifecycle integration | [Hooks][exec-hooks]; implementation/proof pending | [G1–G4 and R1][hooks-gates] |
-| GitLab instance targets `gitlab_private`/`gitlab_public` ([#133](https://github.com/spyroot/ci-skills/issues/133)) | [Targets][exec-gitlab-targets]; implemented on PR #141; receipts pending | [Verification gates][gitlab-targets-gates] |
+| GitLab targets ([#133][i133]) | [Completed][exec-gitlab-targets]; PR #141/#142 | [Gates][gitlab-targets-gates] |
+| Low-context CI cmds | [Active][exec-low-context]; H1 pending on main at `3d868ac` | [Gates][low-context-gates] |
 
 The [architecture index](../architecture/index.md) points to the existing design;
 [use cases](../use-cases.md) and [combos](../combos.md) map user outcomes to operations.
@@ -88,11 +98,14 @@ The [portability gate][portability] and [endpoint gate][endpoints] retain their 
 [exec-ci14]: ../exec-plans/completed/ci14-gitlab-connections.md
 [exec-ci15]: ../exec-plans/active/ci15-runner-workflows.md
 [exec-ci16]: ../exec-plans/active/ci16-olm-operator.md
+[exec-ci17]: ../exec-plans/active/ci17-nvidia-gpu-operator.md
 [exec-ci12]: ../exec-plans/completed/ci12-node-onboarding.md
 [exec-ci13]: ../exec-plans/completed/ci13-image-build-readiness.md
 [exec-toolbelt]: ../exec-plans/active/gitlab-toolbelt-plan.md
 [exec-hooks]: ../exec-plans/active/skill-session-hook.md
-[exec-gitlab-targets]: ../exec-plans/active/gitlab-private-public-targets.md
+[exec-gitlab-targets]: ../exec-plans/completed/gitlab-private-public-targets.md
+[exec-low-context]: ../exec-plans/active/low-context-ci-commands.md
+[i133]: https://github.com/spyroot/ci-skills/issues/133
 [ci01]: ../phases/CI01-CATALOG.md
 [ci01-gates]: ../phases/CI01-CATALOG.md#gates
 [ci02]: ../phases/CI02-CLI.md
@@ -117,9 +130,12 @@ The [portability gate][portability] and [endpoint gate][endpoints] retain their 
 [ci15-gates]: ../phases/CI15-RUNNER-WORKFLOWS.md#gates
 [ci16]: ../phases/CI16-OLM-OPERATOR.md
 [ci16-gates]: ../phases/CI16-OLM-OPERATOR.md#gates
+[ci17]: ../phases/CI17-NVIDIA-GPU-OPERATOR.md
+[ci17-gates]: ../phases/CI17-NVIDIA-GPU-OPERATOR.md#gates
 [toolbelt-gates]: ../exec-plans/active/gitlab-toolbelt-plan.md#gates-and-proof-per-block
 [hooks-gates]: ../exec-plans/active/skill-session-hook.md#gates
-[gitlab-targets-gates]: ../exec-plans/active/gitlab-private-public-targets.md#concrete-steps
+[gitlab-targets-gates]: ../exec-plans/completed/gitlab-private-public-targets.md#concrete-steps
+[low-context-gates]: ../exec-plans/active/low-context-ci-commands.md#verification-gates
 [workflow]: ../../.github/workflows/validate.yml
 [smoke]: ../../inventory/ci/smoke-tests.yaml
 [validation]: ../../README.md#validation
