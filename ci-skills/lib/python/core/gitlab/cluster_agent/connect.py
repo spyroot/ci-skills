@@ -235,9 +235,11 @@ def connect_fresh_agent(
             timeout=deadline.remaining(),
         )
     except (APIError, KubernetesError, OSError, TypeError, ValueError):
+        # A spent command deadline prevents cleanup from starting.
+        cleanup_timeout = deadline.remaining()
         try:
             compensate_installed_agent(
-                gitlab, kubernetes, selection, installed, timeout=deadline.remaining()
+                gitlab, kubernetes, selection, installed, timeout=cleanup_timeout
             )
         except (APIError, HelmError, KubernetesError, OSError, TypeError, ValueError):
             raise KubernetesError("agent_install_compensation_unverified") from None

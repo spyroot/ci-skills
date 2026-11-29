@@ -29,6 +29,7 @@ from typing import Final, Optional, Union
 
 from lib.python.core.action_modes import (
     GITLAB_MODE_POLICY,
+    MAX_ACTION_TIMEOUT,
     GITLAB_RUNNER_READ_OPERATIONS,
     TOOL_POD_MODE_POLICY,
     ActionMode,
@@ -323,6 +324,7 @@ TARGET_PROTOCOL: list[dict[str, str]] = [
 # several locations and guessing which one applied.
 TARGET_FILENAME = "target.toml"
 PROJECT_DIR = ".ci-skills"
+AGENT_TIMEOUT_ENV: Final = "CI_SKILLS_AGENT_TIMEOUT_SECONDS"
 
 COMMANDS: Mapping[str, CommandDefinition] = {
     "gitlab_agent.py": {
@@ -342,7 +344,12 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--live-plan": "connect/delete: inspect fresh prerequisites and identities without mutation",
             "--apply": "connect/delete: perform the operation bound by a fresh live plan",
             "--confirm-plan": "exact digest binding intent, native identities and installed candidate",
-            "--timeout": "positive operation timeout in seconds, at most 300 (default: 300)",
+            "--timeout": (
+                "seconds for one live command, including preflight, provider calls, verification "
+                "and any cleanup attempted after failure. "
+                f"{AGENT_TIMEOUT_ENV} sets the default and maximum ({MAX_ACTION_TIMEOUT} if unset). "
+                "Use --timeout for a shorter deadline. A timeout can leave resources to reconcile."
+            ),
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write the sanitized installed Agent operation receipt",

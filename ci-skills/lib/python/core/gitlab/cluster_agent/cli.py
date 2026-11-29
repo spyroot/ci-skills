@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import time
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Final
 
 from lib.python.core.action_modes import (
@@ -14,6 +16,7 @@ from lib.python.core.action_modes import (
     validate_action_mode,
 )
 from lib.python.core.catalog import (
+    AGENT_TIMEOUT_ENV,
     COMMANDS,
     ROUTED_RESULT_SCHEMA_VERSION,
     UNIVERSAL_OPTIONS,
@@ -53,6 +56,8 @@ def build_parser() -> ArgumentParser:
     entry = COMMANDS[COMMAND]
     result = parser(entry["purpose"], kind=KIND)
     result.prog = COMMAND
+    limit = os.environ.get(AGENT_TIMEOUT_ENV, str(MAX_ACTION_TIMEOUT))
+    result.set_defaults(agent_timeout_limit=limit)
     result.add_argument("action", nargs="?", choices=tuple(entry["subcommands"]))
     for option, help_text in entry["options"].items():
         if option in UNIVERSAL_OPTIONS:
@@ -61,7 +66,7 @@ def build_parser() -> ArgumentParser:
             result.add_argument(option, action="store_true", help=help_text)
         elif option == "--timeout":
             result.add_argument(
-                option, type=int, default=MAX_ACTION_TIMEOUT, help=help_text
+                option, type=int, default=limit, metavar="SECONDS", help=help_text
             )
         else:
             result.add_argument(option, help=help_text)
@@ -82,6 +87,14 @@ def execution_mode(args: Namespace) -> ActionMode:
         raise ValueError("agent_verify_requires_read_only_mode")
     if args.apply and (not args.confirm_plan or not args.run_id):
         raise ValueError("agent_apply_requires_plan_digest_and_run_id")
+    try:
+        limit = int(args.agent_timeout_limit)
+        if limit <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"{AGENT_TIMEOUT_ENV} must be a positive integer in seconds"
+        ) from None
     return validate_action_mode(
         apply=args.apply,
         dry_run=args.dry_run,
@@ -90,7 +103,7 @@ def execution_mode(args: Namespace) -> ActionMode:
         receipt_requested=bool(args.receipt_out),
         output_requested=bool(args.output_dir or args.log_file),
         timeout=args.timeout,
-        policy=GITLAB_MODE_POLICY,
+        policy=replace(GITLAB_MODE_POLICY, maximum_timeout=limit),
         read_only=read_only,
     )
 
