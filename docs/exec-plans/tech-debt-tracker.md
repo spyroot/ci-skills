@@ -14,7 +14,7 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 | TD-06 | RESOLVED: CI14 mirror/Agent status reconciled | [Completed plan][ci14-plan] vs [phase][ci14-phase] |
 | TD-07 | CI15 live proofs active; docs reconciled to source | [Current progress][ci15-plan] |
 | TD-08 | RESOLVED: mirror partial-ID, timeout and URL matching follow-ups (P2) | [#130](https://github.com/spyroot/ci-skills/issues/130) |
-| TD-09 | RESOLVED: shared build-namespace loss fixed in PR #172 | [#131](https://github.com/spyroot/ci-skills/issues/131) |
+| TD-09 | RESOLVED: build-namespace loss fixed in PR #172 | [#131](https://github.com/spyroot/ci-skills/issues/131) |
 | TD-10 | RESOLVED: legacy ownership, numeric chain and absent-scope delete repetition (P2) | [#132](https://github.com/spyroot/ci-skills/issues/132) |
 | TD-11 | Legacy `[gitlab]`, `[gitlab.NAME]` and `--gitlab-profile` read for one release | [GitLab targets][t-dec] |
 | TD-12 | `routing` not yet in `gitlab_job` and `gitlab_pipeline` read and watch results | [GitLab targets][t-dec] |

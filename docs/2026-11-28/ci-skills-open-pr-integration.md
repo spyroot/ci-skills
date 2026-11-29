@@ -1,7 +1,7 @@
 # CI-Skills Open PR Integration
 
 Date: 2026-11-28
-Status: In progress — #173, #164, #185, #187 (8cdc6c3) merged 2026-11-29; Phase 0 docs PR active; CP1 in flight
+Status: In progress — #173, #164, #185, #187 (8cdc6c3) merged 2026-11-29; Phase 0 docs PR #188 active; CP1 in flight
 
 ## Progress log
 
@@ -25,8 +25,8 @@ Status: In progress — #173, #164, #185, #187 (8cdc6c3) merged 2026-11-29; Phas
 - Open PR snapshot on `8cdc6c3`: PR #174 (`fb236fe` -> `main`) + stacked PR #178
   (`2d6940f` -> `nero/low-context-h1-offline-help`, `MERGEABLE`), PR #177
   (`c42344b` -> `main`, `MERGEABLE`, `CI15 PR-002` Conda bootstrap / `G-003`),
-  PR #186 (`9cfcf77` -> `main`, `MERGEABLE`, connect compensation), PR #188
-  (Phase 0 docs PR), and PR #189 (`15f90cc` -> `main`, `MERGEABLE`, Prove-Once
+  PR #186 (`9cfcf77` -> `main`, `MERGEABLE`, connect compensation), Phase 0 docs PR #188,
+  and PR #189 (`15f90cc` -> `main`, `MERGEABLE`, Prove-Once
   `capability_digest` & `#167` live-smoke safety).
 - Follow-up fix-first items from the CP4 evidence capture remain tracked as
   issues #180–#182 and #184 (`#183` resolved by PR #187 `8cdc6c3`).
@@ -67,7 +67,7 @@ CI/provider wait time is recorded separately.
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
 | CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 (open #174 fb236fe + #178 2d6940f) |
 | CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | MERGED 2026-11-29 (`e8944d3`, P0 precedence) |
-| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`; Phase 0 reconciled) |
+| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`; Phase 0 docs PR #188) |
 | CP6 | Release read-back | CP5 | Approved aggregate within budget | BLOCKED_BY_CP5 |
 | CP7 | Bash pilot | CP6 | First bounded shell slice merged | DEFERRED |
 
@@ -242,7 +242,7 @@ available. Independent non-mutating work may run concurrently; operations sharin
 | Asset safety | Inventory and lifecycle owners | ID/UID and absence proof | EXISTING; extend in CP2 |
 | Offline discovery | #174 entrypoints and tests | Two-minute zero-write case | OPEN / CP3 (#174 + #178) |
 | Kubernetes executor | #173 runner and Helm modules | Tests, mutation and G-005 | MERGED e8944d3 (CP4); G-005 open |
-| CI17 reconciliation | #164 documents | Docs gates and contract audit | MERGED feaf555 (CP5); Phase 0 done |
+| CI17 reconciliation | #164 documents | Docs gates and contract audit | MERGED feaf555 (CP5); Phase 0 docs PR #188 |
 | CI15 Conda bootstrap | PR #177 (`c42344b`) | G-003 live proof | OPEN (Phase 5) |
 | Runtime resilience | PR #186 (`9cfcf77`) | Unit tests & reliability | OPEN (Phase 1) |
 | Cleanup attach error | PR #187 (`8cdc6c3`, `#183`) | `test_agent_cleanup_qualification.py` | MERGED 8cdc6c3 |

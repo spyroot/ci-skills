@@ -399,7 +399,7 @@ Module layout under `ci-skills/lib/python/core/kubernetes/nvidia_gpu/`:
   - `preflight.py`: Shared contract validation, pause scope/target validation, mutual-exclusion and DTK/precompiled
     checks, `--dry-run=server` diffing, and guarded `plan_digest` confirmation.
   - `callbacks.py`: M1 callbacks `NvidiaHealthCheck` and `NvidiaPauseOperator` (`cleanup()` strictly temp-only).
-  - `chains.py`: M1 callback-list builders (`health_check_callbacks`, `pause_callbacks`).
+  - `chains.py`: M1 callback-list builders (`health_check_callbacks`, `pause_operator_callbacks`).
   - `cli.py`: `build_parser`, `workflow`, `NvidiaGPUOperator`, `main`, invoked by `ci-skills/bin/nvidia_gpu_operator.py`.
 - **Planned in M2–M5:**
   - `waits.py`: Shared polling for `ClusterPolicy`/`GPUCluster`/`NVIDIADriver` readiness, `gpu-driver-upgrade-state`,

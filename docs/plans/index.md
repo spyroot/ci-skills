@@ -26,7 +26,7 @@ The [CI11-TOOLS plan](../phases/CI11-TOOLS.md) distinguishes installed commands 
 | [CI12][ci12] | [Completed][exec-ci12] | IMPLEMENTED | VERIFIED (mock CSR/join) | [Onboarding][ci12-gates] |
 | [CI13][ci13] | [Completed][exec-ci13] | IMPLEMENTED | VERIFIED (PR #161 96602b5) | [Readiness][ci13-gates] |
 | [CI14][ci14] | [Completed][exec-ci14] | IMPLEMENTED | VERIFIED (mirror + Agent) | [Connections][ci14-gates] |
-| [CI15][ci15] | [Active][exec-ci15] | PARTIAL (#145,#172,#173) | PARTIAL (#127,96602b5; G-003..06) | [Runners][ci15-gates] |
+| [CI15][ci15] | [Active][exec-ci15] | PARTIAL (#145,172,173) | PARTIAL (#127,96602b5; G3..6) | [Runners][ci15-gates] |
 | [CI16][ci16] | [Active][exec-ci16] | PARTIAL (M1 PR #162) | PARTIAL (M1 plans; G-02..04) | [Operator][ci16-gates] |
 | [CI17][ci17] | [Active][exec-ci17] | PARTIAL (M1 PR #165) | UNVERIFIED (unit; G-02..05) | [GPU][ci17-gates] |
 
