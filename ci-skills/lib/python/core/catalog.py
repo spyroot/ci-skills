@@ -2146,7 +2146,8 @@ def reference_slug(name: str) -> str:
     :param name: Registry key, the reference's display name.
     :returns: Lowercase identifier made of letters, digits, hyphens and underscores.
     """
-    return re.sub(r"[^a-z0-9_-]", "", name.casefold().replace(" ", "-")) or "reference"
+    normalized = re.sub(r"[^a-z0-9_ -]", "", name.casefold())
+    return normalized.replace(" ", "-") or "reference"
 
 
 def reference_entry(name: str) -> MutableMapping[str, JSONValue]:
