@@ -159,6 +159,7 @@ def test_every_python_command_parser_and_manifest_match_its_catalog_contract(
 
     assert REQUIRED_CONTRACT_FIELDS <= contract.keys()
     assert contract["command"] == script
+    assert contract["kind"] == "command_contract"
     assert contract["skill"] == "ci-skills"
     for field in ("report_kind", "purpose", "use_when", "returns", "required_tools"):
         assert contract[field] == manifest_entry[field], (script, field)
@@ -382,6 +383,8 @@ def test_each_command_declares_the_authorities_it_needs_and_their_protocol() -> 
             json.dumps(entry.get("subcommands", {}))
         )
         assert contract["side_effects"] == entry.get("side_effects", "none")
+        if "examples" in entry:
+            assert contract["examples"] == list(entry["examples"])
         assert contract["execution_surface"] == entry.get(
             "execution_surface", "selected authority API"
         )
@@ -586,6 +589,8 @@ def test_the_declared_target_protocol_is_the_chain_the_code_searches() -> None:
         ("gitlab_job.py", {}, ["--job-url"]),
         ("gitlab_job.py", {"action": "get", "job_url": ""}, ["--job-url"]),
         ("gitlab_job.py", {"action": "list"}, []),
+        ("gitlab_job.py", {"action": "unregistered"}, ["--job-url"]),
+        ("storage_report.py", {"action": "get"}, []),
         ("storage_report.py", {}, []),
         ("gitlab_agent.py", {"action": "delete"}, ["--run-id", "--agent-name"]),
         (
@@ -676,7 +681,7 @@ def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
         policy,
         "write the operation receipt",
         read_operations=reads,
-        live_plan=live_plan,
+        **({"live_plan": True} if live_plan else {}),
     )
 
     assert options == {
@@ -687,3 +692,18 @@ def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
         "--log-file": f"{CATALOG.UNIVERSAL_OPTIONS['--log-file']}. "
         f"Allowed in {report_modes}",
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "slug"),
+    (("Toolbox v2_Ready!", "toolbox-v2_ready"), ("?!", "reference")),
+)
+def test_reference_slug_normalizes_a_display_name(name: str, slug: str) -> None:
+    """Keep emitted reference pointers compatible with the documented alphabet."""
+    assert CATALOG.reference_slug(name) == slug
+
+
+def test_unknown_proposition_reports_the_lookup_reason() -> None:
+    """Return the catalog lookup reason used by the installed reference command."""
+    with pytest.raises(ValueError, match="^path_unknown$"):
+        CATALOG.proposition("missing-unit-command")

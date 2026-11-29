@@ -41,6 +41,9 @@ NAMESPACE: Final = ORIGINAL.NAMESPACE
 CLUSTER_UID: Final = RECOVERY_TEST.CLUSTER_UID
 NAMESPACE_UID: Final = RECOVERY_TEST.NAMESPACE_UID
 ORIGIN: Final = RECOVERY_TEST.ORIGIN
+ORIGIN_FIELD: Final = "origin"
+OTHER_ORIGIN: Final = "https://gitlab.other.example"
+ORIGIN_ENDING_IN_X: Final = f"{ORIGIN}X"
 AGENT_ID: Final = RECOVERY_TEST.AGENT_ID
 TOKEN_ID: Final = ORIGINAL.TOKEN_ID
 SELECTED: Final = replace(
@@ -76,6 +79,8 @@ NAMESPACE_ROW: Final = ("Namespace", NAMESPACE, "")
 CONFIGMAP_ROW: Final = ("ConfigMap", RECOVERY_TEST.RECORD_NAME, NAMESPACE)
 POD_ROW: Final = ("Pod", ORIGINAL.CONNECT_TEST.POD_NAME, NAMESPACE)
 STORAGE_ROW: Final = ("Secret", STORAGE.name, NAMESPACE)
+RELEASE_STORAGE_NAME: Final = "release_storage_name"
+WRONG_STORAGE_NAME: Final = f"{STORAGE.name}-stale"
 ABSENT_SCOPE: Final = ABSENCE.LogicalAgentAbsence(
     SELECTED.project, SELECTED.release, CLUSTER_UID
 )
@@ -262,9 +267,11 @@ def test_tracked_delete_removes_only_original_native_ids(
     case = tracked
     if owns_namespace:
         _own_namespace(case)
+    case.record.document[ORIGIN_FIELD] = ORIGIN_ENDING_IN_X
+    case.journal = deepcopy(case.record)
+    case.gitlab.session.origin = f"{ORIGIN_ENDING_IN_X}/"
     before = deepcopy(case.record)
     original_token = case.token
-    case.gitlab.session.origin = f"{ORIGIN}/"
 
     result = _delete(case, timeout=SHORT_BUDGET)
 
@@ -1047,9 +1054,26 @@ def test_tracked_delete_rejects_invalid_budget_before_native_reads(
     _assert_nothing_read_or_written(tracked)
 
 
+def _change_recorded_storage_name(case: SimpleNamespace) -> None:
+    """Keep the scalar and row in agreement on a noncanonical Helm storage name."""
+    case.record.document[RELEASE_STORAGE_NAME] = WRONG_STORAGE_NAME
+    case.rows[STORAGE_ROW]["name"] = WRONG_STORAGE_NAME
+    case.journal = deepcopy(case.record)
+
+
 @pytest.mark.parametrize(
     ("mutate", "reason"),
     (
+        pytest.param(
+            lambda case: case.record.document.update({ORIGIN_FIELD: OTHER_ORIGIN}),
+            RECORD_MISMATCH,
+            id="wrong-recorded-origin",
+        ),
+        pytest.param(
+            _change_recorded_storage_name,
+            RECORD_MISMATCH,
+            id="noncanonical-recorded-helm-storage",
+        ),
         pytest.param(
             lambda case: case.record.document.update({STATE: ABSENT}),
             RECORD_MISMATCH,

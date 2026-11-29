@@ -47,23 +47,30 @@ def logical_absence(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     kube = create_autospec(KUBERNETES.KubernetesService, instance=True)
     kube.command.return_value = EMPTY
     cluster = Mock(return_value=CLUSTER_UID)
-    monkeypatch.setattr(ABSENCE, "AgentProvider", Mock(return_value=provider))
+    provider_factory = Mock(return_value=provider)
+    monkeypatch.setattr(ABSENCE, "AgentProvider", provider_factory)
     monkeypatch.setattr(ABSENCE, "read_agent_cluster_uid", cluster)
     trace = Mock()
     trace.attach_mock(provider, "provider")
     trace.attach_mock(kube.command, "kubectl")
     trace.attach_mock(cluster, "cluster")
     return SimpleNamespace(
-        gitlab=gitlab, kube=kube, provider=provider, cluster=cluster, trace=trace
+        gitlab=gitlab,
+        kube=kube,
+        provider=provider,
+        provider_factory=provider_factory,
+        cluster=cluster,
+        trace=trace,
     )
 
 
 def _verify(
-    case: SimpleNamespace, *, parallel: bool = False
+    case: SimpleNamespace, *, parallel: bool | None = None
 ) -> ABSENCE.LogicalAgentAbsence:
-    """Repeat the same logical selection without relying on an old record."""
+    """Exercise the public sequential default unless a mode is selected."""
+    options = {} if parallel is None else {"parallel": parallel}
     return ABSENCE.verify_agent_logical_absence(
-        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT, parallel=parallel
+        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT, **options
     )
 
 
@@ -146,6 +153,7 @@ def test_logical_absence_checks_all_exact_markers_without_writes(
         PROJECT, RELEASE, CLUSTER_UID
     )
 
+    case.provider_factory.assert_called_once_with(case.gitlab)
     case.provider.project.assert_called_once_with()
     case.provider.find_agent.assert_called_once_with(SELECTED.agent_name)
     case.cluster.assert_called_once_with(case.kube)
@@ -381,4 +389,19 @@ def test_logical_absence_stops_when_provider_reads_exhaust_the_shared_deadline(
     case.provider.find_agent.assert_not_called()
     case.kube.command.assert_not_called()
     case.cluster.assert_not_called()
+    _assert_read_only(case)
+
+
+def test_logical_absence_accepts_a_positive_one_second_budget(
+    logical_absence: SimpleNamespace,
+) -> None:
+    """A positive bounded read budget remains valid at the one-second boundary."""
+    case = logical_absence
+
+    assert ABSENCE.verify_agent_logical_absence(
+        case.gitlab, case.kube, SELECTED, timeout=1.0
+    ) == ABSENCE.LogicalAgentAbsence(PROJECT, RELEASE, CLUSTER_UID)
+
+    assert case.kube.command.call_count == len(COMMANDS)
+    case.cluster.assert_called_once_with(case.kube)
     _assert_read_only(case)

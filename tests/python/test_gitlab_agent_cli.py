@@ -341,6 +341,7 @@ def test_agent_entrypoint_emits_schema_valid_offline_json(
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == CLI.DRY_RUN
     assert result["kind"] == CLI.KIND
+    assert result["schema_version"] == CATALOG.ROUTED_RESULT_SCHEMA_VERSION
     assert result["target"] == FIXTURE_GITLAB["url"]
     assert result["operation"] == CONNECT
     assert result["plan_digest"] is None
@@ -357,6 +358,55 @@ def test_agent_entrypoint_emits_schema_valid_offline_json(
     }
     assert result["target_source"] == f"env:{BINDING.TARGET_ENV}"
     assert str(target_file) not in json.dumps(result)
+
+
+def test_agent_dry_run_selects_binding_without_executing_credential_source(
+    target_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Carry offline mode through explicit binding and GitLab routing."""
+    monkeypatch.setenv(BINDING.TARGET_ENV, str(target_file.with_name("unused.toml")))
+    executable = target_file.with_name("unit-kubeconfig-source")
+    executable.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    executable.chmod(0o700)
+    binding = target_file.with_name("binding.toml")
+    binding.write_text(
+        'schema_version = "1.0"\n'
+        f"target = {json.dumps(target_file.name)}\n"
+        f"[[{ENDPOINTS.KUBERNETES_AUTHORITY}.sources]]\n"
+        'kind = "command"\n'
+        f"argv = [{json.dumps(str(executable))}]\n",
+        encoding="utf-8",
+    )
+    execute = Mock(
+        side_effect=AssertionError("offline mode executed credential source")
+    )
+    monkeypatch.setattr(BINDING, "run_command_tail", execute)
+
+    code = CLI.main(
+        _argv(
+            CONNECT,
+            {
+                DRY_RUN_ARG: None,
+                JSON_ARG: None,
+                PROJECT_ARG: PROJECT,
+                "--binding": str(binding),
+                ENDPOINTS.GITLAB_TARGET_OPTION: ENDPOINTS.GITLAB_PRIVATE_SELECTOR,
+            },
+        )
+    )
+
+    assert code == 0
+    result = json.loads(capsys.readouterr().out)
+    expected_selector = (
+        f"argv:{ENDPOINTS.GITLAB_TARGET_OPTION}={ENDPOINTS.GITLAB_PRIVATE_SELECTOR}"
+    )
+    assert result["status"] == CLI.DRY_RUN
+    assert result["routing"]["selected_by"] == expected_selector
+    assert result["target_source"] == f"binding;{expected_selector}"
+    assert result["filters"]["project"] == PROJECT
+    execute.assert_not_called()
 
 
 def _help_and_contract(command: str) -> tuple[str, Mapping[str, object]]:
@@ -506,6 +556,7 @@ def test_agent_describe_works_without_an_operation(
     (
         (None, "420", None, "agent_operation_required"),
         (CONNECT, "420", None, None),
+        (CONNECT, "1", None, None),
         (CONNECT, "420", "421", MODES.TIMEOUT_OUT_OF_RANGE),
         (
             CONNECT,
@@ -523,6 +574,7 @@ def test_agent_describe_works_without_an_operation(
     ids=(
         "missing-operation",
         "configured-limit",
+        "minimum-positive-limit",
         "over-limit",
         "zero-limit",
         "invalid-limit",
@@ -543,7 +595,7 @@ def test_agent_validates_configured_timeout_before_resolving_the_project(
     args = CLI.build_parser().parse_args(invocation)
 
     if expected is None:
-        assert args.timeout == 420
+        assert args.timeout == int(limit)
         assert CLI.execution_mode(args) is MODES.ActionMode.OFFLINE
     else:
         with pytest.raises(ValueError, match=f"^{expected}$"):
