@@ -1,7 +1,20 @@
 # CI-Skills Open PR Integration
 
 Date: 2026-11-28
-Status: Planned
+Status: In progress — CP4 (PR #173) and CP5 (PR #164) merged 2026-11-29; CP1 in flight
+
+## Progress log
+
+- 2026-11-29: CP4 merged. PR #173 (kubernetes executor, chart 2.33.0/v19.5.0,
+  `MAX_ACTION_TIMEOUT` 600s, full 8-receipt live evidence) landed as `e8944d3`;
+  post-merge main CI success. P0 (agent receipt capture blocked by the 300s
+  ceiling) cleared.
+- 2026-11-29: CP5 merged. PR #164 (CI17 plan reconciliation) landed as
+  `feaf5555`.
+- CP1 in flight: PR #176 (focused mutation gate) with follow-up PR #179;
+  #176 carries refreshed acceptance receipts at its candidate digest.
+- Follow-up fix-first items from the CP4 evidence capture are tracked as
+  issues #180–#184.
 
 ## Goal
 
@@ -35,11 +48,11 @@ CI/provider wait time is recorded separately.
 | ID | Deliverable | Entry | Exit | Initial state |
 | --- | --- | --- | --- | --- |
 | CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
-| CP1 | Replace #163 | CP0 | Mutation clean; merged | NOT_STARTED |
+| CP1 | Replace #163 | CP0 | Mutation clean; merged | IN_FLIGHT (#176, follow-up #179) |
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
 | CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 |
-| CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | BLOCKED_BY_CP3 |
-| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | BLOCKED_BY_CP4 |
+| CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | MERGED 2026-11-29 (`e8944d3`, P0 precedence) |
+| CP5 | PR #164 | CP4 | CI17 docs reconciled and green; merged | MERGED 2026-11-29 (`feaf5555`) |
 | CP6 | Release read-back | CP5 | Approved aggregate within budget | BLOCKED_BY_CP5 |
 | CP7 | Bash pilot | CP6 | First bounded shell slice merged | DEFERRED |
 
