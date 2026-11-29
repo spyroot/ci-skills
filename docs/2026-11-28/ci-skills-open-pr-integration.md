@@ -34,8 +34,8 @@ CI/provider wait time is recorded separately.
 
 | ID | Deliverable | Entry | Exit | Initial state |
 | --- | --- | --- | --- | --- |
-| CP0 | Integration baseline | Protected `main` | Scope and order fixed | READY |
-| CP1 | Replace #163 | CP0 | Mutation clean; merged | NOT_STARTED |
+| CP0 | Integration baseline | Protected `main` | Scope and order fixed | COMPLETE |
+| CP1 | Replace #163 | CP0 | Mutation clean; merged | ACTIVE |
 | CP2 | Shared live smoke | CP1 | Shared runner and current cases merged | BLOCKED_BY_CP1 |
 | CP3 | PR #174 | CP2 | Offline and receipts green; merged | BLOCKED_BY_CP2 |
 | CP4 | PR #173 | CP3 | Executor, G-005 and cleanup green; merged | BLOCKED_BY_CP3 |
@@ -92,6 +92,17 @@ not replace the required focused result.
 Kill the original Agent survivors with behavioral tests. Rejection matrices use one parameterized test over an
 immutable valid baseline, change one invariant per row, and assert rejection plus preservation or cleanup. Merge only
 after the focused scope has zero unexplained mutants, then close #163 with the replacement link.
+
+### CP1 recovery checkpoint
+
+A failed exact-candidate Agent connect left a fully journaled `PENDING` installation. The public delete path must plan
+and confirm cleanup of that exact-owned journal through the existing installation-compensation implementation; it must
+continue rejecting changed IDs, UIDs, scope or journal state. A `DELETING` continuation without connected-runtime rows
+must remain resumable. Add the failing routing and confirmation tests first, prove the expected failure in authoritative
+CI, then make the smallest production change in `cluster_agent/delete.py`. After green CI, use the fixed candidate to
+CI, then make the smallest production change in `cluster_agent/delete.py`; its test-owner entry in `pyproject.toml`
+keeps that module in focused mutation. After green CI, use the fixed candidate to clean the recorded run, verify
+absence, and renew the policy-required live receipts before final QA.
 
 ## CP2: exact-candidate live smoke
 

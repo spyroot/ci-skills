@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Final
 from unittest.mock import Mock, call, create_autospec
@@ -79,6 +80,8 @@ AGENT_POD_LIMIT: Final = TERMS.AGENT_POD_LIMIT
 EXTRA_POD_NAME: Final = "agent-workload-pod-{index}"
 EXTRA_POD_UID: Final = "extra-pod-uid-{index}"
 PENDING: Final = "PENDING"
+CONNECTED: Final = ORIGINAL.CONNECTED
+VERIFIED: Final = ORIGINAL.VERIFIED
 
 Identity = tuple[str, str, str]
 
@@ -332,6 +335,7 @@ TOKEN_MISMATCH: Final = "agent_delete_token_mismatch"
 RELEASE_MISMATCH: Final = "agent_delete_release_mismatch"
 RESOURCE_MISMATCH: Final = "agent_delete_resource_mismatch"
 RECORD_MISMATCH: Final = "agent_delete_record_mismatch"
+CONFIRMATION_MISMATCH: Final = "confirm_plan_mismatch_rerun_live_plan"
 
 
 def _replace_pod(case: SimpleNamespace) -> None:
@@ -423,24 +427,17 @@ def test_tracked_delete_refuses_one_changed_observation_before_writing(
     ("changed", "reason"),
     (
         (None, None),
-        ("public_entry_point", "agent_delete_record_mismatch"),
-        ("journal_replaced", "agent_delete_journal_changed"),
-        ("missing_chart_uid", "agent_delete_record_mismatch"),
+        ("journal_replaced", JOURNAL_CHANGED),
+        ("missing_chart_uid", RECORD_MISMATCH),
     ),
 )
-def test_pending_installation_compensation_preserves_strict_public_delete(
+def test_pending_installation_compensation_rejects_changed_or_incomplete_journal(
     tracked: SimpleNamespace, changed: str | None, reason: str | None
 ) -> None:
     """One fixture varies a single post-install recovery boundary per rejection."""
     case = tracked
-    case.record.document[STATE] = "PENDING"
-    case.record.document[RESOURCES].remove(case.rows.pop(POD_ROW))
-    del case.objects[POD_ROW]
-    case.journal = deepcopy(case.record)
-    operation = DELETE.compensate_installed_agent
-    if changed == "public_entry_point":
-        operation = DELETE.delete_tracked_agent
-    elif changed == "journal_replaced":
+    _pending(case)
+    if changed == "journal_replaced":
         case.journal = replace(case.journal, resource_version=NEW_VERSION)
     elif changed == "missing_chart_uid":
         rows = case.record.document[RESOURCES]
@@ -448,7 +445,7 @@ def test_pending_installation_compensation_preserves_strict_public_delete(
 
     args = (case.gitlab, case.kube, case.selection, case.record)
     if reason is None:
-        result = operation(*args, timeout=TIMEOUT)
+        result = DELETE.compensate_installed_agent(*args, timeout=TIMEOUT)
         assert result.absence == ABSENT_SCOPE
         assert set(case.objects) == {NAMESPACE_ROW}
         assert case.journal is None
@@ -457,50 +454,119 @@ def test_pending_installation_compensation_preserves_strict_public_delete(
         case.store.replace.assert_called_once()
         case.namespace_guard.assert_not_called()
     else:
-        with pytest.raises(KUBERNETES.KubernetesError, match=reason):
-            operation(*args, timeout=TIMEOUT)
-        case.store.replace.assert_not_called()
-        case.kube.delete.assert_not_called()
-        case.provider.delete_agent.assert_not_called()
-        case.provider.delete_token.assert_not_called()
+        before = _delete_snapshot(case)
+        with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+            DELETE.compensate_installed_agent(*args, timeout=TIMEOUT)
+        _assert_no_delete_writes(case)
+        assert _delete_snapshot(case) == before
 
 
-@pytest.mark.parametrize("changed", (None, "journal_version", "candidate_revision"))
-def test_tracked_delete_confirmation_gates_all_writes(
-    tracked: SimpleNamespace, changed: str | None
-) -> None:
-    """Reobserve the same fixture before deletion, varying one digest input."""
-    case = tracked
-    case.gitlab.session.skill = {
-        "revision": {"value": "a" * 40},
-        "functional_digest": "c" * 64,
-    }
-    args = (case.gitlab, case.kube, case.selection, case.record)
-    digest = DELETE.plan_tracked_delete(*args, timeout=TIMEOUT)
+def _delete_snapshot(case: SimpleNamespace) -> str:
+    """Freeze the caller record, read-back journal, and native object rows."""
+    return json.dumps(
+        (asdict(case.record), asdict(case.journal), sorted(case.objects.items())),
+        sort_keys=True,
+    )
+
+
+def _assert_no_delete_writes(case: SimpleNamespace) -> None:
+    """Prove no journal, provider, or Kubernetes mutation was attempted."""
     case.store.replace.assert_not_called()
     case.kube.delete.assert_not_called()
     case.provider.delete_agent.assert_not_called()
     case.provider.delete_token.assert_not_called()
+    case.logical.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("state", "changed", "reason"),
+    (
+        pytest.param(CONNECTED, None, None, id="connected"),
+        pytest.param(VERIFIED, None, None, id="verified"),
+        pytest.param(PENDING, None, None, id="pending"),
+        pytest.param(DELETING, None, None, id="installation-resume"),
+        pytest.param(
+            PENDING, "confirmation", CONFIRMATION_MISMATCH, id="changed-confirmation"
+        ),
+        pytest.param(PENDING, "project", PROJECT_MISMATCH, id="changed-identity"),
+        pytest.param(
+            CONNECTED, "journal_version", CONFIRMATION_MISMATCH, id="advanced-journal"
+        ),
+        pytest.param(
+            CONNECTED, "candidate_revision", CONFIRMATION_MISMATCH, id="new-candidate"
+        ),
+    ),
+)
+def test_public_tracked_delete_plan_and_confirmation(
+    tracked: SimpleNamespace, state: str, changed: str | None, reason: str | None
+) -> None:
+    """Plan the saved install and require one exact observation before writing."""
+    # The harness starts from the immutable installed ownership fixture. Only
+    # the selected fault changes after planning.
+    case = tracked
+    if state in (PENDING, DELETING):
+        _pending(case)
+    case.record.document[STATE] = state
+    if state == DELETING:
+        case.record = replace(case.record, resource_version=NEW_VERSION)
+        case.token = None
+        case.tokens = ()
+        case.release = case.storage = None
+        del case.objects[STORAGE_ROW]
+    case.journal = deepcopy(case.record)
+    case.gitlab.session.skill = {
+        "revision": {"value": "a" * 40},
+        "functional_digest": "c" * 64,
+    }
+    baseline = _delete_snapshot(case)
+    args = (case.gitlab, case.kube, case.selection, case.record)
+    digest = DELETE.plan_tracked_delete(*args, timeout=TIMEOUT)
+    _assert_no_delete_writes(case)
+    assert _delete_snapshot(case) == baseline
+
     if changed == "journal_version":
         case.record = replace(case.record, resource_version=NEW_VERSION)
         case.journal = deepcopy(case.record)
     elif changed == "candidate_revision":
         case.gitlab.session.skill["revision"]["value"] = "b" * 40
+    elif changed == "confirmation":
+        digest = "0" * 64
+    elif changed == "project":
+        case.provider.project.return_value = replace(
+            SELECTED.project, id=SELECTED.project.id + 1
+        )
 
     current = (case.gitlab, case.kube, case.selection, case.record)
-    if changed is None:
-        result = DELETE.delete_tracked_agent(
-            *current, timeout=TIMEOUT, confirmation=digest
-        )
-        assert result.absence == ABSENT_SCOPE
-        case.store.replace.assert_called_once()
-    else:
-        with pytest.raises(KUBERNETES.KubernetesError, match="confirm_plan_mismatch"):
+    if reason is not None:
+        before = (_delete_snapshot(case), case.agent, case.token, case.tokens)
+        with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
             DELETE.delete_tracked_agent(*current, timeout=TIMEOUT, confirmation=digest)
+        _assert_no_delete_writes(case)
+        assert (_delete_snapshot(case), case.agent, case.token, case.tokens) == before
+        return
+
+    original = deepcopy(case.record)
+    token = case.token
+    result = DELETE.delete_tracked_agent(*current, timeout=TIMEOUT, confirmation=digest)
+
+    assert result.ownership == case.record == original
+    assert result.absence == ABSENT_SCOPE
+    assert {_identity(row): (row[UID], row[STATE]) for row in result.resources} == {
+        key: (row[UID], ABSENT if row["created"] else PRESENT)
+        for key, row in case.rows.items()
+    }
+    assert case.objects == {NAMESPACE_ROW: _native(case.rows[NAMESPACE_ROW])}
+    assert case.journal is case.agent is case.token is None
+    case.provider.delete_agent.assert_called_once_with(AGENT)
+    if state == DELETING:
         case.store.replace.assert_not_called()
-        case.kube.delete.assert_not_called()
-        case.provider.delete_agent.assert_not_called()
         case.provider.delete_token.assert_not_called()
+        assert all(item.args != STORAGE_ROW for item in case.kube.delete.call_args_list)
+    else:
+        case.store.replace.assert_called_once_with(
+            original, {**original.document, STATE: DELETING}
+        )
+        case.provider.delete_token.assert_called_once_with(AGENT_ID, token)
 
 
 def _replica_set(index: int) -> dict[str, object]:
@@ -603,10 +669,7 @@ def _assert_nothing_read_or_written(case: SimpleNamespace) -> None:
     """
     case.scope.assert_not_called()
     case.kube.read.assert_not_called()
-    case.kube.delete.assert_not_called()
-    case.store.replace.assert_not_called()
-    case.provider.delete_agent.assert_not_called()
-    case.provider.delete_token.assert_not_called()
+    _assert_no_delete_writes(case)
 
 
 @pytest.mark.parametrize(
@@ -631,7 +694,7 @@ def test_delete_refuses_record_with_runtime_rows_out_of_bounds(
     the baseline Pod. The passing neighbours are
     ``test_tracked_delete_removes_runtime_rows_at_bound`` and the PENDING
     compensation without runtime rows in
-    ``test_pending_installation_compensation_preserves_strict_public_delete``.
+    ``test_pending_installation_compensation_rejects_changed_or_incomplete_journal``.
 
     :param tracked: Tracked delete harness.
     :param pending: Use the PENDING journal and ``compensate_installed_agent``.
