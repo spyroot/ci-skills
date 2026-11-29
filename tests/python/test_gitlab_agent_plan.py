@@ -120,7 +120,8 @@ def test_fresh_connect_confirmation(
     helm.render.return_value = yaml.safe_dump_all(wire[Stage.RENDER])
     monkeypatch.setattr(PLAN, "read_agent_cluster_scope", read_scope)
     monkeypatch.setattr(PLAN, "verify_agent_logical_absence", absence)
-    monkeypatch.setattr(PLAN, "HelmClient", Mock(return_value=helm))
+    helm_client = Mock(return_value=helm)
+    monkeypatch.setattr(PLAN, "HelmClient", helm_client)
     deadline = PLAN.RequestDeadline(30, monotonic=lambda: 0)
 
     expected = PLAN.prepare_fresh_connect(
@@ -175,6 +176,7 @@ def test_fresh_connect_confirmation(
     absence.assert_called_once_with(
         authorities.gitlab, kubernetes, selection, timeout=30, parallel=True
     )
+    helm_client.assert_called_once_with(kubernetes)
     helm.render.assert_called_once_with(
         selection.release,
         selection.scope.namespace,
@@ -221,7 +223,7 @@ def test_fresh_connect_confirmation(
         current.require_confirmation(expected.digest)
         assert current == expected
     else:
-        with pytest.raises((PLAN.KubernetesError, ValueError), match=reason):
+        with pytest.raises((PLAN.KubernetesError, ValueError), match=f"^{reason}$"):
             current = PLAN.prepare_fresh_connect(
                 authorities, selection, chart, image, deadline=deadline
             )
@@ -320,7 +322,7 @@ def test_repeat_confirmation_uses_native_proof_without_writes(
     assert digest == PLAN.plan_digest(expected_document)
     if changed:
         session.skill["revision"]["value"] = "b" * 40
-        with pytest.raises(ValueError, match=STALE):
+        with pytest.raises(ValueError, match=f"^{STALE}$"):
             operation(*parameters, confirmation=digest, deadline=deadline)
     else:
         assert operation(*parameters, confirmation=digest, deadline=deadline) == (

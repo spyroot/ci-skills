@@ -28,6 +28,7 @@ DELETE = import_script_module("lib.python.core.gitlab.cluster_agent.delete")
 ABSENCE = import_script_module("lib.python.core.gitlab.cluster_agent.absence")
 KINDS = import_script_module("lib.python.core.kubernetes.kinds")
 TERMS = import_script_module("lib.python.core.gitlab.cluster_agent.terms")
+REPORT = import_script_module("lib.python.core.report")
 RECOVERY = ORIGINAL.RECOVERY
 RECOVERY_TEST = ORIGINAL.RECOVERY_TEST
 PROVIDER = ORIGINAL.PROVIDER
@@ -41,6 +42,9 @@ NAMESPACE: Final = ORIGINAL.NAMESPACE
 CLUSTER_UID: Final = RECOVERY_TEST.CLUSTER_UID
 NAMESPACE_UID: Final = RECOVERY_TEST.NAMESPACE_UID
 ORIGIN: Final = RECOVERY_TEST.ORIGIN
+MIXED_CASE_ORIGIN: Final = f"{ORIGIN}X"
+FOREIGN_PROJECT_PATH: Final = "other/agent-consumer"
+STORAGE_NAME: Final = "release_storage_name"
 AGENT_ID: Final = RECOVERY_TEST.AGENT_ID
 TOKEN_ID: Final = ORIGINAL.TOKEN_ID
 SELECTED: Final = replace(
@@ -52,6 +56,9 @@ SELECTED: Final = replace(
 RELEASE: Final = replace(INSTALL.DEPLOYED, name=SELECTED.release)
 STORAGE: Final = replace(
     INSTALL.STORAGE_IDENTITY, name=f"sh.helm.release.v1.{SELECTED.release}.v1"
+)
+FOREIGN_STORAGE_NAME: Final = (
+    f"sh.helm.release.v1.{SELECTED.release}.v{ORIGINAL.SECOND_REVISION}"
 )
 AGENT: Final = ORIGINAL.CONNECT_TEST.AGENT
 ABSENT: Final = "ABSENT"
@@ -262,9 +269,12 @@ def test_tracked_delete_removes_only_original_native_ids(
     case = tracked
     if owns_namespace:
         _own_namespace(case)
+    # Preserve the configured hostname spelling when trimming the path slash.
+    case.record.document["origin"] = MIXED_CASE_ORIGIN
+    case.journal = deepcopy(case.record)
+    case.gitlab.session.origin = f"{MIXED_CASE_ORIGIN}/"
     before = deepcopy(case.record)
     original_token = case.token
-    case.gitlab.session.origin = f"{ORIGIN}/"
 
     result = _delete(case, timeout=SHORT_BUDGET)
 
@@ -570,6 +580,23 @@ def test_public_tracked_delete_plan_and_confirmation(
     baseline = _delete_snapshot(case)
     args = (case.gitlab, case.kube, case.selection, case.record)
     digest = DELETE.plan_tracked_delete(*args, timeout=TIMEOUT)
+
+    # Bind the saved confirmation to the caller's immutable intent and the
+    # native identities observed during planning.
+    assert digest == REPORT.plan_digest(
+        {
+            "operation": TERMS.DELETE,
+            "ownership": case.record.document,
+            "journal_uid": case.record.uid,
+            "journal_version": case.record.resource_version,
+            "present_uids": sorted(case.rows[key][UID] for key in case.objects),
+            "agent_present": True,
+            "token_present": state != DELETING,
+            "release_present": state != DELETING,
+            "candidate_revision": case.gitlab.session.skill["revision"]["value"],
+            FUNCTIONAL_DIGEST: INITIAL_DIGEST,
+        }
+    )
     _assert_no_delete_writes(case)
     assert _delete_snapshot(case) == baseline
 
@@ -1047,9 +1074,28 @@ def test_tracked_delete_rejects_invalid_budget_before_native_reads(
     _assert_nothing_read_or_written(tracked)
 
 
+def _mismatched_journal_project(case: SimpleNamespace) -> None:
+    """Read a consistent journal whose project differs from the selected one."""
+    case.record.document["project_path"] = FOREIGN_PROJECT_PATH
+    case.journal = deepcopy(case.record)
+
+
+def _invalid_helm_storage_name(case: SimpleNamespace) -> None:
+    """Agree on the saved storage name without matching Helm's revision name."""
+    case.record.document[STORAGE_NAME] = FOREIGN_STORAGE_NAME
+    case.rows[STORAGE_ROW]["name"] = FOREIGN_STORAGE_NAME
+    case.journal = deepcopy(case.record)
+
+
 @pytest.mark.parametrize(
     ("mutate", "reason"),
     (
+        pytest.param(
+            _mismatched_journal_project, RECORD_MISMATCH, id="wrong-journal-project"
+        ),
+        pytest.param(
+            _invalid_helm_storage_name, RECORD_MISMATCH, id="wrong-helm-storage-name"
+        ),
         pytest.param(
             lambda case: case.record.document.update({STATE: ABSENT}),
             RECORD_MISMATCH,

@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 from collections.abc import MutableSet
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -327,6 +328,7 @@ def test_node_local_commands_publish_their_distinct_interface(script: Path) -> N
     """
     contract = CATALOG.describe_node(script)
 
+    assert contract["kind"] == "command_contract"
     assert "--target" not in contract["options"]
     assert contract["requires_authorities"] == [ENDPOINTS.KUBERNETES_AUTHORITY]
     assert contract["access_protocol"] == {
@@ -382,6 +384,12 @@ def test_each_command_declares_the_authorities_it_needs_and_their_protocol() -> 
             json.dumps(entry.get("subcommands", {}))
         )
         assert contract["side_effects"] == entry.get("side_effects", "none")
+        for field in ("description", "examples"):
+            if field in entry:
+                assert contract[field] == json.loads(json.dumps(entry[field])), (
+                    script,
+                    field,
+                )
         assert contract["execution_surface"] == entry.get(
             "execution_surface", "selected authority API"
         )
@@ -586,7 +594,9 @@ def test_the_declared_target_protocol_is_the_chain_the_code_searches() -> None:
         ("gitlab_job.py", {}, ["--job-url"]),
         ("gitlab_job.py", {"action": "get", "job_url": ""}, ["--job-url"]),
         ("gitlab_job.py", {"action": "list"}, []),
+        ("gitlab_job.py", {"action": "read"}, ["--job-url"]),
         ("storage_report.py", {}, []),
+        ("storage_report.py", {"action": "read"}, []),
         ("gitlab_agent.py", {"action": "delete"}, ["--run-id", "--agent-name"]),
         (
             "gitlab_agent.py",
@@ -661,22 +671,36 @@ def test_a_declared_required_option_is_enforced_before_any_authority(
                 "Not allowed in offline mode (the default for changes)."
             ),
         ),
+        (
+            replace(MODES.GITLAB_MODE_POLICY, default_mode=MODES.ActionMode.READ),
+            ("get",),
+            None,
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (get without mode flags)"
+            ),
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (get without mode flags). Not allowed in offline mode."
+            ),
+        ),
     ),
-    ids=("agent", "tool-pod", "runner", "gitlab-write"),
+    ids=("agent", "tool-pod", "runner", "gitlab-write", "read-default"),
 )
 def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
     policy: MODES.ActionModePolicy,
     reads: tuple[str, ...],
-    live_plan: bool,
+    live_plan: bool | None,
     receipt_modes: str,
     report_modes: str,
 ) -> None:
     """Describe persistence for the distinct mode sets used by shipped commands."""
+    mode_flags = {"live_plan": live_plan} if live_plan is not None else {}
     options = CATALOG.persistence_options(
         policy,
         "write the operation receipt",
         read_operations=reads,
-        live_plan=live_plan,
+        **mode_flags,
     )
 
     assert options == {
@@ -687,3 +711,60 @@ def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
         "--log-file": f"{CATALOG.UNIVERSAL_OPTIONS['--log-file']}. "
         f"Allowed in {report_modes}",
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "identifier"),
+    (("API v2_Examples / OCI", "api-v2_examples--oci"), ("?!", "reference")),
+)
+def test_reference_identifiers_are_usable_in_followup_commands(
+    name: str, identifier: str
+) -> None:
+    """Keep reference pointers stable for punctuation and empty slugs."""
+    assert CATALOG.reference_slug(name) == identifier
+
+
+def test_unknown_catalog_selection_has_a_stable_error() -> None:
+    """Return the path error consumed by the reference command."""
+    with pytest.raises(ValueError, match=r"^path_unknown$"):
+        CATALOG.proposition("unregistered-tool.py")
+
+
+def test_offline_catalog_expands_its_declared_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expand optional help and task references for a selected offline tool."""
+    script = "inspect_inputs.py"
+    name = "project binding"
+    output_modes = {"json": "Validated input values"}
+    usage = "inspect_inputs.py --json"
+    command = {
+        "kind": "inspect_inputs",
+        "purpose": "Inspect declared input files.",
+        "use_when": "Read inputs before choosing a provider.",
+        "requires": (),
+        "capabilities": (),
+        "options": {},
+        "references": (name,),
+        "returns": "An input summary.",
+        "output_modes": output_modes,
+        "usage": usage,
+    }
+    monkeypatch.setattr(CATALOG, "COMMANDS", {script: command})
+
+    assert CATALOG.manifest()["read_only"] is True
+    offline = CATALOG.proposition()["offline"]
+    assert script in offline["tools"]
+    assert offline["reference"] == []
+    selected = CATALOG.proposition("offline")
+    assert selected["tools"] == offline["tools"]
+    assert selected["reference"] == [
+        {
+            "name": name,
+            "summary": "Project target and credential binding.",
+            "pointer": "get project-binding",
+        },
+    ]
+    contract = CATALOG.describe(script)
+    assert contract["output_modes"] == output_modes
+    assert contract["usage"] == usage

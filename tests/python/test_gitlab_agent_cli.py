@@ -359,6 +359,38 @@ def test_agent_entrypoint_emits_schema_valid_offline_json(
     assert str(target_file) not in json.dumps(result)
 
 
+def test_offline_agent_preserves_explicit_target_and_routing(
+    target_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pass explicit project binding and instance selection into offline resolution."""
+    selection = CLI.GitLabSelection("private", None)
+    path = str(target_file)
+    selected = CLI.resolve_agent_target(path, None, PROJECT, selection, dry_run=True)
+    resolver = Mock(return_value=selected)
+    monkeypatch.setattr(CLI, "resolve_agent_target", resolver)
+    args = CLI.build_parser().parse_args(
+        [
+            CONNECT,
+            "--binding",
+            "consumer.toml",
+            PROJECT_ARG,
+            PROJECT,
+            "--gitlab",
+            "private",
+        ]
+    )
+    args.target = path
+    result = CLI.offline_result(args)
+
+    resolver.assert_called_once_with(
+        path, "consumer.toml", PROJECT, selection, dry_run=True
+    )
+    assert result["schema_version"] == CLI.ROUTED_RESULT_SCHEMA_VERSION
+    assert selected.target.routing is not None
+    assert result["routing"] == selected.target.routing.as_dict()
+
+
 def _help_and_contract(command: str) -> tuple[str, Mapping[str, object]]:
     """Run one installed command's ``--help`` and ``--describe``.
 
@@ -438,6 +470,10 @@ def test_live_agent_binds_the_selected_project_and_one_command_deadline(
     render = Mock(return_value=display)
     stage = Mock(return_value=producers)
 
+    parser = CLI.build_parser()
+    target_override = "fixture-target.toml" if invocation == CONFIRMED else None
+    parser.set_defaults(target=target_override)
+    monkeypatch.setattr(CLI, "build_parser", lambda: parser)
     monkeypatch.setattr(CLI, "staged_producers", stage)
     monkeypatch.setattr(CLI, "resolve_agent_target", resolve)
     monkeypatch.setattr(CLI, "observe_authorities", observe)
@@ -451,7 +487,7 @@ def test_live_agent_binds_the_selected_project_and_one_command_deadline(
     assert code == 0
     assert json.loads(capsys.readouterr().out) == display
     resolve.assert_called_once_with(
-        None,
+        target_override,
         flags["--binding"],
         PROJECT_SELECTOR,
         CLI.GitLabSelection(selector=ENDPOINTS.GITLAB_PRIVATE_SELECTOR),
@@ -505,7 +541,8 @@ def test_agent_describe_works_without_an_operation(
     ("operation", "limit", "timeout", "expected"),
     (
         (None, "420", None, "agent_operation_required"),
-        (CONNECT, "420", None, None),
+        (CONNECT, "1", None, None),
+        (CONNECT, str(2 * MODES.MAX_ACTION_TIMEOUT), None, None),
         (CONNECT, "420", "421", MODES.TIMEOUT_OUT_OF_RANGE),
         (
             CONNECT,
@@ -522,6 +559,7 @@ def test_agent_describe_works_without_an_operation(
     ),
     ids=(
         "missing-operation",
+        "one-second-limit",
         "configured-limit",
         "over-limit",
         "zero-limit",
@@ -543,7 +581,7 @@ def test_agent_validates_configured_timeout_before_resolving_the_project(
     args = CLI.build_parser().parse_args(invocation)
 
     if expected is None:
-        assert args.timeout == 420
+        assert args.timeout == int(limit)
         assert CLI.execution_mode(args) is MODES.ActionMode.OFFLINE
     else:
         with pytest.raises(ValueError, match=f"^{expected}$"):
