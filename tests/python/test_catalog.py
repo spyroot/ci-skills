@@ -160,6 +160,7 @@ def test_every_python_command_parser_and_manifest_match_its_catalog_contract(
 
     assert REQUIRED_CONTRACT_FIELDS <= contract.keys()
     assert contract["command"] == script
+    assert contract["kind"] == "command_contract"
     assert contract["skill"] == "ci-skills"
     for field in ("report_kind", "purpose", "use_when", "returns", "required_tools"):
         assert contract[field] == manifest_entry[field], (script, field)
@@ -594,9 +595,9 @@ def test_the_declared_target_protocol_is_the_chain_the_code_searches() -> None:
         ("gitlab_job.py", {}, ["--job-url"]),
         ("gitlab_job.py", {"action": "get", "job_url": ""}, ["--job-url"]),
         ("gitlab_job.py", {"action": "list"}, []),
-        ("gitlab_job.py", {"action": "read"}, ["--job-url"]),
+        ("gitlab_job.py", {"action": "unregistered"}, ["--job-url"]),
         ("storage_report.py", {}, []),
-        ("storage_report.py", {"action": "read"}, []),
+        ("storage_report.py", {"action": "get"}, []),
         ("gitlab_agent.py", {"action": "delete"}, ["--run-id", "--agent-name"]),
         (
             "gitlab_agent.py",
@@ -714,20 +715,22 @@ def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
 
 
 @pytest.mark.parametrize(
-    ("name", "identifier"),
-    (("API v2_Examples / OCI", "api-v2_examples--oci"), ("?!", "reference")),
+    ("name", "slug"),
+    (
+        ("Toolbox v2_Ready!", "toolbox-v2_ready"),
+        ("API v2_Examples / OCI", "api-v2_examples--oci"),
+        ("?!", "reference"),
+    ),
 )
-def test_reference_identifiers_are_usable_in_followup_commands(
-    name: str, identifier: str
-) -> None:
-    """Keep reference pointers stable for punctuation and empty slugs."""
-    assert CATALOG.reference_slug(name) == identifier
+def test_reference_slug_normalizes_a_display_name(name: str, slug: str) -> None:
+    """Keep emitted reference pointers compatible with the documented alphabet."""
+    assert CATALOG.reference_slug(name) == slug
 
 
-def test_unknown_catalog_selection_has_a_stable_error() -> None:
-    """Return the path error consumed by the reference command."""
-    with pytest.raises(ValueError, match=r"^path_unknown$"):
-        CATALOG.proposition("unregistered-tool.py")
+def test_unknown_proposition_reports_the_lookup_reason() -> None:
+    """Return the catalog lookup reason used by the installed reference command."""
+    with pytest.raises(ValueError, match="^path_unknown$"):
+        CATALOG.proposition("missing-unit-command")
 
 
 def test_offline_catalog_expands_its_declared_reference(

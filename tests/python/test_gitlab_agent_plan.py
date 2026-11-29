@@ -120,8 +120,8 @@ def test_fresh_connect_confirmation(
     helm.render.return_value = yaml.safe_dump_all(wire[Stage.RENDER])
     monkeypatch.setattr(PLAN, "read_agent_cluster_scope", read_scope)
     monkeypatch.setattr(PLAN, "verify_agent_logical_absence", absence)
-    helm_client = Mock(return_value=helm)
-    monkeypatch.setattr(PLAN, "HelmClient", helm_client)
+    helm_factory = Mock(return_value=helm)
+    monkeypatch.setattr(PLAN, "HelmClient", helm_factory)
     deadline = PLAN.RequestDeadline(30, monotonic=lambda: 0)
 
     expected = PLAN.prepare_fresh_connect(
@@ -176,7 +176,7 @@ def test_fresh_connect_confirmation(
     absence.assert_called_once_with(
         authorities.gitlab, kubernetes, selection, timeout=30, parallel=True
     )
-    helm_client.assert_called_once_with(kubernetes)
+    helm_factory.assert_called_once_with(kubernetes)
     helm.render.assert_called_once_with(
         selection.release,
         selection.scope.namespace,

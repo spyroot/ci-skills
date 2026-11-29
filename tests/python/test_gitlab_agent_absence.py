@@ -47,23 +47,30 @@ def logical_absence(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     kube = create_autospec(KUBERNETES.KubernetesService, instance=True)
     kube.command.return_value = EMPTY
     cluster = Mock(return_value=CLUSTER_UID)
-    monkeypatch.setattr(ABSENCE, "AgentProvider", Mock(return_value=provider))
+    provider_factory = Mock(return_value=provider)
+    monkeypatch.setattr(ABSENCE, "AgentProvider", provider_factory)
     monkeypatch.setattr(ABSENCE, "read_agent_cluster_uid", cluster)
     trace = Mock()
     trace.attach_mock(provider, "provider")
     trace.attach_mock(kube.command, "kubectl")
     trace.attach_mock(cluster, "cluster")
     return SimpleNamespace(
-        gitlab=gitlab, kube=kube, provider=provider, cluster=cluster, trace=trace
+        gitlab=gitlab,
+        kube=kube,
+        provider=provider,
+        provider_factory=provider_factory,
+        cluster=cluster,
+        trace=trace,
     )
 
 
 def _verify(
-    case: SimpleNamespace, *, parallel: bool = False
+    case: SimpleNamespace, *, parallel: bool | None = None
 ) -> ABSENCE.LogicalAgentAbsence:
-    """Repeat the same logical selection without relying on an old record."""
+    """Exercise the public sequential default unless a mode is selected."""
+    options = {} if parallel is None else {"parallel": parallel}
     return ABSENCE.verify_agent_logical_absence(
-        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT, parallel=parallel
+        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT, **options
     )
 
 
@@ -146,6 +153,7 @@ def test_logical_absence_checks_all_exact_markers_without_writes(
         PROJECT, RELEASE, CLUSTER_UID
     )
 
+    case.provider_factory.assert_called_once_with(case.gitlab)
     case.provider.project.assert_called_once_with()
     case.provider.find_agent.assert_called_once_with(SELECTED.agent_name)
     case.cluster.assert_called_once_with(case.kube)
@@ -407,4 +415,5 @@ def test_absence_accepts_one_second_budget_and_defaults_to_serial_reads(
     executor.assert_not_called()
     assert len(case.kube.command.call_args_list) == len(COMMANDS)
     assert all(item.kwargs["timeout"] == 1 for item in case.kube.command.call_args_list)
+    case.cluster.assert_called_once_with(case.kube)
     _assert_read_only(case)

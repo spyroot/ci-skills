@@ -42,9 +42,10 @@ NAMESPACE: Final = ORIGINAL.NAMESPACE
 CLUSTER_UID: Final = RECOVERY_TEST.CLUSTER_UID
 NAMESPACE_UID: Final = RECOVERY_TEST.NAMESPACE_UID
 ORIGIN: Final = RECOVERY_TEST.ORIGIN
-MIXED_CASE_ORIGIN: Final = f"{ORIGIN}X"
+ORIGIN_FIELD: Final = "origin"
+OTHER_ORIGIN: Final = "https://gitlab.other.example"
+ORIGIN_ENDING_IN_X: Final = f"{ORIGIN}X"
 FOREIGN_PROJECT_PATH: Final = "other/agent-consumer"
-STORAGE_NAME: Final = "release_storage_name"
 AGENT_ID: Final = RECOVERY_TEST.AGENT_ID
 TOKEN_ID: Final = ORIGINAL.TOKEN_ID
 SELECTED: Final = replace(
@@ -56,9 +57,6 @@ SELECTED: Final = replace(
 RELEASE: Final = replace(INSTALL.DEPLOYED, name=SELECTED.release)
 STORAGE: Final = replace(
     INSTALL.STORAGE_IDENTITY, name=f"sh.helm.release.v1.{SELECTED.release}.v1"
-)
-FOREIGN_STORAGE_NAME: Final = (
-    f"sh.helm.release.v1.{SELECTED.release}.v{ORIGINAL.SECOND_REVISION}"
 )
 AGENT: Final = ORIGINAL.CONNECT_TEST.AGENT
 ABSENT: Final = "ABSENT"
@@ -83,6 +81,8 @@ NAMESPACE_ROW: Final = ("Namespace", NAMESPACE, "")
 CONFIGMAP_ROW: Final = ("ConfigMap", RECOVERY_TEST.RECORD_NAME, NAMESPACE)
 POD_ROW: Final = ("Pod", ORIGINAL.CONNECT_TEST.POD_NAME, NAMESPACE)
 STORAGE_ROW: Final = ("Secret", STORAGE.name, NAMESPACE)
+RELEASE_STORAGE_NAME: Final = "release_storage_name"
+WRONG_STORAGE_NAME: Final = f"{STORAGE.name}-stale"
 ABSENT_SCOPE: Final = ABSENCE.LogicalAgentAbsence(
     SELECTED.project, SELECTED.release, CLUSTER_UID
 )
@@ -270,9 +270,9 @@ def test_tracked_delete_removes_only_original_native_ids(
     if owns_namespace:
         _own_namespace(case)
     # Preserve the configured hostname spelling when trimming the path slash.
-    case.record.document["origin"] = MIXED_CASE_ORIGIN
+    case.record.document[ORIGIN_FIELD] = ORIGIN_ENDING_IN_X
     case.journal = deepcopy(case.record)
-    case.gitlab.session.origin = f"{MIXED_CASE_ORIGIN}/"
+    case.gitlab.session.origin = f"{ORIGIN_ENDING_IN_X}/"
     before = deepcopy(case.record)
     original_token = case.token
 
@@ -1080,10 +1080,10 @@ def _mismatched_journal_project(case: SimpleNamespace) -> None:
     case.journal = deepcopy(case.record)
 
 
-def _invalid_helm_storage_name(case: SimpleNamespace) -> None:
-    """Agree on the saved storage name without matching Helm's revision name."""
-    case.record.document[STORAGE_NAME] = FOREIGN_STORAGE_NAME
-    case.rows[STORAGE_ROW]["name"] = FOREIGN_STORAGE_NAME
+def _change_recorded_storage_name(case: SimpleNamespace) -> None:
+    """Keep the scalar and row in agreement on a noncanonical Helm storage name."""
+    case.record.document[RELEASE_STORAGE_NAME] = WRONG_STORAGE_NAME
+    case.rows[STORAGE_ROW]["name"] = WRONG_STORAGE_NAME
     case.journal = deepcopy(case.record)
 
 
@@ -1094,7 +1094,14 @@ def _invalid_helm_storage_name(case: SimpleNamespace) -> None:
             _mismatched_journal_project, RECORD_MISMATCH, id="wrong-journal-project"
         ),
         pytest.param(
-            _invalid_helm_storage_name, RECORD_MISMATCH, id="wrong-helm-storage-name"
+            lambda case: case.record.document.update({ORIGIN_FIELD: OTHER_ORIGIN}),
+            RECORD_MISMATCH,
+            id="wrong-recorded-origin",
+        ),
+        pytest.param(
+            _change_recorded_storage_name,
+            RECORD_MISMATCH,
+            id="noncanonical-recorded-helm-storage",
         ),
         pytest.param(
             lambda case: case.record.document.update({STATE: ABSENT}),
