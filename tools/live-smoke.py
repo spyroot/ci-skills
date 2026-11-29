@@ -66,7 +66,10 @@ from skillkit.live_smoke import (
     LiveSmoke,
     RestClient,
     SmokeError,
+    SmokeInterrupted,
+    SmokeLedger,
     classify_github_token,
+    interrupt_guard,
     resolve_token,
 )
 
@@ -141,6 +144,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     apply_parser = subparsers.add_parser("apply", help="Create the fixture set.")
     add_fixture_arguments(apply_parser)
+    apply_parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Print the apply plan without mutating either provider.",
+    )
+    apply_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Execute the confirmed apply plan.",
+    )
+    apply_parser.add_argument(
+        "--confirm-plan",
+        metavar="DIGEST",
+        default=None,
+        help="Exact plan_digest from --plan required before mutating.",
+    )
 
     cleanup_parser = subparsers.add_parser("cleanup", help="Delete the fixture set.")
     cleanup_parser.add_argument("--run-id", required=True, help="Run to close.")
@@ -149,7 +168,48 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Tolerate fixtures already absent instead of aborting.",
     )
+    cleanup_parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Print the cleanup plan bound to the ledger without mutating.",
+    )
+    cleanup_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Execute the confirmed cleanup plan.",
+    )
+    cleanup_parser.add_argument(
+        "--confirm-plan",
+        metavar="DIGEST",
+        default=None,
+        help="Exact plan_digest from cleanup --plan required before deleting.",
+    )
+    cleanup_parser.add_argument(
+        "--repeat",
+        action="store_true",
+        help="Re-verify absence as NO_OP on an already-closed ledger.",
+    )
     return parser
+
+
+def resolve_gitlab_url_for_plan(arguments: argparse.Namespace) -> str:
+    """Resolve the GitLab URL for read-only planning without reading tokens.
+
+    :param arguments: Parsed command-line options.
+    :returns: Configured GitLab base URL or an explicit unbound placeholder.
+    :raises SmokeError: If an existing target file is invalid.
+    """
+    if arguments.gitlab_url:
+        return arguments.gitlab_url.rstrip("/")
+    target_path = arguments.target_file.expanduser()
+    if target_path.is_file():
+        try:
+            return load_gitlab_target(target_path).gitlab.url
+        except TargetError as exc:
+            raise SmokeError(
+                "gitlab_target_invalid", str(arguments.target_file)
+            ) from exc
+    return "https://unbound.invalid"
 
 
 def resolve_gitlab_binding(arguments: argparse.Namespace) -> tuple[str, Optional[Path]]:
@@ -221,6 +281,28 @@ def emit(document: object) -> None:
     print(json.dumps(document, indent=2, sort_keys=True))
 
 
+def _offline_smoke(arguments: argparse.Namespace) -> LiveSmoke:
+    """Construct a token-free smoke session for offline planning."""
+    return LiveSmoke(
+        GitHubSmoke(RestClient("https://invalid", {}), arguments.owner),
+        GitLabSmoke(RestClient(resolve_gitlab_url_for_plan(arguments), {})),
+        arguments.owner,
+        arguments.group,
+    )
+
+
+def _read_persisted_ledger(arguments: argparse.Namespace) -> Optional[object]:
+    """Read the persisted ledger if present, returning None on absence or error."""
+    run_id = getattr(arguments, "run_id", "")
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    try:
+        state_dir = arguments.state_dir.expanduser().resolve()
+        return SmokeLedger.read(state_dir, run_id).to_json()
+    except (SmokeError, OSError):
+        return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the requested lifecycle step.
 
@@ -228,35 +310,110 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     :returns: 0 on success, 2 with the stable reason printed to stderr.
     """
     arguments = build_parser().parse_args(argv)
-    try:
-        if arguments.command == "plan":
-            smoke = LiveSmoke(
-                GitHubSmoke(RestClient("https://invalid", {}), arguments.owner),
-                GitLabSmoke(RestClient("https://invalid", {})),
-                arguments.owner,
-                arguments.group,
-            )
-            emit(smoke.plan(arguments.phase, arguments.case, arguments.run_id))
-            return 0
-        smoke = build_smoke(arguments)
-        if arguments.command == "apply":
-            if not arguments.run_id:
-                raise SmokeError("run_id_required", "apply needs --run-id")
-            ledger = smoke.apply(
-                arguments.phase, arguments.case, arguments.run_id, arguments.state_dir
+    with interrupt_guard():
+        try:
+            if arguments.command == "plan":
+                emit(
+                    _offline_smoke(arguments).plan(
+                        arguments.phase, arguments.case, arguments.run_id
+                    )
+                )
+                return 0
+            if arguments.command == "apply":
+                if arguments.plan:
+                    if arguments.apply or arguments.confirm_plan:
+                        raise SmokeError(
+                            "conflicting_mode_flags",
+                            "--plan cannot be combined with --apply or --confirm-plan",
+                        )
+                    emit(
+                        _offline_smoke(arguments).plan(
+                            arguments.phase, arguments.case, arguments.run_id
+                        )
+                    )
+                    return 0
+                if not arguments.run_id:
+                    raise SmokeError("run_id_required", "apply needs --run-id")
+                if not arguments.confirm_plan:
+                    raise SmokeError(
+                        "confirm_plan_required", "apply requires --confirm-plan"
+                    )
+                smoke = build_smoke(arguments)
+                ledger = smoke.apply(
+                    arguments.phase,
+                    arguments.case,
+                    arguments.run_id,
+                    arguments.state_dir,
+                    confirm_plan=arguments.confirm_plan,
+                )
+                emit(ledger.to_json())
+                return 0
+            if arguments.plan:
+                if arguments.apply or arguments.confirm_plan:
+                    raise SmokeError(
+                        "conflicting_mode_flags",
+                        "--plan cannot be combined with --apply or --confirm-plan",
+                    )
+                observe = True
+                try:
+                    smoke = build_smoke(arguments)
+                except SmokeError as exc:
+                    if exc.reason not in (
+                        "github_token_unresolved",
+                        "gitlab_token_unresolved",
+                    ) or (
+                        arguments.github_token_file is not None
+                        or arguments.gitlab_token_file is not None
+                    ):
+                        raise
+                    smoke = _offline_smoke(arguments)
+                    observe = False
+                emit(
+                    smoke.cleanup_plan(
+                        arguments.state_dir,
+                        arguments.run_id,
+                        reconcile=arguments.reconcile,
+                        repeat_noop=arguments.repeat,
+                        observe=observe,
+                    )
+                )
+                return 0
+            if not arguments.confirm_plan:
+                raise SmokeError(
+                    "confirm_plan_required", "cleanup requires --confirm-plan"
+                )
+            smoke = build_smoke(arguments)
+            ledger = smoke.cleanup(
+                arguments.state_dir,
+                arguments.run_id,
+                reconcile=arguments.reconcile,
+                confirm_plan=arguments.confirm_plan,
+                repeat_noop=arguments.repeat,
             )
             emit(ledger.to_json())
             return 0
-        ledger = smoke.cleanup(
-            arguments.state_dir, arguments.run_id, reconcile=arguments.reconcile
-        )
-        emit(ledger.to_json())
-        return 0
-    except SmokeError as exc:
-        print(
-            f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason, file=sys.stderr
-        )
-        return 2
+        except KeyboardInterrupt as exc:
+            signal_name = (
+                exc.signal_name if isinstance(exc, SmokeInterrupted) else "SIGINT"
+            )
+            run_id = getattr(arguments, "run_id", "") or None
+            emit(
+                {
+                    "status": "BLOCKED",
+                    "reason": "interrupted",
+                    "signal": signal_name,
+                    "run_id": run_id,
+                    "ledger": _read_persisted_ledger(arguments),
+                }
+            )
+            print(f"interrupted: {signal_name}", file=sys.stderr)
+            return 2
+        except SmokeError as exc:
+            print(
+                f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason,
+                file=sys.stderr,
+            )
+            return 2
 
 
 if __name__ == "__main__":

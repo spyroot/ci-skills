@@ -36,8 +36,12 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import re
+import signal
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -48,13 +52,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
+from types import FrameType
 from typing import Final, Optional, TypeAlias
 
-from skillkit.mirror_qualification import QualificationError
-from skillkit.mirror_qualification import _write as _write_ledger
+from skillkit.atomic_io import write_json_atomic
 
 SCHEMA_VERSION: Final = 1
 LEDGER_KIND: Final = "ci_skills_live_smoke_ledger"
+PLAN_KIND: Final = "ci_skills_live_smoke_plan"
+CLEANUP_PLAN_KIND: Final = "ci_skills_live_smoke_cleanup_plan"
 LEDGER_STATUS_OPEN: Final = "open"
 LEDGER_STATUS_CLOSED: Final = "closed"
 
@@ -78,6 +84,7 @@ DEFAULT_GITHUB_OWNER: Final = "spyroot"
 DEFAULT_GITLAB_GROUP: Final = "ci-skills-smoke"
 NAME_PATTERN: Final = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 NAME_TEMPLATE: Final = "smoke-{phase}-{case}-{run_id}"
+MAX_FIXTURE_NAME_LENGTH: Final = 100
 PROJECT_DELETE_POLL_SECONDS: Final = 30.0
 PROJECT_DELETE_POLL_INTERVAL: Final = 1.0
 
@@ -100,15 +107,85 @@ TOKEN_KIND_UNKNOWN: Final = "unknown"
 class SmokeError(Exception):
     """One failed smoke lifecycle step with a reportable reason."""
 
-    def __init__(self, reason: str, detail: str = "") -> None:
-        """Carry the machine reason and any public detail.
+    def __init__(
+        self,
+        reason: str,
+        detail: str = "",
+        *,
+        status_code: Optional[int] = None,
+    ) -> None:
+        """Carry the machine reason, public detail, and optional HTTP status.
 
         :param reason: Stable snake-case identifier for receipts and tests.
         :param detail: Human-readable context safe to print.
+        :param status_code: Optional HTTP status code associated with the failure.
         """
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason = reason
         self.detail = detail
+        self.status_code = status_code
+
+
+class SmokeInterrupted(KeyboardInterrupt):
+    """Raised when SIGINT or SIGTERM interrupts a smoke lifecycle run."""
+
+    def __init__(self, signum: int) -> None:
+        """Record the signal number and canonical signal name.
+
+        :param signum: Numeric signal caught by :func:`interrupt_guard`.
+        """
+        self.signum = signum
+        self.signal_name = signal.Signals(signum).name
+        super().__init__(self.signal_name)
+
+
+@contextlib.contextmanager
+def interrupt_guard() -> Iterator[None]:
+    """Translate SIGINT and SIGTERM into :class:`SmokeInterrupted` and restore handlers.
+
+    Safe to enter from non-main threads, where signal installation is skipped.
+
+    :yields: Control while signal handlers are active.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {sig: signal.getsignal(sig) for sig in signals}
+
+    def _handle(signum: int, _frame: Optional[FrameType]) -> None:
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        raise SmokeInterrupted(signum)
+
+    for sig in signals:
+        signal.signal(sig, _handle)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+
+
+def _is_deterministic_client_rejection(exc: SmokeError) -> bool:
+    """Return whether ``exc`` represents a deterministic 4xx POST rejection."""
+    return (
+        exc.status_code is not None
+        and 400 <= exc.status_code < 500
+        and exc.status_code != int(HTTPStatus.REQUEST_TIMEOUT)
+    )
+
+
+def _plan_digest(document: Mapping[str, JSONValue]) -> str:
+    """Compute the canonical SHA-256 digest of a plan payload.
+
+    :param document: Deterministic plan payload without volatile status fields.
+    :returns: Lowercase 64-character hexadecimal SHA-256 digest.
+    """
+    encoded = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def utc_now() -> str:
@@ -195,6 +272,15 @@ def sanitize_segment(value: str, label: str) -> str:
     return segment
 
 
+def _validate_fixture_name_length(name: str) -> None:
+    """Fail closed when a fixture name exceeds GitHub's 100-character limit."""
+    if len(name) > MAX_FIXTURE_NAME_LENGTH:
+        raise SmokeError(
+            "fixture_name_too_long",
+            f"{name!r} is {len(name)} chars; maximum is {MAX_FIXTURE_NAME_LENGTH}",
+        )
+
+
 def fixture_name(phase: str, case: str, run_id: str) -> str:
     """Build the deterministic fixture name shared by GitHub and GitLab.
 
@@ -203,11 +289,13 @@ def fixture_name(phase: str, case: str, run_id: str) -> str:
     :param run_id: Run identifier the caller chose for this fixture set.
     :returns: The smoke- name both systems use.
     """
-    return NAME_TEMPLATE.format(
+    name = NAME_TEMPLATE.format(
         phase=sanitize_segment(phase, "phase"),
         case=sanitize_segment(case, "case"),
         run_id=sanitize_segment(run_id, "run_id"),
     )
+    _validate_fixture_name_length(name)
+    return name
 
 
 def _urlopen(request: urllib.request.Request, timeout_seconds: float) -> object:
@@ -290,32 +378,48 @@ class RestClient:
             raise SmokeError(
                 "transport_failed", f"{method} {path}: {exc.reason}"
             ) from exc
+        if status not in expected:
+            message = _extract_error_message(payload)
+            raise SmokeError(
+                f"unexpected_status_{status}",
+                f"{method} {path}: {message or 'no provider message'}",
+                status_code=status,
+            )
         parsed: JSONValue = None
         if payload:
             try:
                 parsed = json.loads(payload.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
-                raise SmokeError("response_not_json", f"{method} {path}") from exc
-        if status not in expected:
-            message = ""
-            if isinstance(parsed, Mapping):
-                raw = parsed.get("message")
-                if isinstance(raw, str):
-                    message = raw
-            raise SmokeError(
-                f"unexpected_status_{status}",
-                f"{method} {path}: {message or 'no provider message'}",
-            )
+                raise SmokeError(
+                    "response_not_json", f"{method} {path}", status_code=status
+                ) from exc
         return ApiResponse(status, parsed, response_headers)
 
 
-def encode_path(value: str) -> str:
-    """URL-encode one path segment or slash-joined path for provider routes.
+def _extract_error_message(payload: bytes) -> str:
+    """Best-effort extract a provider JSON ``message`` string from an error body."""
+    if not payload:
+        return ""
+    try:
+        parsed = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    if isinstance(parsed, Mapping):
+        raw = parsed.get("message")
+        if isinstance(raw, str):
+            return raw
+    return ""
 
-    :param value: Raw path, e.g. ``hott/test`` or a project name.
-    :returns: Encoded path with slashes preserved.
+
+def encode_path(value: str, *, safe: str = "") -> str:
+    """URL-encode one provider path parameter.
+
+    :param value: Raw path, e.g. ``parent/subgroup`` or ``owner/repo``.
+    :param safe: Characters preserved unencoded; use ``"/"`` for GitHub
+        ``/repos/{owner}/{repo}`` routes and ``""`` for GitLab URL-encoded paths.
+    :returns: URL-encoded path string.
     """
-    return urllib.parse.quote(value, safe="/")
+    return urllib.parse.quote(value, safe=safe)
 
 
 def _record_identifier(record: JSONValue) -> int:
@@ -410,7 +514,7 @@ class GitHubSmoke:
         :param path: Full repository path.
         :returns: Repository record, or ``None`` when GitHub answers 404.
         """
-        encoded = encode_path(path)
+        encoded = encode_path(path, safe="/")
         try:
             response = self._client.request("GET", f"/repos/{encoded}")
         except SmokeError as exc:
@@ -442,6 +546,7 @@ class GitHubSmoke:
         *,
         before_create: Optional[BeforeCreate] = None,
         on_created: Optional[CreationObserver] = None,
+        on_rejected: Optional[BeforeCreate] = None,
     ) -> JSONObject:
         """Create one disposable repository and read it back.
 
@@ -449,10 +554,12 @@ class GitHubSmoke:
         :param private: Whether the fixture stays private.
         :param before_create: Persist intent immediately before sending the create.
         :param on_created: Record the create response before the read-back.
+        :param on_rejected: Clear pending intent when POST is deterministically rejected.
         :returns: The created repository record with its native ID.
         :raises SmokeError: With ``permission_missing`` when the token cannot
             create repositories (fine-grained PAT without Administration write).
         """
+        _validate_fixture_name_length(name)
         self.require_owner(self._owner)
         if before_create is not None:
             before_create()
@@ -464,13 +571,18 @@ class GitHubSmoke:
                 expected=(HTTPStatus.CREATED,),
             )
         except SmokeError as exc:
+            if _is_deterministic_client_rejection(exc) and on_rejected is not None:
+                on_rejected()
             if exc.reason == f"unexpected_status_{HTTPStatus.FORBIDDEN}":
                 raise SmokeError(
                     "permission_missing",
                     "token cannot create repositories; grant Administration: write",
+                    status_code=exc.status_code,
                 ) from exc
             if exc.reason == f"unexpected_status_{HTTPStatus.UNPROCESSABLE_ENTITY}":
-                raise SmokeError("repository_already_present", name) from exc
+                raise SmokeError(
+                    "repository_already_present", name, status_code=exc.status_code
+                ) from exc
             raise
         if not isinstance(response.body, MutableMapping):
             raise SmokeError("repository_not_object", name)
@@ -489,20 +601,46 @@ class GitHubSmoke:
             raise SmokeError("repository_readback_mismatch", name)
         return created
 
-    def rename_repository(self, path: str, new_name: str) -> JSONObject:
-        """Rename one repository, preserving its native ID.
+    def rename_repository(
+        self, path: str, new_name: str, expected_id: int
+    ) -> JSONObject:
+        """Rename one repository after verifying its exact native identity.
 
         :param path: Current full repository path.
         :param new_name: New repository name segment.
+        :param expected_id: Native repository ID that must match before and after rename.
         :returns: The renamed repository record.
+        :raises SmokeError: If the repository is absent, exceeds the name limit, or
+            identity verification fails before or after the rename.
         """
-        encoded = encode_path(path)
+        _validate_fixture_name_length(new_name)
+        current = self.repository(path)
+        if current is None:
+            raise SmokeError("repository_absent_before_rename", path)
+        current_path = current.get("full_name")
+        if (
+            current.get("id") != expected_id
+            or not isinstance(current_path, str)
+            or current_path.casefold() != path.casefold()
+        ):
+            raise SmokeError("identity_changed", path)
+        owner = current_path.split("/", 1)[0]
+        expected_new_path = f"{owner}/{new_name}"
+        encoded = encode_path(path, safe="/")
         response = self._client.request(
             "PATCH", f"/repos/{encoded}", {"name": new_name}
         )
         if not isinstance(response.body, MutableMapping):
             raise SmokeError("repository_not_object", path)
-        return dict(response.body)
+        renamed = dict(response.body)
+        renamed_path = renamed.get("full_name")
+        if (
+            renamed.get("id") != expected_id
+            or not isinstance(renamed_path, str)
+            or renamed_path.casefold() != expected_new_path.casefold()
+        ):
+            raise SmokeError("identity_changed", path)
+        return renamed
 
     def delete_repository(self, path: str, expected_id: int) -> JSONObject:
         """Delete one repository after re-reading and matching its exact ID.
@@ -526,7 +664,9 @@ class GitHubSmoke:
         ):
             raise SmokeError("identity_changed", path)
         self._client.request(
-            "DELETE", f"/repos/{encode_path(path)}", expected=(HTTPStatus.NO_CONTENT,)
+            "DELETE",
+            f"/repos/{encode_path(path, safe='/')}",
+            expected=(HTTPStatus.NO_CONTENT,),
         )
         return {
             "http_status": int(HTTPStatus.NO_CONTENT),
@@ -608,12 +748,12 @@ class GitLabSmoke:
     def group(self, full_path: str) -> Optional[JSONObject]:
         """Read one group by its full path.
 
-        :param full_path: Group path, e.g. ``ci-skills-smoke``.
+        :param full_path: Group path, e.g. ``ci-skills-smoke`` or ``parent/subgroup``.
         :returns: Group record, or ``None`` when absent.
         """
         try:
             response = self._client.request(
-                "GET", f"/api/v4/groups/{encode_path(full_path)}"
+                "GET", f"/api/v4/groups/{encode_path(full_path, safe='')}"
             )
         except SmokeError as exc:
             if exc.reason == f"unexpected_status_{HTTPStatus.NOT_FOUND}":
@@ -624,13 +764,19 @@ class GitLabSmoke:
         return dict(response.body)
 
     def ensure_group(
-        self, name: str, full_path: str, *, before_create: Optional[BeforeCreate] = None
+        self,
+        name: str,
+        full_path: str,
+        *,
+        before_create: Optional[BeforeCreate] = None,
+        on_rejected: Optional[BeforeCreate] = None,
     ) -> tuple[JSONObject, bool]:
         """Return the smoke group, creating it only when absent.
 
         :param name: Group display name.
         :param full_path: Group path to create or read.
         :param before_create: Persist intent immediately before sending the create.
+        :param on_rejected: Clear pending intent when POST is deterministically rejected.
         :returns: Group record and whether this call created it.
         """
         existing = self.group(full_path)
@@ -646,11 +792,14 @@ class GitLabSmoke:
                 expected=(HTTPStatus.CREATED,),
             )
         except SmokeError as exc:
+            if _is_deterministic_client_rejection(exc) and on_rejected is not None:
+                on_rejected()
             if exc.reason == f"unexpected_status_{HTTPStatus.FORBIDDEN}":
                 raise SmokeError(
                     "permission_missing",
                     f"token cannot create group {full_path}; grant group creation "
                     "or pass --group under an existing namespace",
+                    status_code=exc.status_code,
                 ) from exc
             raise
         if not isinstance(response.body, MutableMapping):
@@ -663,7 +812,7 @@ class GitLabSmoke:
         :param full_path: Project path with namespace.
         :returns: Project record, or ``None`` when absent.
         """
-        encoded = urllib.parse.quote(full_path, safe="")
+        encoded = encode_path(full_path, safe="")
         try:
             response = self._client.request("GET", f"/api/v4/projects/{encoded}")
         except SmokeError as exc:
@@ -681,6 +830,7 @@ class GitLabSmoke:
         *,
         before_create: Optional[BeforeCreate] = None,
         on_created: Optional[CreationObserver] = None,
+        on_rejected: Optional[BeforeCreate] = None,
     ) -> JSONObject:
         """Create one disposable project inside the smoke group and read it back.
 
@@ -688,8 +838,10 @@ class GitLabSmoke:
         :param name: Project name; GitLab derives the path from it.
         :param before_create: Persist intent immediately before sending the create.
         :param on_created: Record the create response before the read-back.
+        :param on_rejected: Clear pending intent when POST is deterministically rejected.
         :returns: The created project record with its native ID.
         """
+        _validate_fixture_name_length(name)
         if before_create is not None:
             before_create()
         try:
@@ -705,10 +857,13 @@ class GitLabSmoke:
                 expected=(HTTPStatus.CREATED,),
             )
         except SmokeError as exc:
+            if _is_deterministic_client_rejection(exc) and on_rejected is not None:
+                on_rejected()
             if exc.reason == f"unexpected_status_{HTTPStatus.FORBIDDEN}":
                 raise SmokeError(
                     "permission_missing",
                     "token cannot create projects in the smoke group",
+                    status_code=exc.status_code,
                 ) from exc
             raise
         if not isinstance(response.body, MutableMapping):
@@ -724,19 +879,40 @@ class GitLabSmoke:
             raise SmokeError("project_readback_mismatch", name)
         return created
 
-    def rename_project(self, project_id: int, new_name: str) -> JSONObject:
-        """Rename one project, preserving its native ID.
+    def rename_project(
+        self, full_path: str, new_name: str, expected_id: int
+    ) -> JSONObject:
+        """Rename one project after verifying its exact native identity.
 
-        :param project_id: Native project ID to update.
+        :param full_path: Current project path with namespace.
         :param new_name: New project display name.
+        :param expected_id: Native project ID that must match before and after rename.
         :returns: The updated project record.
+        :raises SmokeError: If the project is absent, exceeds the name limit, or
+            identity verification fails before or after the rename.
         """
+        _validate_fixture_name_length(new_name)
+        current = self._cleanup_project(full_path, expected_id, allow_marked=False)
+        if current is None:
+            raise SmokeError("project_absent_before_rename", full_path)
+        if current.get("marked_for_deletion_on"):
+            raise SmokeError("identity_changed", full_path)
         response = self._client.request(
-            "PUT", f"/api/v4/projects/{project_id}", {"name": new_name}
+            "PUT", f"/api/v4/projects/{expected_id}", {"name": new_name}
         )
         if not isinstance(response.body, MutableMapping):
-            raise SmokeError("project_not_object", str(project_id))
-        return dict(response.body)
+            raise SmokeError("project_not_object", str(expected_id))
+        updated = dict(response.body)
+        readback = self.project(str(expected_id))
+        if (
+            updated.get("id") != expected_id
+            or updated.get("name") != new_name
+            or readback is None
+            or readback.get("id") != expected_id
+            or readback.get("name") != new_name
+        ):
+            raise SmokeError("identity_changed", full_path)
+        return updated
 
     def _cleanup_project(
         self, full_path: str, expected_id: int, *, allow_marked: bool
@@ -959,6 +1135,7 @@ def create_test_github_repo(
     *,
     before_create: Optional[BeforeCreate] = None,
     on_created: Optional[CreationObserver] = None,
+    on_rejected: Optional[BeforeCreate] = None,
 ) -> JSONObject:
     """Create the disposable GitHub repository for one smoke run.
 
@@ -967,6 +1144,7 @@ def create_test_github_repo(
     :param name: Deterministic fixture name.
     :param before_create: Persist fixture creation intent before its provider request.
     :param on_created: Persist the ownership record before provider read-back.
+    :param on_rejected: Clear pending intent when POST is deterministically rejected.
     :returns: Created object record for the ledger.
     """
 
@@ -987,7 +1165,12 @@ def create_test_github_repo(
             on_created(ownership(created))
 
     return ownership(
-        github.create_repository(name, before_create=before_create, on_created=observe)
+        github.create_repository(
+            name,
+            before_create=before_create,
+            on_created=observe,
+            on_rejected=on_rejected,
+        )
     )
 
 
@@ -998,8 +1181,10 @@ def create_test_gitlab_repo(
     *,
     before_create: Optional[BeforeCreate] = None,
     on_created: Optional[CreationObserver] = None,
+    on_rejected: Optional[BeforeCreate] = None,
     before_group_create: Optional[BeforeCreate] = None,
     on_group_created: Optional[CreationObserver] = None,
+    on_group_rejected: Optional[BeforeCreate] = None,
 ) -> tuple[JSONObject, JSONObject]:
     """Create the disposable GitLab project for one smoke run.
 
@@ -1008,12 +1193,17 @@ def create_test_gitlab_repo(
     :param name: Deterministic fixture name.
     :param before_create: Persist fixture creation intent before its provider request.
     :param on_created: Persist the project ownership record before read-back.
+    :param on_rejected: Clear pending intent when project POST is rejected.
     :param before_group_create: Persist group creation intent before its provider request.
     :param on_group_created: Persist a newly created infrastructure group's ID.
+    :param on_group_rejected: Clear pending intent when group POST is rejected.
     :returns: Created object record and the group record (created or existing).
     """
     group, group_created = gitlab.ensure_group(
-        group_full_path, group_full_path, before_create=before_group_create
+        group_full_path,
+        group_full_path,
+        before_create=before_group_create,
+        on_rejected=on_group_rejected,
     )
     group_id = _record_identifier(group)
     if group_created and on_group_created is not None:
@@ -1039,7 +1229,11 @@ def create_test_gitlab_repo(
 
     return ownership(
         gitlab.create_project(
-            group_id, name, before_create=before_create, on_created=observe
+            group_id,
+            name,
+            before_create=before_create,
+            on_created=observe,
+            on_rejected=on_rejected,
         )
     ), group
 
@@ -1057,9 +1251,11 @@ class SmokeLedger:
     created_at: str = field(default_factory=utc_now)
     closed_at: Optional[str] = None
     cleanup: MutableMapping[str, JSONObject] = field(default_factory=dict)
+    github_owner: Optional[str] = None
     gitlab_server: Optional[str] = None
     gitlab_group: Optional[JSONObject] = None
     pending_create: Optional[str] = None
+    cleanup_action: Optional[str] = None
 
     def to_json(self) -> JSONObject:
         """Serialize the ledger in its on-disk shape.
@@ -1078,9 +1274,11 @@ class SmokeLedger:
             "closed_at": self.closed_at,
             "objects": dict(self.objects),
             "cleanup": dict(self.cleanup),
+            "github_owner": self.github_owner,
             "gitlab_server": self.gitlab_server,
             "gitlab_group": self.gitlab_group,
             "pending_create": self.pending_create,
+            "cleanup_action": self.cleanup_action,
         }
         return document
 
@@ -1109,6 +1307,9 @@ class SmokeLedger:
             if not isinstance(value, MutableMapping):
                 raise SmokeError("ledger_invalid", f"objects.{key}")
             objects[str(key)] = dict(value)
+        github_owner = document.get("github_owner")
+        if github_owner is not None and not isinstance(github_owner, str):
+            raise SmokeError("ledger_invalid", "github_owner")
         server = document.get("gitlab_server")
         group = document.get("gitlab_group")
         if server is not None and not isinstance(server, str):
@@ -1122,6 +1323,9 @@ class SmokeLedger:
             GROUP_KIND,
         ):
             raise SmokeError("ledger_invalid", "pending_create")
+        cleanup_action = document.get("cleanup_action")
+        if cleanup_action is not None and not isinstance(cleanup_action, str):
+            raise SmokeError("ledger_invalid", "cleanup_action")
         ledger = cls(
             run_id=run_id,
             phase=phase,
@@ -1130,9 +1334,11 @@ class SmokeLedger:
             objects=objects,
             status=status,
             created_at=created_at,
+            github_owner=github_owner,
             gitlab_server=server,
             gitlab_group=dict(group) if group is not None else None,
             pending_create=pending if isinstance(pending, str) else None,
+            cleanup_action=cleanup_action,
         )
         closed = document.get("closed_at")
         ledger.closed_at = str(closed) if closed is not None else None
@@ -1163,8 +1369,8 @@ class SmokeLedger:
         path = self.path_for(state_dir, self.run_id)
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
-            _write_ledger(path, self.to_json())
-        except (OSError, QualificationError) as exc:
+            write_json_atomic(path, self.to_json(), overwrite=True)
+        except (OSError, TypeError, ValueError) as exc:
             raise SmokeError("ledger_write_failed", str(path)) from exc
         return path
 
@@ -1247,24 +1453,31 @@ class LiveSmoke:
         :param phase: Phase bucket, e.g. ``ci14``.
         :param case: Smoke case, e.g. ``mirror``.
         :param run_id: Run identifier; empty prints the naming template.
-        :returns: Plan document with the deterministic names and object kinds.
+        :returns: Plan document with deterministic names, object kinds, and ``plan_digest``.
         """
-        name = (
-            fixture_name(phase, case, run_id)
-            if run_id
-            else NAME_TEMPLATE.format(
-                phase=sanitize_segment(phase, "phase"),
-                case=sanitize_segment(case, "case"),
-                run_id="<run_id>",
+        phase_seg = sanitize_segment(phase, "phase")
+        case_seg = sanitize_segment(case, "case")
+        if run_id:
+            name = fixture_name(phase_seg, case_seg, run_id)
+            resolved_run_id = run_id
+        else:
+            _validate_fixture_name_length(
+                NAME_TEMPLATE.format(phase=phase_seg, case=case_seg, run_id="x")
             )
-        )
-        plan: JSONObject = {
+            name = NAME_TEMPLATE.format(
+                phase=phase_seg, case=case_seg, run_id="<run_id>"
+            )
+            resolved_run_id = "<run_id>"
+        plan_body: JSONObject = {
             "schema_version": SCHEMA_VERSION,
-            "kind": "ci_skills_live_smoke_plan",
+            "kind": PLAN_KIND,
+            "operation": "apply",
             "name": name,
-            "phase": sanitize_segment(phase, "phase"),
-            "case": sanitize_segment(case, "case"),
-            "run_id": run_id or "<run_id>",
+            "phase": phase_seg,
+            "case": case_seg,
+            "run_id": resolved_run_id,
+            "github_owner": self._owner,
+            "gitlab_server": self._gitlab.server,
             "mutated": False,
             "objects": [
                 {
@@ -1284,25 +1497,188 @@ class LiveSmoke:
                 "path": self._group_path,
                 "created_by_apply": "when absent",
             },
+            "protected_survivors": [
+                {
+                    "system": GITLAB_SYSTEM,
+                    "kind": GROUP_KIND,
+                    "path": self._group_path,
+                }
+            ],
+            "cleanup_policy": "delete_same_run_native_ids_only",
         }
-        return plan
+        return {
+            **plan_body,
+            "status": "PLANNED",
+            "plan_digest": _plan_digest(plan_body),
+        }
 
-    def apply(self, phase: str, case: str, run_id: str, state_dir: Path) -> SmokeLedger:
+    def _validate_cleanup_ledger(
+        self, ledger: SmokeLedger, run_id: str, *, repeat_noop: bool
+    ) -> None:
+        """Validate local ledger invariants offline before provider calls."""
+        if repeat_noop:
+            if ledger.status not in (LEDGER_STATUS_OPEN, LEDGER_STATUS_CLOSED):
+                raise SmokeError("ledger_invalid", "status")
+        elif ledger.status != LEDGER_STATUS_OPEN:
+            raise SmokeError("run_already_closed", run_id)
+        if ledger.gitlab_server != self._gitlab.server:
+            raise SmokeError(
+                "gitlab_server_mismatch", "select the original GitLab server"
+            )
+        if (
+            not ledger.github_owner
+            or ledger.github_owner.casefold() != self._owner.casefold()
+        ):
+            raise SmokeError(
+                "github_owner_mismatch",
+                ledger.github_owner or "missing",
+            )
+        if ledger.pending_create is not None:
+            raise SmokeError("create_outcome_unknown", ledger.pending_create)
+        if not ledger.objects:
+            raise SmokeError("ledger_empty", run_id)
+
+    def _cleanup_plan_body(self, ledger: SmokeLedger, *, reconcile: bool) -> JSONObject:
+        """Build the canonical deterministic cleanup plan payload."""
+        targets: list[JSONObject] = []
+        for key in sorted(ledger.objects):
+            record = ledger.objects[key]
+            system = record.get("system")
+            path = record.get("path")
+            raw_id = record.get("id")
+            if (
+                system not in (GITHUB_SYSTEM, GITLAB_SYSTEM)
+                or not isinstance(path, str)
+                or type(raw_id) is not int
+                or record.get("created") is not True
+            ):
+                raise SmokeError("ledger_invalid", f"objects.{key}")
+            targets.append(
+                {
+                    "key": key,
+                    "system": system,
+                    "kind": record.get("kind"),
+                    "id": raw_id,
+                    "path": path,
+                }
+            )
+        protected: list[JSONObject] = []
+        if ledger.gitlab_group is not None:
+            protected.append(
+                {
+                    "system": GITLAB_SYSTEM,
+                    "kind": GROUP_KIND,
+                    "id": ledger.gitlab_group.get("id"),
+                    "path": ledger.gitlab_group.get("path"),
+                }
+            )
+        elif self._group_path:
+            protected.append(
+                {
+                    "system": GITLAB_SYSTEM,
+                    "kind": GROUP_KIND,
+                    "path": self._group_path,
+                }
+            )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "kind": CLEANUP_PLAN_KIND,
+            "operation": "cleanup",
+            "run_id": ledger.run_id,
+            "phase": ledger.phase,
+            "case": ledger.case,
+            "name": ledger.name,
+            "github_owner": ledger.github_owner,
+            "gitlab_server": ledger.gitlab_server,
+            "reconcile": reconcile,
+            "mutated": False,
+            "targets": targets,
+            "protected_survivors": protected,
+        }
+
+    def cleanup_plan(
+        self,
+        state_dir: Path,
+        run_id: str,
+        *,
+        reconcile: bool = False,
+        repeat_noop: bool = False,
+        observe: bool = True,
+    ) -> JSONObject:
+        """Build a read-only cleanup plan bound to the ledger's owned native IDs.
+
+        :param state_dir: Directory that holds smoke ledgers.
+        :param run_id: Run identifier whose ledger is inspected.
+        :param reconcile: Whether absence during cleanup will be tolerated.
+        :param repeat_noop: Allow planning repeat absence verification on a closed ledger.
+        :param observe: Read current provider state outside the hashed plan payload.
+        :returns: Cleanup plan document with ``plan_digest``.
+        :raises SmokeError: If the ledger is missing, invalid, mismatched, or empty.
+        """
+        ledger = SmokeLedger.read(state_dir, run_id)
+        self._validate_cleanup_ledger(ledger, run_id, repeat_noop=repeat_noop)
+        plan_body = self._cleanup_plan_body(ledger, reconcile=reconcile)
+        digest = _plan_digest(plan_body)
+        result: JSONObject = {
+            **plan_body,
+            "status": "PLANNED",
+            "plan_digest": digest,
+        }
+        if observe:
+            observed: JSONObject = {}
+            for key in sorted(ledger.objects):
+                record = ledger.objects[key]
+                system = record["system"]
+                path = str(record["path"])
+                if system == GITHUB_SYSTEM:
+                    current = self._github.repository(path)
+                else:
+                    current = self._gitlab.project(path)
+                observed[key] = {
+                    "present": current is not None,
+                    "id": current.get("id") if current is not None else None,
+                }
+            result["observed"] = observed
+        return result
+
+    def apply(
+        self,
+        phase: str,
+        case: str,
+        run_id: str,
+        state_dir: Path,
+        *,
+        confirm_plan: Optional[str] = None,
+    ) -> SmokeLedger:
         """Create the fixture set, enforcing stop-if-present on both providers.
 
         :param phase: Phase bucket for the fixture name.
         :param case: Smoke case for the fixture name.
         :param run_id: Run identifier for the fixture name and the ledger.
         :param state_dir: Directory that holds smoke ledgers.
+        :param confirm_plan: Exact ``plan_digest`` returned by :meth:`plan`.
         :returns: The open ledger recording both created objects.
-        :raises SmokeError: If a ledger for ``run_id`` already exists, if either
-            fixture is already present, or if a provider step fails.
+        :raises SmokeError: If confirmation is missing/mismatched, a ledger for
+            ``run_id`` already exists, either fixture is present, or creation fails.
         """
+        if not confirm_plan:
+            raise SmokeError("confirm_plan_required", "apply requires confirm_plan")
+        expected_digest = str(self.plan(phase, case, run_id)["plan_digest"])
+        if confirm_plan != expected_digest:
+            raise SmokeError("confirm_plan_mismatch", run_id)
         with _locked_run(state_dir, run_id) as directory:
-            return self._apply(phase, case, run_id, directory)
+            return self._apply(
+                phase, case, run_id, directory, confirm_plan=confirm_plan
+            )
 
     def _apply(
-        self, phase: str, case: str, run_id: str, state_dir: Path
+        self,
+        phase: str,
+        case: str,
+        run_id: str,
+        state_dir: Path,
+        *,
+        confirm_plan: Optional[str] = None,
     ) -> SmokeLedger:
         """Create a fixture pair while holding the run lock.
 
@@ -1310,9 +1686,15 @@ class LiveSmoke:
         :param case: Fixture case.
         :param run_id: Operation ID.
         :param state_dir: Canonical ledger directory.
+        :param confirm_plan: Exact ``plan_digest`` returned by :meth:`plan`.
         :returns: The open ledger.
         :raises SmokeError: If a fixture or ledger already exists or creation fails.
         """
+        if not confirm_plan:
+            raise SmokeError("confirm_plan_required", "apply requires confirm_plan")
+        expected_digest = str(self.plan(phase, case, run_id)["plan_digest"])
+        if confirm_plan != expected_digest:
+            raise SmokeError("confirm_plan_mismatch", run_id)
         name = fixture_name(phase, case, run_id)
         if SmokeLedger.path_for(state_dir, run_id).is_file():
             raise SmokeError("run_already_open", run_id)
@@ -1328,12 +1710,17 @@ class LiveSmoke:
             phase=sanitize_segment(phase, "phase"),
             case=sanitize_segment(case, "case"),
             name=name,
+            github_owner=self._owner,
             gitlab_server=self._gitlab.server,
         )
         ledger.write(state_dir)
 
         def record_intent(kind: str) -> None:
             ledger.pending_create = kind
+            ledger.write(state_dir)
+
+        def clear_intent() -> None:
+            ledger.pending_create = None
             ledger.write(state_dir)
 
         def record_fixture(record: JSONObject) -> None:
@@ -1347,96 +1734,211 @@ class LiveSmoke:
             ledger.pending_create = None
             ledger.write(state_dir)
 
-        create_test_github_repo(
-            self._github,
-            self._owner,
-            name,
-            before_create=lambda: record_intent(GITHUB_SYSTEM),
-            on_created=record_fixture,
-        )
-        create_test_gitlab_repo(
-            self._gitlab,
-            self._group_path,
-            name,
-            on_created=record_fixture,
-            before_create=lambda: record_intent(GITLAB_SYSTEM),
-            before_group_create=lambda: record_intent(GROUP_KIND),
-            on_group_created=record_group,
-        )
+        try:
+            create_test_github_repo(
+                self._github,
+                self._owner,
+                name,
+                before_create=lambda: record_intent(GITHUB_SYSTEM),
+                on_created=record_fixture,
+                on_rejected=clear_intent,
+            )
+            create_test_gitlab_repo(
+                self._gitlab,
+                self._group_path,
+                name,
+                on_created=record_fixture,
+                before_create=lambda: record_intent(GITLAB_SYSTEM),
+                on_rejected=clear_intent,
+                before_group_create=lambda: record_intent(GROUP_KIND),
+                on_group_created=record_group,
+                on_group_rejected=clear_intent,
+            )
+        except (SmokeError, KeyboardInterrupt):
+            ledger.write(state_dir)
+            raise
         return ledger
 
     def cleanup(
-        self, state_dir: Path, run_id: str, reconcile: bool = False
+        self,
+        state_dir: Path,
+        run_id: str,
+        reconcile: bool = False,
+        *,
+        confirm_plan: Optional[str] = None,
+        repeat_noop: bool = False,
     ) -> SmokeLedger:
         """Delete the ledger objects with identity guards and absence read-back.
 
         Objects are deleted in ledger key order. Each delete re-reads the object
         and refuses a changed ID. With ``reconcile``, an object that is already
         absent is recorded as cleaned instead of aborting, which finishes a
-        cleanup that a previous run left partial.
+        cleanup that a previous run left partial. With ``repeat_noop``, a closed
+        ledger re-verifies absence with zero delete calls and returns ``NO_OP``.
 
         :param state_dir: Directory that holds smoke ledgers.
         :param run_id: Run identifier whose ledger is closed.
         :param reconcile: Tolerate objects already absent instead of aborting.
+        :param confirm_plan: Exact ``plan_digest`` returned by :meth:`cleanup_plan`.
+        :param repeat_noop: Re-verify absence as ``NO_OP`` on an already-closed ledger.
         :returns: The closed ledger with per-object cleanup evidence.
-        :raises SmokeError: If the ledger is missing, already closed, an object
-            identity changed, or an absence read-back fails.
+        :raises SmokeError: If confirmation is missing/mismatched, the ledger is
+            missing, already closed, empty, mismatched, an object identity changed,
+            or an absence read-back fails.
         """
         with _locked_run(state_dir, run_id) as directory:
-            return self._cleanup(directory, run_id, reconcile)
+            return self._cleanup(
+                directory,
+                run_id,
+                reconcile,
+                confirm_plan=confirm_plan,
+                repeat_noop=repeat_noop,
+            )
 
-    def _cleanup(self, state_dir: Path, run_id: str, reconcile: bool) -> SmokeLedger:
+    def _cleanup(
+        self,
+        state_dir: Path,
+        run_id: str,
+        reconcile: bool,
+        *,
+        confirm_plan: Optional[str] = None,
+        repeat_noop: bool = False,
+    ) -> SmokeLedger:
         """Close a verified ledger while holding its run lock.
 
         :param state_dir: Canonical ledger directory.
         :param run_id: Operation ID.
         :param reconcile: Verify prior absences as cleanup evidence.
+        :param confirm_plan: Exact ``plan_digest`` returned by :meth:`cleanup_plan`.
+        :param repeat_noop: Re-verify absence as ``NO_OP`` on an already-closed ledger.
         :returns: Closed ledger.
-        :raises SmokeError: If ownership or absence cannot be verified.
+        :raises SmokeError: If ownership, confirmation, or absence cannot be verified.
         """
         ledger = SmokeLedger.read(state_dir, run_id)
-        if ledger.status != LEDGER_STATUS_OPEN:
-            raise SmokeError("run_already_closed", run_id)
-        if ledger.gitlab_server != self._gitlab.server:
-            raise SmokeError(
-                "gitlab_server_mismatch", "select the original GitLab server"
-            )
-        if ledger.pending_create is not None:
-            raise SmokeError("create_outcome_unknown", ledger.pending_create)
-        for key in sorted(ledger.objects):
-            record = ledger.objects[key]
-            system = record.get("system")
-            path = record.get("path")
-            raw_id = record.get("id")
-            if (
-                system not in (GITHUB_SYSTEM, GITLAB_SYSTEM)
-                or not isinstance(path, str)
-                or type(raw_id) is not int
-                or record.get("created") is not True
-            ):
-                raise SmokeError("ledger_invalid", f"objects.{key}")
-            provider = self._github if system == GITHUB_SYSTEM else self._gitlab
-            try:
-                if system == GITHUB_SYSTEM:
-                    evidence = self._github.delete_repository(path, raw_id)
-                else:
-                    evidence = self._gitlab.delete_project(
-                        path, raw_id, allow_permanent=True
+        self._validate_cleanup_ledger(ledger, run_id, repeat_noop=repeat_noop)
+        plan_body = self._cleanup_plan_body(ledger, reconcile=reconcile)
+        expected_digest = _plan_digest(plan_body)
+        if not confirm_plan:
+            raise SmokeError("confirm_plan_required", "cleanup requires confirm_plan")
+        if confirm_plan != expected_digest:
+            raise SmokeError("confirm_plan_mismatch", run_id)
+        assert ledger.github_owner is not None
+        self._github.require_owner(ledger.github_owner)
+        if repeat_noop and ledger.status == LEDGER_STATUS_CLOSED:
+            return self._repeat_closed_cleanup(ledger, state_dir)
+
+        errors: list[SmokeError] = []
+        all_already_absent = True
+        try:
+            for key in sorted(ledger.objects):
+                record = ledger.objects[key]
+                system = record["system"]
+                path = str(record["path"])
+                raw_id = int(record["id"])
+                provider = self._github if system == GITHUB_SYSTEM else self._gitlab
+                try:
+                    if system == GITHUB_SYSTEM:
+                        evidence = self._github.delete_repository(path, raw_id)
+                    else:
+                        evidence = self._gitlab.delete_project(
+                            path, raw_id, allow_permanent=True
+                        )
+                    all_already_absent = False
+                except SmokeError as exc:
+                    if not reconcile or exc.reason not in (
+                        "repository_absent_before_delete",
+                        "project_absent_before_delete",
+                    ):
+                        ledger.cleanup[key] = {
+                            "mutated": False,
+                            "error": exc.reason,
+                            "detail": exc.detail,
+                        }
+                        ledger.write(state_dir)
+                        errors.append(exc)
+                        continue
+                    evidence = {
+                        **provider.verify_absence(path, raw_id),
+                        "already_absent": True,
+                        "mutated": False,
+                    }
+                repeat_absence = (
+                    self._github.verify_absence(path, raw_id)
+                    if system == GITHUB_SYSTEM
+                    else self._gitlab.verify_absence(
+                        path,
+                        raw_id,
+                        deletion_path=(
+                            str(evidence["deletion_path"])
+                            if evidence.get("deletion_path")
+                            else None
+                        ),
                     )
-            except SmokeError as exc:
-                if not reconcile or exc.reason not in (
-                    "repository_absent_before_delete",
-                    "project_absent_before_delete",
-                ):
-                    raise
-                evidence = {
-                    **provider.verify_absence(path, raw_id),
-                    "already_absent": True,
+                )
+                evidence["action"] = (
+                    "NO_OP" if evidence.get("already_absent") else "APPLIED"
+                )
+                evidence["repeat_delete"] = {
+                    "action": "NO_OP",
                     "mutated": False,
+                    "absent_by_path": bool(repeat_absence.get("absent_by_path")),
+                    "absent_by_id": bool(repeat_absence.get("absent_by_id")),
                 }
-            ledger.cleanup[key] = evidence
+                ledger.cleanup[key] = evidence
+                ledger.write(state_dir)
+        except KeyboardInterrupt:
             ledger.write(state_dir)
+            raise
+        if errors:
+            raise errors[0]
+        ledger.cleanup_action = "NO_OP" if all_already_absent else "APPLIED"
         ledger.status = LEDGER_STATUS_CLOSED
         ledger.closed_at = utc_now()
+        ledger.write(state_dir)
+        return ledger
+
+    def _repeat_closed_cleanup(
+        self, ledger: SmokeLedger, state_dir: Path
+    ) -> SmokeLedger:
+        """Re-verify absence with zero DELETE calls on an already-closed ledger."""
+        errors: list[SmokeError] = []
+        try:
+            for key in sorted(ledger.objects):
+                record = ledger.objects[key]
+                system = record["system"]
+                path = str(record["path"])
+                raw_id = int(record["id"])
+                prior = ledger.cleanup.get(key, {})
+                deletion_path = (
+                    str(prior["deletion_path"])
+                    if isinstance(prior, Mapping) and prior.get("deletion_path")
+                    else None
+                )
+                try:
+                    repeat_absence = (
+                        self._github.verify_absence(path, raw_id)
+                        if system == GITHUB_SYSTEM
+                        else self._gitlab.verify_absence(
+                            path, raw_id, deletion_path=deletion_path
+                        )
+                    )
+                except SmokeError as exc:
+                    errors.append(exc)
+                    continue
+                existing_entry = dict(prior) if isinstance(prior, Mapping) else {}
+                existing_entry["repeat_delete"] = {
+                    "action": "NO_OP",
+                    "mutated": False,
+                    "absent_by_path": bool(repeat_absence.get("absent_by_path")),
+                    "absent_by_id": bool(repeat_absence.get("absent_by_id")),
+                }
+                ledger.cleanup[key] = existing_entry
+                ledger.write(state_dir)
+        except KeyboardInterrupt:
+            ledger.write(state_dir)
+            raise
+        if errors:
+            raise errors[0]
+        ledger.cleanup_action = "NO_OP"
         ledger.write(state_dir)
         return ledger
