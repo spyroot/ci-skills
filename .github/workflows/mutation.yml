@@ -135,6 +135,25 @@ jobs:
           sys.exit(code)
           PY
 
+          cat >"$scratch/check-results.py" <<'PY'
+          from pathlib import Path
+          from sys import argv
+
+          names, directory = map(Path, argv[1:])
+          expected = set(names.read_text().splitlines())
+          results = {}
+          for line in (directory / "all-results.txt").read_text().splitlines():
+              name, _, verdict = line.strip().partition(": ")
+              if name in expected:
+                  assert name not in results, name
+                  results[name] = verdict
+          assert expected == results.keys(), sorted(expected - results.keys())
+          assert set(results.values()) <= {"killed", "survived", "no tests", "timeout", "suspicious"}, results
+          (directory / "sample-results.txt").write_text(
+              "".join(f"{key}: {results[key]}\n" for key in sorted(results))
+          )
+          PY
+
           for sample in 1:1 1:2 1:4 2:4 2:2 2:1; do
             repetition="${sample%:*}"
             workers="${sample#*:}"
@@ -149,24 +168,7 @@ jobs:
               mutmut results --all true >"$output/all-results.txt"
             )
             capture_resources "$output/resources-after.txt"
-            python - "$report/mutant-names.txt" "$output" <<'PY'
-            from pathlib import Path
-            from sys import argv
-
-            names, directory = map(Path, argv[1:])
-            expected = set(names.read_text().splitlines())
-            results = {}
-            for line in (directory / "all-results.txt").read_text().splitlines():
-                name, _, verdict = line.strip().partition(": ")
-                if name in expected:
-                    assert name not in results, name
-                    results[name] = verdict
-            assert expected == results.keys(), sorted(expected - results.keys())
-            assert set(results.values()) <= {"killed", "survived", "no tests", "timeout", "suspicious"}, results
-            (directory / "sample-results.txt").write_text(
-                "".join(f"{key}: {results[key]}\n" for key in sorted(results))
-            )
-            PY
+            python "$scratch/check-results.py" "$report/mutant-names.txt" "$output"
             if [[ "$sample" != "1:1" ]]; then
               cmp "$report/repetition-1-workers-1/sample-results.txt" "$output/sample-results.txt"
             fi
