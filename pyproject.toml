@@ -58,6 +58,7 @@ shared_paths = [
 "tests/python/test_catalog.py" = [
     "ci-skills/lib/python/core/catalog.py",
 ]
+"tests/python/test_propositions.py" = ["ci-skills/lib/python/core/catalog.py"]
 "tests/python/test_gitlab_agent_absence.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/absence.py",
 ]
@@ -66,6 +67,10 @@ shared_paths = [
 ]
 "tests/python/test_gitlab_agent_connect.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/connect.py",
+]
+"tests/python/test_gitlab_agent_connection.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connect.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connection.py",
 ]
 "tests/python/test_gitlab_agent_plan.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/plan.py",

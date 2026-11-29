@@ -60,6 +60,15 @@ DELETING: Final = "DELETING"
 CHANGED_UID: Final = "different-native-uid"
 NEW_VERSION: Final = "142"
 TIMEOUT: Final = ORIGINAL.TIMEOUT
+SHORT_BUDGET: Final = 0.5
+CLOCK_START: Final = 100.0
+INVALID_BUDGETS: Final = (0.0, float("nan"))
+DELETE_TIMEOUT: Final = "agent_delete_timeout"
+UNVERIFIED_ABSENCE: Final = "agent_delete_native_absence_unverified"
+FUNCTIONAL_DIGEST: Final = "functional_digest"
+INITIAL_DIGEST: Final = "c" * 64
+CHANGED_DIGEST: Final = "d" * 64
+DELETION_STARTED: Final = "2026-01-01T00:00:00Z"
 STATE: Final = ORIGINAL.STATE
 RESOURCES: Final = ORIGINAL.RESOURCES
 UID: Final = ORIGINAL.RESOURCE_UID
@@ -196,6 +205,9 @@ def tracked(
     case.helm_storage = Mock(side_effect=lambda *_args, **_kwargs: case.storage)
     case.namespace_guard = Mock()
     case.logical = Mock(return_value=ABSENT_SCOPE)
+    monkeypatch.setattr(
+        DELETE, "time", SimpleNamespace(monotonic=Mock(return_value=CLOCK_START))
+    )
     for name, mock in (
         ("AgentProvider", case.provider),
         ("HelmClient", case.helm),
@@ -222,10 +234,10 @@ def tracked(
     return case
 
 
-def _delete(case: SimpleNamespace) -> DELETE.AgentCleanup:
+def _delete(case: SimpleNamespace, *, timeout: float = TIMEOUT) -> DELETE.AgentCleanup:
     """Delete only the exact native owner record supplied by the caller."""
     return DELETE.delete_tracked_agent(
-        case.gitlab, case.kube, case.selection, case.record, timeout=TIMEOUT
+        case.gitlab, case.kube, case.selection, case.record, timeout=timeout
     )
 
 
@@ -252,11 +264,36 @@ def test_tracked_delete_removes_only_original_native_ids(
         _own_namespace(case)
     before = deepcopy(case.record)
     original_token = case.token
+    case.gitlab.session.origin = f"{ORIGIN}/"
 
-    result = _delete(case)
+    result = _delete(case, timeout=SHORT_BUDGET)
 
     assert result.ownership == before
     assert result.absence == ABSENT_SCOPE
+    assert (
+        result.agent_present is result.token_present is result.release_present is True
+    )
+    assert result.present == frozenset(row[UID] for row in case.rows.values())
+    DELETE.AgentProvider.assert_called_once_with(case.gitlab)
+    DELETE.AgentRecoveryStore.assert_called_once_with(
+        case.kube,
+        case.selection,
+        case.gitlab.session.origin,
+        CLUSTER_UID,
+        NAMESPACE_UID,
+    )
+    DELETE.HelmClient.assert_called_once_with(case.kube)
+    case.helm.status.assert_called_once_with(
+        RELEASE.name, NAMESPACE, timeout=SHORT_BUDGET
+    )
+    case.helm_storage.assert_called_once_with(case.kube, RELEASE)
+    scope_reads = 2 if owns_namespace else 1
+    assert case.scope.call_args_list == [call(case.kube, NAMESPACE)] * scope_reads
+    case.provider.find_agent.assert_called_once_with(AGENT.name)
+    case.provider.list_tokens.assert_called_once_with(AGENT_ID)
+    case.logical.assert_called_once_with(
+        case.gitlab, case.kube, case.selection, timeout=SHORT_BUDGET
+    )
     assert {_identity(row): (row[UID], row[STATE]) for row in result.resources} == {
         key: (row[UID], ABSENT if row["created"] else PRESENT)
         for key, row in case.rows.items()
@@ -299,6 +336,7 @@ def test_tracked_delete_removes_only_original_native_ids(
             SELECTED.scope.run_id,
             frozenset(row[UID] for row in case.rows.values()),
         )
+        assert case.namespace_guard.call_args.kwargs == {"timeout": SHORT_BUDGET}
         assert deleted[-1].args == NAMESPACE_ROW
         assert case.objects == {}
     else:
@@ -495,6 +533,15 @@ def _assert_no_delete_writes(case: SimpleNamespace) -> None:
         pytest.param(
             CONNECTED, "candidate_revision", CONFIRMATION_MISMATCH, id="new-candidate"
         ),
+        pytest.param(
+            CONNECTED,
+            FUNCTIONAL_DIGEST,
+            CONFIRMATION_MISMATCH,
+            id="new-functional-digest",
+        ),
+        pytest.param(
+            CONNECTED, REPLICA_SET_KIND, CONFIRMATION_MISMATCH, id="lost-native-uid"
+        ),
     ),
 )
 def test_public_tracked_delete_plan_and_confirmation(
@@ -516,8 +563,10 @@ def test_public_tracked_delete_plan_and_confirmation(
     case.journal = deepcopy(case.record)
     case.gitlab.session.skill = {
         "revision": {"value": "a" * 40},
-        "functional_digest": "c" * 64,
+        FUNCTIONAL_DIGEST: INITIAL_DIGEST,
     }
+    if changed == REPLICA_SET_KIND:
+        _record_rows(case, [_replica_set(0)], native=True)
     baseline = _delete_snapshot(case)
     args = (case.gitlab, case.kube, case.selection, case.record)
     digest = DELETE.plan_tracked_delete(*args, timeout=TIMEOUT)
@@ -529,6 +578,10 @@ def test_public_tracked_delete_plan_and_confirmation(
         case.journal = deepcopy(case.record)
     elif changed == "candidate_revision":
         case.gitlab.session.skill["revision"]["value"] = "b" * 40
+    elif changed == FUNCTIONAL_DIGEST:
+        case.gitlab.session.skill[FUNCTIONAL_DIGEST] = CHANGED_DIGEST
+    elif changed == REPLICA_SET_KIND:
+        del case.objects[_identity(_replica_set(0))]
     elif changed == "confirmation":
         digest = "0" * 64
     elif changed == "project":
@@ -559,6 +612,8 @@ def test_public_tracked_delete_plan_and_confirmation(
     assert case.journal is case.agent is case.token is None
     case.provider.delete_agent.assert_called_once_with(AGENT)
     if state == DELETING:
+        assert result.release_present is result.token_present is False
+        assert STORAGE.uid not in result.present
         case.store.replace.assert_not_called()
         case.provider.delete_token.assert_not_called()
         assert all(item.args != STORAGE_ROW for item in case.kube.delete.call_args_list)
@@ -678,6 +733,7 @@ def _assert_nothing_read_or_written(case: SimpleNamespace) -> None:
         pytest.param(False, AGENT_POD_LIMIT, 0, 0, id="pods-over-bound"),
         pytest.param(False, 0, AGENT_POD_LIMIT + 1, 0, id="replica-sets-over-bound"),
         pytest.param(False, 0, 0, 2, id="two-leases"),
+        pytest.param(True, 1, 0, 0, id="installation-only-pod"),
         pytest.param(True, 0, 1, 0, id="installation-only-replica-set"),
         pytest.param(True, 0, 0, 1, id="installation-only-lease"),
     ),
@@ -978,3 +1034,244 @@ def test_borrowed_namespace_delete_leaves_unrecorded_lease_untouched(
     case.scope.assert_called_once()
     case.namespace_guard.assert_not_called()
     assert case.objects[LEASE_ROW] == native
+
+
+@pytest.mark.parametrize("timeout", INVALID_BUDGETS, ids=("zero", "nonfinite"))
+def test_tracked_delete_rejects_invalid_budget_before_native_reads(
+    tracked: SimpleNamespace, timeout: float
+) -> None:
+    """A delete budget must be positive and bounded before any provider read."""
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{DELETE_TIMEOUT}$"):
+        _delete(tracked, timeout=timeout)
+
+    _assert_nothing_read_or_written(tracked)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    (
+        pytest.param(
+            lambda case: case.record.document.update({STATE: ABSENT}),
+            RECORD_MISMATCH,
+            id="invalid-journal-state",
+        ),
+        pytest.param(
+            lambda case: setattr(case.gitlab, "target_id", AGENT_ID),
+            RECORD_MISMATCH,
+            id="wrong-selected-project",
+        ),
+        pytest.param(
+            lambda case: setattr(
+                case, "record", replace(case.record, resource_version="")
+            ),
+            RECORD_MISMATCH,
+            id="empty-conditional-version",
+        ),
+        pytest.param(
+            lambda case: case.record.document["created"].update({"release": False}),
+            RECORD_MISMATCH,
+            id="unowned-release",
+        ),
+        pytest.param(
+            lambda case: case.record.document.update({"agent_id": None}),
+            RECORD_MISMATCH,
+            id="malformed-agent-id",
+        ),
+        pytest.param(
+            lambda case: case.rows[POD_ROW].update({"api_version": "unsupported"}),
+            RECORD_MISMATCH,
+            id="wrong-recorded-api-version",
+        ),
+        pytest.param(
+            lambda case: case.rows[POD_ROW].update({"namespace": ""}),
+            RECORD_MISMATCH,
+            id="wrong-recorded-namespace",
+        ),
+        pytest.param(
+            lambda case: case.rows[POD_ROW].update({UID: ""}),
+            RECORD_MISMATCH,
+            id="empty-recorded-uid",
+        ),
+        pytest.param(
+            lambda case: case.rows[POD_ROW].update({"name": ""}),
+            RECORD_MISMATCH,
+            id="empty-recorded-name",
+        ),
+        pytest.param(
+            lambda case: case.rows[POD_ROW].update({"created": False}),
+            RECORD_MISMATCH,
+            id="unowned-recorded-pod",
+        ),
+        pytest.param(
+            lambda case: case.objects[POD_ROW].update({"apiVersion": "unsupported"}),
+            RESOURCE_MISMATCH,
+            id="wrong-native-api-version",
+        ),
+        pytest.param(
+            lambda case: case.objects[POD_ROW].update({"kind": "Secret"}),
+            RESOURCE_MISMATCH,
+            id="wrong-native-kind",
+        ),
+        pytest.param(
+            lambda case: case.objects[POD_ROW]["metadata"].update({"name": "other"}),
+            RESOURCE_MISMATCH,
+            id="wrong-native-name",
+        ),
+        pytest.param(
+            lambda case: case.objects[POD_ROW]["metadata"].update(
+                {"deletionTimestamp": DELETION_STARTED}
+            ),
+            RESOURCE_MISMATCH,
+            id="native-pod-terminating",
+        ),
+        pytest.param(
+            lambda case: case.objects[POD_ROW]["metadata"].update({UID: 1}),
+            RESOURCE_MISMATCH,
+            id="malformed-native-uid",
+        ),
+        pytest.param(
+            lambda case: case.objects[CONFIGMAP_ROW]["metadata"].update({"labels": {}}),
+            RESOURCE_MISMATCH,
+            id="wrong-native-journal-owner",
+        ),
+    ),
+)
+def test_tracked_delete_refuses_malformed_or_inconsistent_identity(
+    tracked: SimpleNamespace, mutate: Callable[[SimpleNamespace], object], reason: str
+) -> None:
+    """Reject one bad record or native object field before writing any resource."""
+    mutate(tracked)
+    before = _delete_snapshot(tracked)
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+        _delete(tracked)
+
+    _assert_no_delete_writes(tracked)
+    assert _delete_snapshot(tracked) == before
+
+
+@pytest.mark.parametrize(
+    ("resume", "agent_absent", "token_absent", "reason"),
+    (
+        pytest.param(
+            False, True, False, REGISTRATION_MISMATCH, id="missing-first-agent"
+        ),
+        pytest.param(False, False, True, TOKEN_MISMATCH, id="missing-first-token"),
+        pytest.param(True, True, False, TOKEN_MISMATCH, id="orphan-token"),
+        pytest.param(True, True, True, None, id="provider-objects-already-absent"),
+    ),
+)
+def test_delete_correlates_provider_absence_with_resume_state(
+    tracked: SimpleNamespace,
+    resume: bool,
+    agent_absent: bool,
+    token_absent: bool,
+    reason: str | None,
+) -> None:
+    """Only a resume can continue after both original provider objects are gone."""
+    case = tracked
+    if resume:
+        case.record.document[STATE] = DELETING
+        case.journal = deepcopy(case.record)
+    if agent_absent:
+        case.agent = None
+    if token_absent:
+        case.token = None
+        case.tokens = ()
+
+    if reason is not None:
+        with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+            _delete(case)
+        _assert_no_delete_writes(case)
+        return
+
+    result = _delete(case)
+    assert result.agent_present is result.token_present is False
+    assert result.release_present is True
+    case.provider.delete_agent.assert_not_called()
+    case.provider.delete_token.assert_not_called()
+
+
+def test_resumed_delete_revalidates_the_record_before_issuing_mutations(
+    tracked: SimpleNamespace,
+) -> None:
+    """A concurrently advanced journal invalidates the resumed cleanup."""
+    case = tracked
+    case.record.document[STATE] = DELETING
+    case.journal = deepcopy(case.record)
+    advanced = replace(case.record, resource_version=NEW_VERSION)
+    case.store.read.side_effect = (case.journal, advanced)
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{JOURNAL_CHANGED}$"):
+        _delete(case)
+
+    _assert_no_delete_writes(case)
+
+
+@pytest.mark.parametrize(
+    ("missing", "reason"),
+    (
+        pytest.param(CONFIGMAP_ROW, RESOURCE_MISMATCH, id="journal"),
+        pytest.param(NAMESPACE_ROW, RESOURCE_MISMATCH, id="owned-namespace"),
+        pytest.param(STORAGE_ROW, RELEASE_MISMATCH, id="storage-with-release-present"),
+    ),
+)
+def test_resumed_delete_protects_markers_and_rejects_partial_helm_absence(
+    tracked: SimpleNamespace,
+    missing: Identity,
+    reason: str,
+) -> None:
+    """Even a resumed delete must observe recorded markers and consistent Helm state."""
+    case = tracked
+    _own_namespace(case)
+    case.record.document[STATE] = DELETING
+    case.journal = deepcopy(case.record)
+    del case.objects[missing]
+    if missing == STORAGE_ROW:
+        case.storage = None
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+        _delete(case)
+
+    _assert_no_delete_writes(case)
+    case.namespace_guard.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    (
+        pytest.param(
+            lambda case: setattr(case.provider.read_agent, "side_effect", None),
+            UNVERIFIED_ABSENCE,
+            id="registration-still-present",
+        ),
+        pytest.param(
+            lambda case: setattr(case.kube.delete, "side_effect", None),
+            UNVERIFIED_ABSENCE,
+            id="objects-still-present",
+        ),
+        pytest.param(
+            lambda case: setattr(
+                case.logical,
+                "return_value",
+                replace(ABSENT_SCOPE, cluster_uid=CHANGED_UID),
+            ),
+            SCOPE_MISMATCH,
+            id="different-cluster-at-final-read",
+        ),
+    ),
+)
+def test_tracked_delete_rejects_unverified_postconditions(
+    tracked: SimpleNamespace, mutate: Callable[[SimpleNamespace], object], reason: str
+) -> None:
+    """Independent read-back must verify both original absence and cluster identity."""
+    case = tracked
+    case.provider.read_agent.return_value = AGENT
+    mutate(case)
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+        _delete(case)
+
+    case.store.replace.assert_called_once()
+    if reason == UNVERIFIED_ABSENCE:
+        case.logical.assert_not_called()
