@@ -1,11 +1,11 @@
 {
-  "captured_at": "2026-11-25T19:25:41.492668+00:00",
+  "captured_at": "2026-11-29T11:20:52.853155+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
   },
   "errors": [],
-  "execution_host": "spyroots-macbook-pro.local",
+  "execution_host": "mac.lan",
   "filters": {
     "create_if_absent": true,
     "destination": "spyroot/test-mirror-push",
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "8414b8a2250400b09e9f544f6ace909206708cfc496e66014c8f36ac1cd335e5",
+  "plan_digest": "3794eae15f89561d3e9f0b4da4a859d3438c9cd1b2493883d9c2dac38acab053",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1472244190,
+        "id": 1476540615,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 51,
+        "id": 64,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-11-25T19:25:30.372Z",
+        "last_successful_update_at": "2026-11-29T11:20:20.814Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -83,7 +83,7 @@
     "gitlab": "gitlab",
     "harbor": null,
     "kubernetes": null,
-    "selected_by": "argv:--gitlab=private"
+    "selected_by": "legacy"
   },
   "schema_version": "1.1",
   "skill": {
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "c671cac885f7177114e53e9c39b7f90381f3c0fea7e8b1b005b4f235c870cb64",
+    "digest": "de3e70cc31054567c11c667c64a9f7132f56678293f2c5316873e69a6baa6d30",
     "file_count": 331,
-    "functional_digest": "006c909ad8cb9929cc0e9d6983bcf37c9a5b5016b485e95e49e9eda1172bff65",
+    "functional_digest": "5864f3e4c4f2c2e92195f2fe2bb8547a0c1f60249e9eb0078fa51a9ea9a056b9",
     "revision": {
       "source": "installer_record",
-      "value": "b6d05f1a07859bade973ffdbcd5bdfc78afbd604",
+      "value": "32a299da6b18cb4d5bf321c9b5fb9c0ab856b906",
       "verified": true
     }
   },
@@ -107,6 +107,6 @@
     "record_count": 1
   },
   "target": "https://gitlab.dcloud.run",
-  "target_source": "user;argv:--gitlab=private",
-  "tested_revision": "b6d05f1a07859bade973ffdbcd5bdfc78afbd604"
+  "target_source": "env:CI_SKILLS_TARGET",
+  "tested_revision": "32a299da6b18cb4d5bf321c9b5fb9c0ab856b906"
 }
