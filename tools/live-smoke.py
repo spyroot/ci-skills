@@ -312,6 +312,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     arguments = build_parser().parse_args(argv)
     with interrupt_guard():
         try:
+            if (
+                arguments.command != "plan"
+                and not arguments.plan
+                and not arguments.apply
+            ):
+                raise SmokeError(
+                    "apply_required", f"{arguments.command} requires --apply"
+                )
             if arguments.command == "plan":
                 emit(
                     _offline_smoke(arguments).plan(

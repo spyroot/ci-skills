@@ -1836,55 +1836,62 @@ class LiveSmoke:
                 path = str(record["path"])
                 raw_id = int(record["id"])
                 provider = self._github if system == GITHUB_SYSTEM else self._gitlab
+                evidence = {}
                 try:
-                    if system == GITHUB_SYSTEM:
-                        evidence = self._github.delete_repository(path, raw_id)
-                    else:
-                        evidence = self._gitlab.delete_project(
-                            path, raw_id, allow_permanent=True
-                        )
-                    all_already_absent = False
-                except SmokeError as exc:
-                    if not reconcile or exc.reason not in (
-                        "repository_absent_before_delete",
-                        "project_absent_before_delete",
-                    ):
-                        ledger.cleanup[key] = {
+                    try:
+                        if system == GITHUB_SYSTEM:
+                            evidence = self._github.delete_repository(path, raw_id)
+                        else:
+                            evidence = self._gitlab.delete_project(
+                                path, raw_id, allow_permanent=True
+                            )
+                        all_already_absent = False
+                    except SmokeError as exc:
+                        if not reconcile or exc.reason not in (
+                            "repository_absent_before_delete",
+                            "project_absent_before_delete",
+                        ):
+                            raise
+                        evidence = {
+                            **provider.verify_absence(path, raw_id),
+                            "already_absent": True,
                             "mutated": False,
-                            "error": exc.reason,
-                            "detail": exc.detail,
                         }
-                        ledger.write(state_dir)
-                        errors.append(exc)
-                        continue
-                    evidence = {
-                        **provider.verify_absence(path, raw_id),
-                        "already_absent": True,
-                        "mutated": False,
-                    }
-                repeat_absence = (
-                    self._github.verify_absence(path, raw_id)
-                    if system == GITHUB_SYSTEM
-                    else self._gitlab.verify_absence(
-                        path,
-                        raw_id,
-                        deletion_path=(
-                            str(evidence["deletion_path"])
-                            if evidence.get("deletion_path")
-                            else None
-                        ),
+                    evidence["action"] = (
+                        "NO_OP" if evidence.get("already_absent") else "APPLIED"
                     )
-                )
-                evidence["action"] = (
-                    "NO_OP" if evidence.get("already_absent") else "APPLIED"
-                )
-                evidence["repeat_delete"] = {
-                    "action": "NO_OP",
-                    "mutated": False,
-                    "absent_by_path": bool(repeat_absence.get("absent_by_path")),
-                    "absent_by_id": bool(repeat_absence.get("absent_by_id")),
-                }
-                ledger.cleanup[key] = evidence
+                    ledger.cleanup[key] = evidence
+                    ledger.write(state_dir)
+                    repeat_absence = (
+                        self._github.verify_absence(path, raw_id)
+                        if system == GITHUB_SYSTEM
+                        else self._gitlab.verify_absence(
+                            path,
+                            raw_id,
+                            deletion_path=(
+                                str(evidence["deletion_path"])
+                                if evidence.get("deletion_path")
+                                else None
+                            ),
+                        )
+                    )
+                    evidence["repeat_delete"] = {
+                        "action": "NO_OP",
+                        "mutated": False,
+                        "absent_by_path": bool(repeat_absence.get("absent_by_path")),
+                        "absent_by_id": bool(repeat_absence.get("absent_by_id")),
+                    }
+                except SmokeError as exc:
+                    failure = {
+                        "mutated": False,
+                        "error": exc.reason,
+                        "detail": exc.detail,
+                    }
+                    if evidence:
+                        evidence["repeat_delete"] = failure
+                    else:
+                        ledger.cleanup[key] = failure
+                    errors.append(exc)
                 ledger.write(state_dir)
         except KeyboardInterrupt:
             ledger.write(state_dir)
