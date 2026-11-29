@@ -55,7 +55,8 @@ TD-15: runtime reliability backlog (`cli_api.py` `RequestDeadline.sub_deadline` 
 `cluster_agent/cli.py:193` uncaught `HelmError`, `gitlab_agent.py delete` `PENDING` journal reconciliation,
 `tools/qualify_agent_cleanup.py` atomic write/`--overwrite`, `access_check.py`/`event_trace` lookback bound), `#167`
 9 `live-smoke.py` safety findings, `tools/check_live_acceptance.py` `--dry-run --receipts` listing bug, orphan
-`ci-skills/lib/python/core/nvidia/README.md`, and CP4 issues `#180–#182, #184` (`#183` resolved in PR #187 `8cdc6c3`).
+`ci-skills/lib/python/core/nvidia/README.md`, and CP4 issues #180–#184. PR #187 (`8cdc6c3`) improved the error
+reported in #183. The issue remained open at `3d868ac`.
 TD-16: open live proofs (`CI15 G-005` K8s executor `PR #173`, `CI17-M1` `G-CI17-02..04` `PR #165`, `CI15 G-003` Conda
 bootstrap `PR #177`) plus unexposed `gitlab_runner.py create` flags (`paused`, `run_untagged`,
 `maximum_timeout`).

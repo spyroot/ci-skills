@@ -18,6 +18,8 @@ A successful machine read should spend its output budget on the requested data.
 - [x] REPLAY. Recorded a paired consumer-guide trial on installed revision `12ddee80`.
   See [replay results](#paired-consumer-replay).
 - [ ] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help.
+  #178 merged compact JSON help into #174’s topic branch (`917e1d3`). #174 closed before the combined
+  change reached main. Main at `3d868ac` still lacks the compact-help schema and deferred imports.
 - [ ] H2. Deliver quiet machine reads, actionable errors and the target migration procedure.
 - [ ] H3. Deliver packaged commands and native client lookup in a non-interactive shell.
 - [ ] H4. Deliver callback-backed job and pipeline reads with their existing output and exit behavior.

@@ -60,7 +60,7 @@ Completed records live in [completed/](../exec-plans/completed/); unfinished pla
 | GitLab operations | [Toolbelt][exec-toolbelt]; 6-step chain done (#161) | [Proof per block][toolbelt-gates] |
 | Lifecycle integration | [Hooks][exec-hooks]; implementation/proof pending | [G1–G4 and R1][hooks-gates] |
 | GitLab targets ([#133][i133]) | [Completed][exec-gitlab-targets]; PR #141/#142 | [Gates][gitlab-targets-gates] |
-| Low-context CI cmds | [Active][exec-low-context]; BASE/REPLAY done | [Gates][low-context-gates] |
+| Low-context CI cmds | [Active][exec-low-context]; H1 pending on main at `3d868ac` | [Gates][low-context-gates] |
 
 The [architecture index](../architecture/index.md) points to the existing design;
 [use cases](../use-cases.md) and [combos](../combos.md) map user outcomes to operations.
