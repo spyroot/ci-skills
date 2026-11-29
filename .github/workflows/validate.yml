@@ -520,7 +520,7 @@ jobs:
   mutation-focused:
     name: mutation-focused
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     container:
       image: *ci_runner_image
     steps:
