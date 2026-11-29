@@ -55,15 +55,15 @@ On a cluster that already has the package, the first call prints this and writes
 - [x] (CI16-P1) This ExecPlan, the phase document and the plan index row are written.
 - [x] (CI16-M1) Target table `[registry.<name>]`, result schema, models, the read-only resolve callbacks and
       `--live-plan` for `install` and `apply`; one live plan of each.
-      Code on branch `ci16-olm-operator`: the `registry` target table (contract, parser, template),
-      `schemas/results/olm-operator.schema.json`, `kubernetes/olm_models.py` (action/state, qualified resource
-      names, Namespace/OperatorGroup/Subscription builders), `kubernetes/olm_callbacks.py`
-      (`ResolveOperatorPackage`, `ConfirmOperatorPlan`, needs inference per DEC-CI16-15/16),
-      `kubernetes/olm_resources.py` (`ResolveShippedResource`, `alm_examples`), `kubernetes/olm_cli.py`
-      (`build_parser`, exported `install_callbacks`/`apply_callbacks`, mode policy, `OCPOperator`, `main`),
-      `bin/ocp_operator.py`, catalogue/routing/README/validate wiring and unit tests. Confirmed apply is
+      Delivered in [PR #162](https://github.com/spyroot/ci-skills/pull/162) (`ac279af`, 2026-11-22): the `registry`
+      target table (contract, parser, template), `schemas/results/olm-operator.schema.json`,
+      `kubernetes/olm_models.py` (action/state, qualified resource names, Namespace/OperatorGroup/Subscription
+      builders), `kubernetes/olm_callbacks.py` (`ResolveOperatorPackage`, `ConfirmOperatorPlan`, needs inference per
+      DEC-CI16-15/16), `kubernetes/olm_resources.py` (`ResolveShippedResource`, `alm_examples`),
+      `kubernetes/olm_cli.py` (`build_parser`, exported `install_callbacks`/`apply_callbacks`, mode policy, `OCPOperator`,
+      `main`), `bin/ocp_operator.py`, catalogue/routing/README/validate wiring and unit tests. Confirmed apply is
       rejected with `olm_apply_not_delivered_until_ci16_m2` until the writer chains land. Live proofs
-      ([evidence](../../../tests/acceptance/evidence/olm-operator/README.md)) from the installed head: the
+      ([evidence](../../../tests/acceptance/evidence/olm-operator/README.md)) from the installed head (`af6ef55`): the
       install plan reports channel `v26.7`, source `certified-operators/openshift-marketplace`, `enabled: true`
       with installed CSV `nvidia-network-operator.v26.7.1` phase `Succeeded`; the apply plan resolves the
       shipped `NicClusterPolicy` document `nic-cluster-policy` from the CSV `alm-examples`. Findings: the
@@ -221,7 +221,11 @@ Every decision below has the Governing Ref "team approval recorded with the CI16
 
 ## Outcomes & Retrospective
 
-Nothing is implemented yet. This section is filled at the end of each milestone.
+CI16-M1 is delivered in [PR #162](https://github.com/spyroot/ci-skills/pull/162) (`ac279af`): `ocp_operator.py`,
+`olm_models.py`, `olm_callbacks.py` (read-only resolve/confirm), `olm_resources.py` (resolve), `olm_cli.py`,
+`[registry.<name>]` target support, `olm-operator.schema.json`, `catalog.py`/`tools.json`, `test_olm_operator.py`
+(`G-CI16-01` M1 unit tests), and M1 live-plan evidence (`af6ef55`). `CI16-M2` through `CI16-M5` (`--apply` chains,
+`wait_field`, `ResourceSet` qualified `resource=`, references, and `G-CI16-02..04` live proofs) remain open.
 
 ## Context and Orientation
 
@@ -288,14 +292,17 @@ digest is a checksum of every byte under `ci-skills/`; the committed receipts ar
 ## Plan of Work
 
 The work adds one command with three actions, four library modules, one target table and two references. It extends
-two existing shared pieces.
+two existing shared pieces. `CI16-M1` (`[registry.<name>]`, `olm-operator.schema.json`, `olm_models.py`,
+`olm_cli.py`, `ocp_operator.py`, `catalog.py`/`tools.json`, `validate.yml` pydoclint list, and M1 resolve
+callbacks) shipped in PR #162 (`ac279af`); `CI16-M2` through `CI16-M5` (`apply`/`remove` chains, `wait_field`,
+`ResourceSet` qualified `resource=` refactor, references, and `G-CI16-02..04` live proofs) remain open.
 
-The configuration lock comes first, as `docs/PLANS.md` requires. In `ci-skills/lib/python/core/endpoints.py` add a
-table `registry` to `TARGET_CONTRACT` with the endpoint field `url`, the access fields `credential_file`,
-`username_file` and `password_file`, and `named_profiles=True`, which is the existing way to allow one named child
-table. In `ci-skills/lib/python/core/target.py` move the either-or file check out of `_parse_harbor` into a helper
-that both `_parse_harbor` and a new `_parse_registry` call. Add the commented example to `target.toml.template`. Add
-the result schema.
+The configuration lock comes first, as `docs/PLANS.md` requires (delivered in PR #162). In
+`ci-skills/lib/python/core/endpoints.py` add a table `registry` to `TARGET_CONTRACT` with the endpoint field `url`,
+the access fields `credential_file`, `username_file` and `password_file`, and `named_profiles=True`, which is the
+existing way to allow one named child table. In `ci-skills/lib/python/core/target.py` move the either-or file check
+out of `_parse_harbor` into a helper that both `_parse_harbor` and a new `_parse_registry` call. Add the commented
+example to `target.toml.template`. Add the result schema.
 
 In `ci-skills/lib/python/core/kubernetes/olm_models.py` define the action and state dataclasses, the qualified
 resource names, and the pure functions that build the Namespace, OperatorGroup and Subscription documents.
@@ -532,18 +539,18 @@ Each row is one observable outcome of the command. A `BLOCKED` row always carrie
 
 ### Refactoring
 
-REFACTOR in `ci-skills/lib/python/core/kubernetes/kubernetes.py`: extract the loop of
+REFACTOR (pending `CI16-M2`) in `ci-skills/lib/python/core/kubernetes/kubernetes.py`: extract the loop of
 `KubernetesService.wait_build` into `KubernetesService.wait_field`, which takes the qualified resource, the name, the
 namespace, a field path, the accepted values, the failed values and a deadline in seconds. `wait_build` calls it with
 its current values and keeps its build-log trace. The CSV wait and the custom resource wait call it. The shared
 service timeout stays 30 seconds per command; the deadline is a separate argument.
 
-REFACTOR in `ci-skills/lib/python/core/kubernetes/resources.py`: `ResourceSet.apply` and `ResourceSet.delete` take
-an optional `resource` argument, the qualified resource name used for reads and deletes. Existing callers pass
-nothing and keep today's behavior.
+REFACTOR (pending `CI16-M2`) in `ci-skills/lib/python/core/kubernetes/resources.py`: `ResourceSet.apply` and
+`ResourceSet.delete` take an optional `resource` argument, the qualified resource name used for reads and deletes.
+Existing callers pass nothing and keep today's behavior.
 
-REFACTOR in `ci-skills/lib/python/core/target.py`: extract the either-or credential file check from `_parse_harbor`
-into `_credential_files`, called by `_parse_harbor` and `_parse_registry`.
+REFACTOR (delivered in PR #162) in `ci-skills/lib/python/core/target.py`: extract the either-or credential file check
+from `_parse_harbor` into `_credential_files`, called by `_parse_harbor` and `_parse_registry`.
 
 The tests that cover these today must pass with no edit, before and after:
 
@@ -553,12 +560,12 @@ The tests that cover these today must pass with no edit, before and after:
 
 ### Catalog entry
 
-MODIFIED: `ci-skills/lib/python/core/catalog.py`, new key `"ocp_operator.py"` in `COMMANDS` with
-`kind: "olm_operator"`, `requires: (KUBERNETES_AUTHORITY,)`, `capabilities: ("namespaced",)`, `mutates: True`, the
-options of the interface table, and subcommands `install`, `apply` and `remove`, each with
-`result_schema: "schemas/results/olm-operator.schema.json"` and
-`references: ("OLM package install", "NVIDIA Network Operator")`. Add the command to the routing dictionary in
-`manifest()` and both display names to `PROPOSITION_REFERENCES`. Then regenerate the manifest:
+MODIFIED (M1 entry delivered in PR #162; references pending M5): `ci-skills/lib/python/core/catalog.py`, key
+`"ocp_operator.py"` in `COMMANDS` with `kind: "olm_operator"`, `requires: (KUBERNETES_AUTHORITY,)`,
+`capabilities: ("namespaced",)`, `mutates: True`, the options of the interface table, and subcommands `install`,
+`apply` and `remove`, each with `result_schema: "schemas/results/olm-operator.schema.json"`. Adding
+`references: ("OLM package install", "NVIDIA Network Operator")` to the command and `PROPOSITION_REFERENCES` remains
+pending `CI16-M5` alongside the two reference files. When updating the catalog, regenerate the manifest:
 
     conda run -n ci-skills python tools/render_manifest.py
     conda run -n ci-skills python tools/render_manifest.py --check

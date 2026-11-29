@@ -1,13 +1,16 @@
-# NOT_IMPLEMENTED: CI16 — Enable an OLM operator on OpenShift and apply its shipped resources
+# PARTIALLY_IMPLEMENTED: CI16 — Enable an OLM operator on OpenShift and apply its shipped resources
 
 - grounding: GROUNDED
-- verification: UNVERIFIED
+- verification: PARTIALLY_VERIFIED
 - planningStage: PLANNED
+- reconciled: 2026-11-29 — CI16-M1 delivered in PR #162 (ac279af) with M1 unit tests and live-plan evidence
+  (af6ef55); CI16-M2..M5 (--apply, remove, references, G-CI16-02..04) remain open.
 
 ## Authority
 
-Main at `92ce002` has the shared Kubernetes callbacks and no code for the OpenShift Operator Lifecycle Manager (OLM):
-a search of `ci-skills/` for `subscription` and `operatorgroup` returns nothing. The team requests (A1) one command
+Main at `92ce002` started without OLM code; [PR #162](https://github.com/spyroot/ci-skills/pull/162) (`ac279af`)
+delivered CI16-M1 (`ocp_operator.py --live-plan`, `[registry.<name>]`, `olm-operator.schema.json`, M1 unit tests,
+and live-plan evidence from `af6ef55`). The team requests (A1) one command
 that enables the NVIDIA Network Operator on an OpenShift cluster in any state and applies the resource the package
 ships so the operator works, (A2) the same command for any other OLM package with no code change, and (A3) an answer
 that states what is needed whenever only the caller can decide. [The capability model](../capability-model.md) and
@@ -58,11 +61,12 @@ sequenceDiagram
 
 ## Implementation Plan
 
-### NOT_IMPLEMENTED: OLM operator command
+### PARTIALLY_IMPLEMENTED: OLM operator command
 
-Proposed `ci-skills/bin/ocp_operator.py` with the actions `install`, `apply` and `remove`. Library code goes in
-`ci-skills/lib/python/core/kubernetes/olm_models.py`, `olm_callbacks.py`, `olm_resources.py` and `olm_cli.py`, and is
-generic over package, namespace and kind. It reuses `K8SAuth`, `KubernetesService` and `ResourceSet`.
+`ci-skills/bin/ocp_operator.py` and `ci-skills/lib/python/core/kubernetes/olm_{models,callbacks,resources,cli}.py`
+shipped in `PR #162` (`ac279af`) for `--live-plan` (`install` and `apply` read-only resolve); `--apply` and `remove`
+chains remain gated with `olm_apply_not_delivered_until_ci16_m2` until `CI16-M2..M4`. Generic over package, namespace
+and kind; reuses `K8SAuth`, `KubernetesService` and `ResourceSet`.
 
 | Step | Action | What it creates | Needed for a working operator |
 | --- | --- | --- | --- |
@@ -76,15 +80,13 @@ states the need and stops.
 
 ### Contracts and open decisions
 
-Declare the command in `core/catalog.py`, regenerate `ci-skills/tools.json`, and add the result schema
-`ci-skills/schemas/results/olm-operator.schema.json`. The phase adds one target table, `[registry.<name>]`, with the
-keys and rules of `[harbor]`, declared in `TARGET_CONTRACT`. Two references are registered: "OLM package install"
-and "NVIDIA Network Operator".
+`PR #162` (`ac279af`) registered `ocp_operator.py` in `core/catalog.py` / `ci-skills/tools.json`, added
+`ci-skills/schemas/results/olm-operator.schema.json`, and added `[registry.<name>]` to `TARGET_CONTRACT` (with the
+keys and rules of `[harbor]`). Two references remain pending `CI16-M5`: "OLM package install" (`olm-package.md`) and
+"NVIDIA Network Operator" (`nvidia-network-operator.md`).
 
-Open until the live install step runs: whether the shipped `NicClusterPolicy` reaches `status.state: ready`,
-whether its driver image needs a registry login, and which policy name the operator accepts. Open before coding:
-whether the endpoint gate accepts a named table under `registry`; the contract already supports one named child
-through `named_profiles`.
+Open until the live install/apply steps (`CI16-M2`/`M3`) run: whether the shipped `NicClusterPolicy` reaches
+`status.state: ready`, whether its driver image needs a registry login, and which policy name the operator accepts.
 
 ## PR Order
 
@@ -92,11 +94,11 @@ Planning PR IDs are not forge PR numbers.
 
 | PR / wave | Coherent deliverable | Dependency |
 | --- | --- | --- |
-| PR-001 / W-001 | This phase document, the ExecPlan and the index row | none |
-| PR-002 / W-002 | Target table, schema, models, resolve callbacks, `--live-plan` (CI16-M1) | PR-001 |
-| PR-003 / W-003 | `install` chain, qualified names, wait refactor, catalog entry (CI16-M2) | PR-002 |
-| PR-004 / W-004 | `apply` and `remove` chains, registry Secret callback (CI16-M3, CI16-M4) | PR-003 |
-| PR-005 / W-005 | Two references with the golden path, evidence and receipts (CI16-M5) | PR-004 |
+| PR-001 / W-001 | Delivered: phase document, ExecPlan and index row | none |
+| PR-002 / W-002 | Delivered (`PR #162` `ac279af`): M1 target, schema, `--live-plan` | PR-001 |
+| PR-003 / W-003 | Open (CI16-M2): `install` chain, qualified names, `wait_field` | PR-002 |
+| PR-004 / W-004 | Open (CI16-M3/M4): `apply`/`remove` chains, registry Secret | PR-003 |
+| PR-005 / W-005 | Open (CI16-M5): two references, golden path, evidence, receipts | PR-004 |
 
 ## Gates
 

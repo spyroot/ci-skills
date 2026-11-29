@@ -599,7 +599,7 @@ destination, install-recovery and offline-help cases, observable queue progress,
 [ref]: ../../phases/CI09-REFERENCE.md
 [tools]: ../../phases/CI11-TOOLS.md
 [study]: ../../2026-11-21/consumer-context-load.md
-[targets]: gitlab-private-public-targets.md
+[targets]: ../completed/gitlab-private-public-targets.md
 [contribution]: ../../contribution_guide.md
 [command-schema]: ../../../schemas/command-contract.schema.json
 [workflow]: ../../../.github/workflows/validate.yml

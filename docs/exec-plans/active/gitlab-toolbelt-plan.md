@@ -23,9 +23,15 @@ review checkpoint. Code, tests, manifest, result shape, and user instructions la
 - [x] Blocks 1–6: installed access, milestone, issue, wiki, assignment and runner-record receipts are linked below.
 - [x] Block 7: installed manager deployment, identical-deploy NO_OP, linked real Podman consumer and cleanup
   are recorded in the [runner-manager evidence](../../../tests/acceptance/evidence/runner-manager/README.md).
-- [ ] Establish the six linked rows for the complete toolbox/Harbor/runner/job chain; the standalone manager proof
-  does not establish that combined chain.
-- [ ] Close or explicitly record paused, locked, run-untagged and maximum-timeout configuration gaps.
+- [x] Establish the six linked rows for the complete toolbox/Harbor/runner/job chain: delivered in
+  [PR #161](https://github.com/spyroot/ci-skills/pull/161) (`1ad150e`) at installed head `96602b5`
+  ([CI13 completed plan](../completed/ci13-image-build-readiness.md#progress),
+  [chain receipt](../../../tests/acceptance/evidence/image-build-chain/96602b5/chain-receipt.json),
+  [runner read-back](../../../tests/acceptance/evidence/image-build-chain/96602b5/runner-readback.json),
+  [consumer job](../../../tests/acceptance/evidence/image-build-chain/96602b5/consumer-job.json)).
+- [x] Record remaining runner configuration gaps: `bind-project` (`locked`) and `list --filter paused|active`
+  (`paused` read/filter) exist in `gitlab_runner.py`, while `paused` toggle on create, `run-untagged`, and
+  `maximum-timeout` remain explicitly recorded open gaps (tracked in [tech-debt-tracker](../tech-debt-tracker.md)).
 
 ## Surprises & Discoveries
 
@@ -42,9 +48,11 @@ Governing references: the delivery blocks and runner-manager evidence below.
 
 ## Outcomes & Retrospective
 
-Blocks 1–6 and the standalone block-7 manager/consumer path are delivered within their recorded receipt scope.
-Next: establish the remaining linked six-step proof and record the remaining configuration gaps. This plan stays
-active until those remaining outcomes have evidence; historical receipts are not new-candidate executions.
+Blocks 1–6, the standalone block-7 manager/consumer path, and the complete six-step chain/consumer-job proof
+([PR #161](https://github.com/spyroot/ci-skills/pull/161), `1ad150e` at `96602b5`) are delivered within their recorded
+receipt scope. Remaining unexposed `gitlab_runner.py create` options (`paused` toggle, `run_untagged`,
+`maximum_timeout`) are explicitly recorded in [tech-debt-tracker](../tech-debt-tracker.md). Historical receipts are not
+new-candidate executions.
 
 ## Context and Orientation
 
@@ -159,10 +167,10 @@ The suggested API mapping follows GitLab's project
 contracts. The legacy registration-token `POST /runners` route is not the
 creation target.
 
-### 7. Runner registration and test job: delivered proof and remaining chain
+### 7. Runner registration and test job: delivered proof and open options
 
-The installed manager and real Podman consumer are delivered as recorded above. The remaining combined proof
-below must link all six steps; the manager evidence alone does not establish it.
+The installed manager, real Podman consumer, and six-step toolbox/Harbor/runner/job chain are delivered
+([PR #161](https://github.com/spyroot/ci-skills/pull/161), `1ad150e` at `96602b5`, see Progress links above).
 
 `gitlab_runner.py create` proves that a record exists. The paired proof is a
 runner manager that uses the one-time token and a job that runs on it, and
@@ -192,9 +200,9 @@ ID; that read-back is the evidence, not the deployment. Step 6 removes the
 deployment through `gitlab_runner_manager.py delete`, which composes the shared
 `DeleteRunner` callback, and the runner record through `gitlab_runner.py delete`,
 which has the APPLIED and NO_OP
-receipts. Configuration the create command does
-not accept today, such as paused, locked, run-untagged, and
-maximum timeout, is a gap this block closes or records.
+receipts. Configuration options `gitlab_runner.py create` does not accept today — `paused` (create/toggle;
+`list --filter paused|active` reads it), `run_untagged`, and `maximum_timeout` (`bind-project` covers `locked`) — are
+explicitly recorded here and tracked in [tech-debt-tracker](../tech-debt-tracker.md).
 
 ## Concrete Steps
 
