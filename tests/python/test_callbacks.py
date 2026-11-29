@@ -454,6 +454,27 @@ def test_linux_installer_preserves_url_path_suffix(url: str, suffix: str) -> Non
     assert url in operation
 
 
+def test_conda_bootstraps_only_when_missing_with_checksum_verified_installer() -> None:
+    """Keep the installed Conda path and bootstrap plain Debian/Ubuntu on demand.
+
+    :returns: None after verifying the generated installer and command order.
+    """
+    conda = TOOLBOX.CondaInput(content=b"name: unit\n", prefix=None, channels=())
+    _, instruction = conda._render()
+    lines = [line.strip() for line in instruction.splitlines()]
+
+    assert lines[1].startswith("if ! command -v conda ")
+    assert "debian|ubuntu)" in instruction
+    assert 'case "$(dpkg --print-architecture)" in' in instruction
+    for architecture, asset_architecture, digest in TOOLBOX.MINIFORGE_ARCHIVES:
+        installer = next(line for line in lines if line.startswith(f"{architecture}) "))
+        assert f"Linux-{asset_architecture}.sh" in installer
+        assert digest in installer
+        assert installer.index("sha256sum -c -") < installer.index("bash /tmp/")
+    assert "Unsupported architecture for Conda bootstrap" in instruction
+    assert lines[-1].endswith(f"conda env create --file {TOOLBOX.CONDA_PATH}")
+
+
 def test_conda_render_scopes_channels_without_unsupported_create_options() -> None:
     """Conda channels use its supported process environment, not create args.
     :returns: None; assertions in the body validate the regression.
