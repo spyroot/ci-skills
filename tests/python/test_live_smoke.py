@@ -1183,31 +1183,57 @@ def test_sigterm_handler_persists_ledger_emits_blocked_json_and_restores_handler
     assert errors == []
 
 
+@pytest.mark.parametrize("failure_stage", ("delete", "reconcile", "repeat"))
 def test_cleanup_attempts_all_objects_when_one_delete_fails(
     smoke: tuple[live_smoke.LiveSmoke, FakeGitHub, FakeGitLab],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
 ) -> None:
-    """Finding 4: multi-object cleanup continues after one failure and records both."""
+    """Continue cleanup after a failed delete or absence check and retain evidence."""
     session, github_fake, gitlab_fake = smoke
-    _apply(session, "ci14", "mirror", "run1", tmp_path)
+    opened = _apply(session, "ci14", "mirror", "run1", tmp_path)
+    if failure_stage == "reconcile":
+        repository = opened.objects["github"]
+        del github_fake.repositories[str(repository["path"])]
+        del github_fake.by_id[int(repository["id"])]
     transport = live_smoke._urlopen
+    absence_reads = 0
 
-    def fail_github_delete(request: object, timeout_seconds: float) -> object:
+    def fail_github_cleanup(request: object, timeout_seconds: float) -> object:
+        nonlocal absence_reads
         url = urllib.parse.urlsplit(request.full_url)
-        if url.netloc == GITHUB_HOST and request.get_method() == "DELETE":
-            raise FakeHTTPError(500, b'{"message": "boom"}', {})
+        if url.netloc == GITHUB_HOST:
+            if failure_stage == "delete" and request.get_method() == "DELETE":
+                raise FakeHTTPError(500, b'{"message": "boom"}', {})
+            if url.path.startswith("/repositories/") and request.get_method() == "GET":
+                absence_reads += 1
+                if failure_stage == "reconcile" or (
+                    # The initial absence proof checks by native ID twice.
+                    failure_stage == "repeat" and absence_reads == 3
+                ):
+                    if failure_stage == "repeat":
+                        stored = live_smoke.SmokeLedger.read(tmp_path, "run1")
+                        assert stored.cleanup["github"]["absent_by_id"] is True
+                    raise FakeHTTPError(500, b'{"message": "boom"}', {})
         return transport(request, timeout_seconds)
 
     with monkeypatch.context() as fail_ctx:
-        fail_ctx.setattr(live_smoke, "_urlopen", fail_github_delete)
+        fail_ctx.setattr(live_smoke, "_urlopen", fail_github_cleanup)
         with pytest.raises(live_smoke.SmokeError, match="unexpected_status_500"):
-            _cleanup(session, tmp_path, "run1")
+            _cleanup(session, tmp_path, "run1", reconcile=failure_stage == "reconcile")
+
     ledger = live_smoke.SmokeLedger.read(tmp_path, "run1")
     assert ledger.status == live_smoke.LEDGER_STATUS_OPEN
-    assert ledger.cleanup["github"]["error"] == "unexpected_status_500"
+    github_evidence = ledger.cleanup["github"]
+    if failure_stage == "repeat":
+        assert github_evidence["action"] == "APPLIED"
+        assert github_evidence["absent_by_id"] is True
+        assert github_evidence["repeat_delete"]["error"] == "unexpected_status_500"
+    else:
+        assert github_evidence["error"] == "unexpected_status_500"
     assert ledger.cleanup["gitlab"]["absent_by_id"] is True
-    assert github_fake.repositories
+    assert bool(github_fake.repositories) == (failure_stage == "delete")
     assert gitlab_fake.projects == {}
 
 
@@ -1352,6 +1378,30 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
     monkeypatch.setenv("GH_TOKEN", "dummy-gh")
     monkeypatch.setenv("GITLAB_TOKEN", "dummy-gl")
 
+    def assert_apply_required(command: str, *options: str) -> None:
+        transport_calls = len(calls)
+        with monkeypatch.context() as guard:
+            guard.setattr(
+                cli, "build_smoke", lambda _: pytest.fail("opened live session")
+            )
+            assert (
+                cli.main(
+                    [
+                        "--gitlab-url",
+                        f"https://{GITLAB_HOST}",
+                        "--state-dir",
+                        str(tmp_path),
+                        command,
+                        "--run-id",
+                        "runp1",
+                        *options,
+                    ]
+                )
+                == 2
+            )
+        assert "apply_required" in capsys.readouterr().err
+        assert len(calls) == transport_calls
+
     # 1. Missing --confirm-plan fails closed with zero HTTP calls
     assert (
         cli.main(
@@ -1397,6 +1447,17 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
     )
     plan_doc = json.loads(capsys.readouterr().out)
     assert calls == []
+    assert_apply_required(
+        "apply",
+        "--phase",
+        "ci14",
+        "--case",
+        "mirror",
+        "--confirm-plan",
+        plan_doc["plan_digest"],
+    )
+    assert not github_fake.repositories and not gitlab_fake.projects
+    assert not (tmp_path / "runp1.json").exists()
 
     # 3. Wrong --confirm-plan fails closed with zero mutations
     assert (
@@ -1482,6 +1543,8 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         == 0
     )
     cleanup_plan_doc = json.loads(capsys.readouterr().out)
+    assert_apply_required("cleanup", "--confirm-plan", cleanup_plan_doc["plan_digest"])
+    assert github_fake.repositories and gitlab_fake.projects
     assert (
         cli.main(
             [
