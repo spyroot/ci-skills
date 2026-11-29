@@ -214,9 +214,9 @@ def _installation_recovery(record: RecoveryRecord, namespace: str) -> bool:
     :returns: Whether public delete must use installation-only resource bounds.
     """
     state = record.document.get("state")
-    if state == InstallationRecoveryState.PENDING:
+    if InstallationRecoveryState.PENDING.matches(state):
         return True
-    if state != InstallationRecoveryState.DELETING:
+    if not InstallationRecoveryState.DELETING.matches(state):
         return False
     try:
         _original_resources(record.document, namespace, installation_only=True)
@@ -486,7 +486,7 @@ def _read_delete(
     document = record.document
     scope = selection.scope
     state = document.get("state")
-    resume = state == InstallationRecoveryState.DELETING
+    resume = InstallationRecoveryState.DELETING.matches(state)
     allowed = (
         (InstallationRecoveryState.PENDING, InstallationRecoveryState.DELETING)
         if installation_only

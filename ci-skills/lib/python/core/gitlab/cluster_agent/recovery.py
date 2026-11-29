@@ -154,7 +154,7 @@ class AgentRecoveryStore:
     def _initial(document: JSONObject) -> bool:
         created = json_object(document["created"])
         return (
-            document["state"] == InstallationRecoveryState.PENDING
+            InstallationRecoveryState.PENDING.matches(document["state"])
             and document[_RECORD_UID] is None
             and all(document[key] is None for key in _NATIVE_IDS)
             and created["ownership_record"] is True

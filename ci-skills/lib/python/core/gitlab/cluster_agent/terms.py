@@ -24,6 +24,14 @@ class InstallationRecoveryState(StrEnum):
     PENDING = "PENDING"
     DELETING = "DELETING"
 
+    def matches(self, state: object) -> bool:
+        """Compare the member with a value from the persisted Agent journal.
+
+        :param state: The journal state read from its JSON document.
+        :returns: Whether the value is this exact persisted state.
+        """
+        return state == self.value
+
 
 # State of an owned resource row or of the Agent token.
 PRESENT: Final = "PRESENT"
