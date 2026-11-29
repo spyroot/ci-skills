@@ -70,6 +70,33 @@ CONDA_NAME: Final = "conda-environment.yml"
 DOCTOR_PATH: Final = "/usr/local/bin/toolbox-doctor"
 SPEC_PATH: Final = "/opt/ci-skills/toolbox-spec.json"
 CONDA_PATH: Final = "/opt/ci-skills/conda-environment.yml"
+CONDA_INSTALL_ROOT: Final = "/opt/ci-skills/miniforge"
+MINIFORGE_VERSION: Final = "26.9.4-2"
+MINIFORGE_RELEASE_URL: Final = (
+    "https://github.com/conda-forge/miniforge/releases/download"
+)
+MINIFORGE_ARCHIVES: Final = (
+    (
+        "amd64",
+        "x86_64",
+        "bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf",
+    ),
+    (
+        "arm64",
+        "aarch64",
+        "1adf18b530e4ffb00886ce6d5bd2eb1fa6311d2f14709b13bd154d8cd98d94c8",
+    ),
+    (
+        "ppc64el",
+        "ppc64le",
+        "1d9196e4e5660aebca038d1eb95992ea9cc80889708a9b709df0d1ed7ca058ed",
+    ),
+    (
+        "riscv64",
+        "riscv64",
+        "233934f432b38e6e677fde7e6db6093571cc68885eabc75e2b690e47485d505a",
+    ),
+)
 NONROOT_UID: Final = 1001
 BUILD_HISTORY_LIMIT: Final = 2
 HASH_SEPARATOR: Final = b"\0"
@@ -174,8 +201,9 @@ class CondaInput:
         return (
             f"COPY {CONDA_NAME} {CONDA_PATH}",
             "RUN set -eu; \\\n"
-            "    command -v conda >/dev/null 2>&1; \\\n"
-            f"    {CONDA_CHANNELS_ENV}={channels} "
+            + _conda_bootstrap()
+            + "    command -v conda >/dev/null 2>&1; \\\n"
+            + f"    {CONDA_CHANNELS_ENV}={channels} "
             f"{CONDA_DEFAULT_CHANNELS_ENV}={channels} "
             f"conda env create --file {shlex.quote(CONDA_PATH)} {arguments}".rstrip(),
         )
@@ -421,6 +449,7 @@ class ToolboxSpec:
         )
         if self.conda is not None:
             lines.extend(self.conda._render())
+            lines.append(f'ENV PATH="${{PATH}}:{CONDA_INSTALL_ROOT}/bin"')
         lines.append(self._ownership_instruction())
         lines.extend(
             (
@@ -1040,6 +1069,48 @@ class BuildToolbox(K8SCallback[BuildAction]):
         self.state.build_result = result
         self.state.source_image = action.candidate_repository + "@" + digest
         return result.public()
+
+
+def _conda_bootstrap() -> str:
+    """Render the pinned installer fallback for apt-based toolbox images.
+
+    :returns: Shell fragment that installs Conda only when dependencies left it absent.
+    """
+    artifact = "/tmp/ci-skills-miniforge.sh"
+    installers = []
+    for architecture, release_architecture, digest in MINIFORGE_ARCHIVES:
+        name = f"Miniforge3-{MINIFORGE_VERSION}-Linux-{release_architecture}.sh"
+        install = LinuxInstall.from_document(
+            {
+                "method": "installer",
+                "url": f"{MINIFORGE_RELEASE_URL}/{MINIFORGE_VERSION}/{name}",
+                "sha256": digest,
+                "interpreter": "bash",
+                "args": ["-b", "-p", CONDA_INSTALL_ROOT],
+            }
+        )
+        download = install.download_operation(artifact)
+        command = install.install_operation(artifact)
+        installers.append(f"          {architecture}) {download}; {command} ;; \\\n")
+    packages = package_install_operation(
+        ("bash", "bzip2", "ca-certificates", "curl"), ()
+    )
+    return (
+        "    if ! command -v conda >/dev/null 2>&1; then \\\n"
+        "        . /etc/os-release; \\\n"
+        '        case "${ID:-}" in \\\n'
+        "          debian|ubuntu) ;; \\\n"
+        "          *) echo 'Conda bootstrap requires Debian or Ubuntu' >&2; exit 127 ;; \\\n"
+        "        esac; \\\n"
+        f"        {packages}; \\\n"
+        '        case "$(dpkg --print-architecture)" in \\\n'
+        + "".join(installers)
+        + "          *) echo 'Unsupported architecture for Conda bootstrap' >&2; exit 127 ;; \\\n"
+        "        esac; \\\n"
+        f"        rm -f {artifact}; \\\n"
+        f'        export PATH="${{PATH}}:{CONDA_INSTALL_ROOT}/bin"; \\\n'
+        "    fi; \\\n"
+    )
 
 
 def _dependency_instruction(dependency: Dependency, index: int) -> Optional[str]:
