@@ -94,6 +94,7 @@ STATUS_BLOCKED: Final = "BLOCKED"
 ACTION_APPLIED: Final = "APPLIED"
 ACTION_NO_OP: Final = "NO_OP"
 
+REASON_APPLY_REQUIRED: Final = "apply_required"
 REASON_CONFIRM_PLAN_REQUIRED: Final = "confirm_plan_required"
 REASON_CONFIRM_PLAN_MISMATCH: Final = "confirm_plan_mismatch"
 REASON_CONFLICTING_MODE_FLAGS: Final = "conflicting_mode_flags"
@@ -1076,14 +1077,14 @@ class GitLabSmoke:
         if by_path is None and by_id is None:
             return None
         if by_path is not None and by_path.get("id") != expected_id:
-            raise SmokeError("identity_changed", full_path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
         if by_id is None or by_id.get("id") != expected_id:
-            raise SmokeError("identity_changed", full_path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
         actual_path = by_id.get("path_with_namespace")
         if actual_path == full_path and by_path is not None:
             if by_path.get("path_with_namespace") == full_path:
                 return by_id
-            raise SmokeError("identity_changed", full_path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
         if (
             allow_marked
             and by_id.get("marked_for_deletion_on")
@@ -1104,7 +1105,7 @@ class GitLabSmoke:
                 return by_id
         if by_path is None:
             raise SmokeError("project_absence_unproven", full_path)
-        raise SmokeError("identity_changed", full_path)
+        raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
 
     def verify_absence(
         self, full_path: str, expected_id: int, *, deletion_path: Optional[str] = None
@@ -2136,7 +2137,8 @@ class LiveSmoke:
         _require_confirmed_plan(
             _plan_digest(plan_body), confirm_plan, run_id, "cleanup"
         )
-        assert ledger.github_owner is not None
+        if ledger.github_owner is None:
+            raise SmokeError(REASON_GITHUB_OWNER_MISMATCH, "missing")
         self._github.require_owner(ledger.github_owner)
         if repeat_noop and ledger.status == LEDGER_STATUS_CLOSED:
             return self._repeat_closed_cleanup(ledger, state_dir)

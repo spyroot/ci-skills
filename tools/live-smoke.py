@@ -73,6 +73,7 @@ sys.path.insert(0, str(TOOLS))
 runpy.run_path(str(TOOLS.parent / "ci-skills" / "bin" / "_bootstrap.py"))
 
 from lib.python.core.target import TargetError, load_gitlab_target
+from skillkit.cli_help import HelpSpec, OrderedHelpArgumentParser
 from skillkit.live_smoke import (
     DEFAULT_GITHUB_OWNER,
     DEFAULT_GITHUB_TOKEN_FILE,
@@ -82,6 +83,7 @@ from skillkit.live_smoke import (
     GITHUB_TOKEN_VARIABLES,
     GITLAB_SYSTEM,
     GITLAB_TOKEN_VARIABLES,
+    REASON_APPLY_REQUIRED,
     REASON_CONFIRM_PLAN_REQUIRED,
     REASON_CONFLICTING_MODE_FLAGS,
     REASON_INTERRUPTED,
@@ -103,9 +105,126 @@ DEFAULT_TARGET_FILE: Final = Path("~/.ci-skills/target.toml").expanduser()
 DEFAULT_STATE_DIR: Final = Path(".internal/scratch/live-smoke")
 USER_AGENT: Final = "ci-skills-live-smoke"
 GITHUB_API_VERSION: Final = "2022-11-28"
+GLOBAL_OPTIONS_NOTE: Final = (
+    "Global options (--owner, --group, --state-dir, --github-token-file, "
+    "--gitlab-token-file, --target-file, --gitlab-url) precede the subcommand."
+)
+TOP_HELP_SPEC: Final = HelpSpec(
+    summary="Run one deterministic live smoke fixture lifecycle across GitHub and GitLab.",
+    description=(
+        "Enforces read-only planning (--plan) before explicit mutation "
+        "(--apply --confirm-plan DIGEST) across GitHub and GitLab smoke "
+        "fixtures, persists same-run ownership ledgers, and handles "
+        "SIGINT/SIGTERM with structured BLOCKED JSON."
+    ),
+    examples=(
+        (
+            "Preview deterministic fixture names and plan_digest offline",
+            "live-smoke.py plan --phase ci14 --case mirror --run-id r1",
+        ),
+        (
+            "Preview apply plan without mutating either provider",
+            "live-smoke.py apply --phase ci14 --case mirror --run-id r1 --plan",
+        ),
+        (
+            "Create fixtures after confirming the previewed digest",
+            "live-smoke.py apply --phase ci14 --case mirror --run-id r1 "
+            "--apply --confirm-plan <digest>",
+        ),
+        (
+            "Re-verify closed fixture absence with zero DELETE calls",
+            "live-smoke.py cleanup --run-id r1 --apply --repeat --confirm-plan <digest>",
+        ),
+    ),
+    output_modes=(
+        (
+            "json",
+            "Pretty-printed JSON plan, ledger, cleanup evidence, or BLOCKED record on stdout",
+        ),
+    ),
+    exit_codes=(
+        (0, "Plan, apply, or cleanup completed successfully"),
+        (2, "Missing --apply, confirmation mismatch, provider failure, or signal interrupt"),
+    ),
+)
+PLAN_HELP_SPEC: Final = HelpSpec(
+    summary="Print the deterministic fixture plan without contacting providers.",
+    description=f"Computes deterministic GitHub and GitLab fixture names and plan_digest offline. {GLOBAL_OPTIONS_NOTE}",
+    examples=(
+        (
+            "Compute deterministic plan_digest without a run ID",
+            "live-smoke.py plan --phase ci14 --case mirror",
+        ),
+        (
+            "Compute plan_digest bound to an explicit run ID",
+            "live-smoke.py plan --phase ci14 --case mirror --run-id r1",
+        ),
+    ),
+    output_modes=(
+        ("json", "Pretty-printed JSON plan containing plan_digest on stdout"),
+    ),
+    exit_codes=(
+        (0, "Plan generated successfully"),
+        (2, "Invalid fixture segment or name length"),
+    ),
+)
+APPLY_HELP_SPEC: Final = HelpSpec(
+    summary="Preview or create the smoke fixture set on GitHub and GitLab.",
+    description=(
+        "Requires --plan for read-only preview or both --apply and "
+        f"--confirm-plan DIGEST to create fixtures. {GLOBAL_OPTIONS_NOTE}"
+    ),
+    examples=(
+        (
+            "Preview the apply plan without mutating providers",
+            "live-smoke.py apply --phase ci14 --case mirror --run-id r1 --plan",
+        ),
+        (
+            "Create both fixtures using the previewed plan_digest",
+            "live-smoke.py apply --phase ci14 --case mirror --run-id r1 "
+            "--apply --confirm-plan <digest>",
+        ),
+    ),
+    output_modes=(
+        ("json", "Pretty-printed JSON plan, open ledger, or BLOCKED record on stdout"),
+    ),
+    exit_codes=(
+        (0, "Plan printed or fixtures created and recorded in ledger"),
+        (2, "Missing --apply/--confirm-plan, confirmation mismatch, or provider failure"),
+    ),
+)
+CLEANUP_HELP_SPEC: Final = HelpSpec(
+    summary="Preview or execute same-run smoke fixture deletion and absence proof.",
+    description=(
+        "Requires --plan for read-only cleanup planning or both --apply and "
+        "--confirm-plan DIGEST to delete recorded native IDs and prove absence. "
+        f"{GLOBAL_OPTIONS_NOTE}"
+    ),
+    examples=(
+        (
+            "Preview cleanup plan bound to the saved ledger",
+            "live-smoke.py cleanup --run-id r1 --plan",
+        ),
+        (
+            "Delete confirmed fixtures and prove absence",
+            "live-smoke.py cleanup --run-id r1 --apply --confirm-plan <digest>",
+        ),
+        (
+            "Re-verify closed ledger absence as NO_OP without DELETE calls",
+            "live-smoke.py cleanup --run-id r1 --apply --repeat --confirm-plan <digest>",
+        ),
+    ),
+    output_modes=(
+        ("json", "Pretty-printed JSON cleanup plan, closed ledger, or BLOCKED record on stdout"),
+    ),
+    exit_codes=(
+        (0, "Cleanup plan printed or fixture absence verified"),
+        (2, "Missing --apply/--confirm-plan, identity mismatch, or absence failure"),
+    ),
+)
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser() -> OrderedHelpArgumentParser:
     """Build the argument parser shared by every entry point.
 
     Exposes explicit ``--plan``, ``--apply``, ``--confirm-plan``, and
@@ -114,22 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     :returns: Parser with the plan, apply and cleanup subcommands.
     """
-    parser = argparse.ArgumentParser(
-        description="Deterministic live smoke fixture lifecycle.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Examples:\n"
-            "  Preview fixture names and plan_digest offline:\n"
-            "    live-smoke.py plan --phase ci14 --case mirror --run-id r1\n"
-            "  Create fixtures after confirming the previewed digest:\n"
-            "    live-smoke.py apply --phase ci14 --case mirror --run-id r1 "
-            "--apply --confirm-plan <digest>\n"
-            "  Re-verify closed fixture absence with zero DELETE calls:\n"
-            "    live-smoke.py cleanup --run-id r1 --apply --repeat "
-            "--confirm-plan <digest>\n\n"
-            "Output modes:\n"
-            "  json  Pretty-printed JSON plan, ledger, or BLOCKED interrupt record on stdout"
-        ),
+    parser = OrderedHelpArgumentParser(
+        description=TOP_HELP_SPEC.summary,
+        help_spec=TOP_HELP_SPEC,
     )
     parser.add_argument(
         "--owner",
@@ -183,10 +289,18 @@ def build_parser() -> argparse.ArgumentParser:
             help="Run identifier; required for apply, optional for plan.",
         )
 
-    plan_parser = subparsers.add_parser("plan", help="Print the fixture plan.")
+    plan_parser = subparsers.add_parser(
+        "plan",
+        help="Print the fixture plan.",
+        help_spec=PLAN_HELP_SPEC,
+    )
     add_fixture_arguments(plan_parser)
 
-    apply_parser = subparsers.add_parser("apply", help="Create the fixture set.")
+    apply_parser = subparsers.add_parser(
+        "apply",
+        help="Create the fixture set.",
+        help_spec=APPLY_HELP_SPEC,
+    )
     add_fixture_arguments(apply_parser)
     apply_parser.add_argument(
         "--plan",
@@ -205,7 +319,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exact plan_digest from --plan required before mutating.",
     )
 
-    cleanup_parser = subparsers.add_parser("cleanup", help="Delete the fixture set.")
+    cleanup_parser = subparsers.add_parser(
+        "cleanup",
+        help="Delete the fixture set.",
+        help_spec=CLEANUP_HELP_SPEC,
+    )
     cleanup_parser.add_argument("--run-id", required=True, help="Run to close.")
     cleanup_parser.add_argument(
         "--reconcile",
@@ -414,6 +532,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                     )
                     return 0
+                if not arguments.apply:
+                    raise SmokeError(
+                        REASON_APPLY_REQUIRED,
+                        "apply requires --apply with --confirm-plan",
+                    )
                 if not arguments.run_id:
                     raise SmokeError(REASON_RUN_ID_REQUIRED, "apply needs --run-id")
                 if not arguments.confirm_plan:
@@ -456,6 +579,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     )
                 )
                 return 0
+            if not arguments.apply:
+                raise SmokeError(
+                    REASON_APPLY_REQUIRED,
+                    "cleanup requires --apply with --confirm-plan",
+                )
             if not arguments.confirm_plan:
                 raise SmokeError(
                     REASON_CONFIRM_PLAN_REQUIRED, "cleanup requires --confirm-plan"
@@ -487,6 +615,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"{REASON_INTERRUPTED}: {signal_name}", file=sys.stderr)
             return 2
         except SmokeError as exc:
+            emit(
+                {
+                    "status": STATUS_BLOCKED,
+                    "reason": exc.reason,
+                    "detail": exc.detail,
+                    "command": arguments.command,
+                    "run_id": getattr(arguments, "run_id", "") or None,
+                }
+            )
             print(
                 f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason,
                 file=sys.stderr,
