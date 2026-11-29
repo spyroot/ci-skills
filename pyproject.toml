@@ -81,6 +81,10 @@ shared_paths = [
 ]
 "tests/python/test_gitlab_agent_delete.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/delete.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/terms.py",
+]
+"tests/python/test_gitlab_agent_recovery.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/recovery.py",
 ]
 "tests/python/test_gitlab_agent_ci_access.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access.py",
