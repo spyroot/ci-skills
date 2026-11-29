@@ -14,6 +14,19 @@ The whole-package checksum remains evidence of the original installed package;
 documentation-only changes may alter that checksum without changing runtime
 behavior. The receipt keeps its original source revision and package identity.
 
+To uphold the Prove-Once invariant without re-running costly live cluster and
+GitLab checks for unrelated commits, this verifier pairs whole-package
+``functional_digest`` with fail-closed per-capability closure carry-forward
+(``capability_digest``): ``functional_digest`` hashes all of
+``ci-skills/{bin,lib,schemas}`` globally, so editing one command would
+otherwise invalidate all already-proven capabilities. Static AST closure
+resolution (walking ``bin/`` entrypoints, runtime ``lib/`` imports while
+skipping ``if TYPE_CHECKING:`` type-only edges, referenced non-Python ``lib/``
+assets, and transitive ``$ref`` JSON schemas) isolates each capability's true
+runtime footprint so unchanged capabilities carry forward across verified git
+revisions ``R`` while failing closed on even a 1-byte closure change, an
+unreachable revision, or tampered provenance.
+
 The initial access receipts hold the selected targets and API-read identities.
 Later operation receipts are compared with that setup; no checked-in environment
 or identity values are a second authority.
@@ -376,10 +389,19 @@ _SCRIPT_TO_CAPABILITY: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 _SCHEMA_REF_RE: Final = re.compile(r"(?:schemas/)?[A-Za-z0-9_./-]+\.schema\.json")
+CAPABILITY_UNKNOWN: Final = "capability_unknown"
+CARRY_FORWARD_SOURCE_UNAVAILABLE: Final = "carry_forward_source_unavailable"
+RECORDED_FUNCTIONAL_DIGEST_MISMATCH: Final = "recorded_functional_digest_mismatch"
+CAPABILITY_DIGEST_MISMATCH: Final = "capability_digest_mismatch"
+MIXED_TESTED_REVISIONS: Final = "mixed_tested_revisions"
 
 
 def _receipt_capability(receipt: JSONObject) -> Optional[str]:
-    """Return the canonical capability key for a receipt, or None if unknown.
+    """Map a receipt's ``kind`` to its canonical capability key, or ``None``.
+
+    Carry-forward must bind each receipt to its declared capability closure so
+    an unknown or mismatched receipt kind cannot silently reuse another
+    capability's digest.
 
     :param receipt: Parsed receipt document carrying a ``kind`` field.
     :returns: Canonical capability identifier in ``CAPABILITY_ENTRYPOINTS``, or None.
@@ -391,7 +413,11 @@ def _receipt_capability(receipt: JSONObject) -> Optional[str]:
 
 
 def _resolve_capability(capability: str) -> tuple[str, tuple[str, ...]]:
-    """Normalize a capability or script name to ``(capability, entrypoints)``.
+    """Normalize a capability or script alias to ``(capability, entrypoints)``.
+
+    Callers may pass either a receipt ``kind`` (e.g. ``gitlab_mirror``) or a
+    ``bin/`` script name; unknown identifiers fail closed with
+    ``AcceptanceError`` rather than hashing an empty closure.
 
     :param capability: Canonical capability key or ``bin/`` script identifier.
     :returns: Canonical capability name and relative entrypoint paths.
@@ -408,19 +434,36 @@ def _resolve_capability(capability: str) -> tuple[str, tuple[str, ...]]:
 
 
 def _is_type_checking_guard(test: ast.AST) -> bool:
-    """Return whether an ``if`` guard checks ``TYPE_CHECKING``."""
+    """Identify ``if TYPE_CHECKING:`` guards that carry no runtime dependency.
+
+    Skipping type-only import blocks prevents static-typing edges from falsely
+    coupling unrelated capabilities and invalidating carried-forward receipts.
+
+    :param test: Conditional test expression of an ``ast.If`` node.
+    :returns: ``True`` when the guard checks ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``.
+    """
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
     )
 
 
 class _RuntimeImportVisitor(ast.NodeVisitor):
-    """Collect runtime imports, string constants, and schema calls skipping TYPE_CHECKING."""
+    """Collect runtime imports, asset strings, and schema calls via static AST.
+
+    Importing candidate ``ci-skills`` modules directly to inspect dependencies
+    would execute side effects or fail when optional runtime tools are absent,
+    while naive text scanning would capture ``if TYPE_CHECKING:`` edges. Static
+    AST traversal captures true runtime imports (including lazy function-level
+    imports), non-catalog asset literals, and ``validate_specification`` schema
+    arguments deterministically offline.
+    """
 
     def __init__(self, *, collect_strings: bool) -> None:
-        """Initialize runtime AST collection state.
+        """Initialize runtime AST collection state for one Python module.
 
-        :param collect_strings: Whether string literals are collected from this module.
+        :param collect_strings: Whether string literals are collected from this
+            module (disabled for ``catalog.py`` so unrelated command schemas do
+            not couple all capabilities).
         """
         self.collect_strings = collect_strings
         self.imports: list[ast.Import] = []
@@ -430,6 +473,9 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
 
     def visit_If(self, node: ast.If) -> None:
         """Skip ``if TYPE_CHECKING:`` body while still visiting ``orelse``.
+
+        Prevents type-checking-only imports from inflating a capability's
+        runtime closure while preserving runtime ``else`` branches.
 
         :param node: Conditional AST node under inspection.
         """
@@ -441,21 +487,21 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_Import(self, node: ast.Import) -> None:
-        """Record an ``import ...`` statement.
+        """Record an ``import ...`` statement for transitive closure traversal.
 
         :param node: Import statement AST node.
         """
         self.imports.append(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        """Record a ``from ... import ...`` statement.
+        """Record a ``from ... import ...`` statement for closure traversal.
 
         :param node: ImportFrom statement AST node.
         """
         self.import_froms.append(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        """Record non-empty string constants when scanning non-catalog modules.
+        """Record non-empty string constants to discover non-Python assets/schemas.
 
         :param node: Constant AST node.
         """
@@ -463,7 +509,10 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
             self.strings.append(node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
-        """Record ``validate_specification(_, schema)`` schema arguments.
+        """Record ``validate_specification(_, schema)`` arguments for schema closure.
+
+        Captures both positional and ``name=`` keyword schema arguments so
+        schema edits invalidate every capability that validates against them.
 
         :param node: Call expression AST node.
         """
@@ -482,40 +531,95 @@ class _RuntimeImportVisitor(ast.NodeVisitor):
 
 
 def _is_regular_non_symlink(path: Path) -> bool:
-    """Return True only for an existing regular non-symlink file."""
+    """Return ``True`` only for an existing regular non-symlink file.
+
+    Matches ``provenance.py``'s symlink exclusion so capability closures cannot
+    follow symlinks or hash non-regular entries.
+
+    :param path: Filesystem path to check before hashing or parsing.
+    :returns: ``True`` when ``path`` is a regular file and not a symlink.
+    """
     return path.is_file() and not path.is_symlink()
 
 
+def _resolve_regular_under(base: Path, raw_path: Path) -> Optional[Path]:
+    """Resolve ``raw_path`` under ``base``, rejecting symlinks before dereferencing.
+
+    Checking ``is_symlink()`` prior to ``resolve()`` prevents a symlink inside
+    ``base`` that points to another regular file inside ``base`` from being
+    silently dereferenced, enforcing symlink-free closures consistently with
+    ``provenance.py``.
+
+    :param base: Canonical directory that must contain the resolved file.
+    :param raw_path: Unresolved candidate path under ``base``.
+    :returns: Resolved file path if regular, non-symlink, and within ``base``,
+        else ``None``.
+    """
+    current = raw_path
+    while current != base and current.is_relative_to(base):
+        if current.is_symlink():
+            return None
+        current = current.parent
+    resolved = raw_path.resolve()
+    if not resolved.is_relative_to(base) or not _is_regular_non_symlink(resolved):
+        return None
+    return resolved
+
+
 def _resolve_module_path(skill_root: Path, dotted_module: str) -> Optional[Path]:
-    """Resolve one dotted module path under ``skill_root`` to ``.py`` or ``__init__.py``."""
+    """Resolve one dotted module path under ``skill_root`` without importing it.
+
+    Mirrors Python's module vs. package resolution (``.py`` or ``/__init__.py``)
+    statically and rejects symlinks so imports map deterministically to files.
+
+    :param skill_root: Canonical skill root containing ``bin/`` and ``lib/``.
+    :param dotted_module: Dotted Python module path (e.g. ``lib.python.core.cli``).
+    :returns: Resolved module file path, or ``None`` if absent or symlinked.
+    """
     if not dotted_module:
         return None
     parts = dotted_module.split(".")
     base = skill_root.joinpath(*parts)
-    module_file = base.with_suffix(".py")
-    if _is_regular_non_symlink(module_file):
+    module_file = _resolve_regular_under(skill_root, base.with_suffix(".py"))
+    if module_file is not None:
         return module_file
-    package_init = base / "__init__.py"
-    if _is_regular_non_symlink(package_init):
-        return package_init
-    return None
+    return _resolve_regular_under(skill_root, base / "__init__.py")
 
 
 def _parent_package_inits(skill_root: Path, file_path: Path) -> list[Path]:
-    """Return all existing parent ``__init__.py`` files under ``skill_root / 'lib'``."""
+    """Collect ancestor ``__init__.py`` files under ``skill_root / 'lib'``.
+
+    Python executes every ancestor package ``__init__.py`` when importing a
+    submodule, so edits to package initializers must invalidate closures of
+    capabilities that import nested modules beneath them.
+
+    :param skill_root: Canonical skill root directory.
+    :param file_path: Resolved module file inside ``skill_root / 'lib'``.
+    :returns: Existing non-symlink ancestor ``__init__.py`` paths.
+    """
     lib_root = skill_root / "lib"
+    if lib_root.is_symlink():
+        return []
     inits: list[Path] = []
     current = file_path.parent
     while current != skill_root and current.is_relative_to(lib_root):
-        init_file = current / "__init__.py"
-        if _is_regular_non_symlink(init_file):
+        init_file = _resolve_regular_under(lib_root, current / "__init__.py")
+        if init_file is not None:
             inits.append(init_file)
         current = current.parent
     return inits
 
 
 def _module_string_constants(tree: ast.AST) -> dict[str, str]:
-    """Extract top-level string constant assignments from one AST module."""
+    """Extract top-level string constants used by schema validation calls.
+
+    Commands often bind schema paths to module constants (such as
+    ``IMAGE_BUILD_READINESS_SCHEMA``) rather than inline literals; collecting
+    them lets static schema closure resolve ``validate_specification(_, CONST)``.
+
+    :param tree: Parsed module AST.
+    :returns: Mapping of module-level constant names to string values.
+    """
     constants: dict[str, str] = {}
     if not isinstance(tree, ast.Module):
         return constants
@@ -541,7 +645,17 @@ def _imported_string_constants(
     tree: ast.AST,
     parsed_constants: Mapping[Path, Mapping[str, str]],
 ) -> dict[str, str]:
-    """Resolve string constants imported from other modules in the closure."""
+    """Resolve string constants imported from other modules in the closure.
+
+    Supports ``validate_specification(_, IMPORTED_SCHEMA_CONST)`` when a schema
+    path constant is defined in a shared constants module rather than locally.
+
+    :param skill_root: Canonical skill root directory.
+    :param file_path: Module file containing the import statements.
+    :param tree: Parsed AST of ``file_path``.
+    :param parsed_constants: Top-level string constants indexed by resolved file path.
+    :returns: Mapping of local imported names to their resolved string values.
+    """
     imported: dict[str, str] = {}
     if not isinstance(tree, ast.Module):
         return imported
@@ -579,7 +693,18 @@ def _catalog_command_schemas(
     entrypoints: Sequence[str],
     catalog_constants: Mapping[str, str],
 ) -> set[str]:
-    """Extract schema strings only from the matching ``COMMANDS`` entry in ``catalog.py``."""
+    """Extract schemas only for the matching ``COMMANDS`` entry in ``catalog.py``.
+
+    ``catalog.py`` defines result-schema metadata for all 32 commands in one
+    table. Scanning every string in ``catalog.py`` would couple every capability
+    that imports ``catalog`` to all 32 schemas and break Prove-Once isolation.
+
+    :param catalog_tree: Parsed AST of ``lib/python/core/catalog.py``.
+    :param capability: Canonical capability key under evaluation.
+    :param entrypoints: Relative ``bin/`` entrypoint paths for ``capability``.
+    :param catalog_constants: Top-level string constants in ``catalog.py``.
+    :returns: Relative schema paths referenced by ``capability``'s catalog entry.
+    """
     if not isinstance(catalog_tree, ast.Module):
         return set()
     script_names = {
@@ -643,7 +768,15 @@ def _catalog_command_schemas(
 
 
 def _collect_json_refs(document: object) -> set[str]:
-    """Recursively gather all ``$ref`` strings from a decoded JSON Schema."""
+    """Recursively gather all ``$ref`` strings from a decoded JSON Schema.
+
+    JSON schemas compose shared definitions via ``$ref``; tracking transitive
+    schema references ensures edits to a referenced sub-schema invalidate every
+    capability whose validation depends on it.
+
+    :param document: Decoded JSON Schema value (object, array, or scalar).
+    :returns: Set of raw ``$ref`` URI/path targets found in ``document``.
+    """
     refs: set[str] = set()
     if isinstance(document, Mapping):
         raw_ref = document.get("$ref")
@@ -658,18 +791,37 @@ def _collect_json_refs(document: object) -> set[str]:
 
 
 def _resolve_schema_file(schemas_root: Path, schema_ref: str, capability: str) -> Path:
-    """Resolve one relative schema name under ``schemas_root``."""
+    """Resolve one relative schema name under ``schemas_root`` without symlinks.
+
+    Checks ``is_symlink()`` before dereferencing and requires containment under
+    ``schemas_root`` so missing, symlinked, or path-escaped schemas fail closed
+    instead of silently dropping schema dependencies.
+
+    :param schemas_root: Canonical ``schemas/`` directory of the skill tree.
+    :param schema_ref: Relative schema reference (with or without ``schemas/``).
+    :param capability: Canonical capability key used in failure diagnostics.
+    :returns: Canonical resolved schema file path inside ``schemas_root``.
+    :raises AcceptanceError: If the schema file is missing, symlinked, or escapes
+        ``schemas_root``.
+    """
     relative = schema_ref.removeprefix("schemas/")
-    candidate = (schemas_root / relative).resolve()
-    if not candidate.is_relative_to(schemas_root) or not _is_regular_non_symlink(
-        candidate
-    ):
+    candidate = _resolve_regular_under(schemas_root, schemas_root / relative)
+    if candidate is None:
         raise AcceptanceError(f"capability_schema_missing:{capability}:{schema_ref}")
     return candidate
 
 
 def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
-    """Compute the deterministic runtime + schema file closure for ``capability``.
+    """Build the deterministic runtime + schema file closure for ``capability``.
+
+    Whole-tree ``functional_digest`` couples all 32 commands together, forcing
+    redundant live runs whenever any unrelated file changes. This function
+    isolates one capability's real runtime footprint across its ``bin/``
+    entrypoint(s), transitive static AST runtime imports under ``lib/``
+    (skipping ``if TYPE_CHECKING:`` blocks), referenced non-Python ``lib/``
+    assets (such as Bash libraries or YAML specs), and transitive ``$ref`` JSON
+    schemas, failing closed on unresolved internal imports, syntax errors,
+    symlinks, or missing schemas.
 
     :param root: Skill root directory containing ``bin/``, ``lib/``, and ``schemas/``.
     :param capability: Canonical capability key or entrypoint script identifier.
@@ -682,12 +834,11 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
         raise AcceptanceError(f"capability_root_missing:{skill_root}")
     canonical, entrypoints = _resolve_capability(capability)
 
+    bin_root = skill_root / "bin"
     queue: list[Path] = []
     for rel in entrypoints:
-        entry_path = (skill_root / rel).resolve()
-        if not entry_path.is_relative_to(
-            skill_root / "bin"
-        ) or not _is_regular_non_symlink(entry_path):
+        entry_path = _resolve_regular_under(skill_root, skill_root / rel)
+        if entry_path is None or not entry_path.is_relative_to(bin_root):
             raise AcceptanceError(f"capability_entrypoint_missing:{canonical}")
         queue.append(entry_path)
 
@@ -698,17 +849,15 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
     validate_calls: list[tuple[Path, ast.AST]] = []
 
     def enqueue_lib_file(path: Path) -> None:
-        resolved = path.resolve()
-        if not resolved.is_relative_to(skill_root) or not _is_regular_non_symlink(
-            resolved
-        ):
+        resolved = _resolve_regular_under(skill_root, path)
+        if resolved is None:
             raise AcceptanceError(f"capability_unresolved_import:{canonical}")
         if resolved not in visited_py:
             queue.append(resolved)
         if resolved.is_relative_to(skill_root / "lib"):
             for init_path in _parent_package_inits(skill_root, resolved):
-                init_resolved = init_path.resolve()
-                if init_resolved not in visited_py:
+                init_resolved = _resolve_regular_under(skill_root, init_path)
+                if init_resolved is not None and init_resolved not in visited_py:
                     queue.append(init_resolved)
 
     while queue:
@@ -809,32 +958,47 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
                         )
 
     # Non-Python runtime assets under lib/
-    lib_root = (skill_root / "lib").resolve()
-    bash_root = (lib_root / "bash").resolve()
+    lib_dir = skill_root / "lib"
+    lib_root = (
+        lib_dir.resolve() if lib_dir.is_dir() and not lib_dir.is_symlink() else None
+    )
+    bash_dir = lib_root / "bash" if lib_root is not None else None
     bash_by_name: dict[str, list[Path]] = {}
-    if bash_root.is_dir():
-        for bash_file in sorted(bash_root.rglob("*")):
-            if _is_regular_non_symlink(bash_file) and bash_file.suffix in {
-                ".sh",
-                ".bash",
-            }:
-                bash_by_name.setdefault(bash_file.name, []).append(bash_file.resolve())
+    if (
+        lib_root is not None
+        and bash_dir is not None
+        and bash_dir.is_dir()
+        and not bash_dir.is_symlink()
+    ):
+        for bash_file in sorted(bash_dir.rglob("*")):
+            if bash_file.suffix in {".sh", ".bash"}:
+                resolved_bash = _resolve_regular_under(lib_root, bash_file)
+                if resolved_bash is not None:
+                    bash_by_name.setdefault(resolved_bash.name, []).append(
+                        resolved_bash
+                    )
 
-    for source_file, text in non_catalog_strings:
-        if text.startswith("lib/"):
-            asset = (skill_root / text).resolve()
-            if asset.is_relative_to(lib_root) and _is_regular_non_symlink(asset):
-                collected_files.add(asset)
-        elif "/" not in text and text.endswith((".sh", ".bash")):
-            for asset in bash_by_name.get(text, ()):
-                collected_files.add(asset)
-        elif "/" not in text and text.endswith((".yml", ".yaml", ".py")):
-            sibling = (source_file.parent / text).resolve()
-            if sibling.is_relative_to(lib_root) and _is_regular_non_symlink(sibling):
-                collected_files.add(sibling)
+    if lib_root is not None:
+        for source_file, text in non_catalog_strings:
+            if text.startswith("lib/"):
+                asset = _resolve_regular_under(lib_root, skill_root / text)
+                if asset is not None:
+                    collected_files.add(asset)
+            elif "/" not in text and text.endswith((".sh", ".bash")):
+                for asset in bash_by_name.get(text, ()):
+                    collected_files.add(asset)
+            elif "/" not in text and text.endswith((".yml", ".yaml", ".py")):
+                sibling = _resolve_regular_under(lib_root, source_file.parent / text)
+                if sibling is not None:
+                    collected_files.add(sibling)
 
     # Referenced schemas + transitive $ref closure
-    schemas_root = (skill_root / "schemas").resolve()
+    schemas_dir = skill_root / "schemas"
+    schemas_root = (
+        schemas_dir.resolve()
+        if schemas_dir.is_dir() and not schemas_dir.is_symlink()
+        else None
+    )
     parsed_constants = {
         path: _module_string_constants(tree) for path, tree in parsed_asts.items()
     }
@@ -860,8 +1024,10 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
                 if schema_arg.id in imported_consts:
                     direct_schema_refs.add(imported_consts[schema_arg.id])
 
-    catalog_path = (skill_root / "lib/python/core/catalog.py").resolve()
-    if catalog_path in parsed_asts:
+    catalog_path = _resolve_regular_under(
+        skill_root, skill_root / "lib/python/core/catalog.py"
+    )
+    if catalog_path is not None and catalog_path in parsed_asts:
         direct_schema_refs.update(
             _catalog_command_schemas(
                 parsed_asts[catalog_path],
@@ -872,13 +1038,13 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
         )
 
     if direct_schema_refs:
-        if not schemas_root.is_dir():
+        if schemas_root is None:
             raise AcceptanceError(f"capability_schema_missing:{canonical}:schemas")
         id_to_path: dict[str, Path] = {}
         for schema_file in sorted(schemas_root.rglob("*.schema.json")):
-            if not _is_regular_non_symlink(schema_file):
+            resolved_schema = _resolve_regular_under(schemas_root, schema_file)
+            if resolved_schema is None:
                 continue
-            resolved_schema = schema_file.resolve()
             try:
                 schema_doc = json.loads(resolved_schema.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
@@ -914,10 +1080,10 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
                 if target_part in id_to_path:
                     target_path = id_to_path[target_part]
                 else:
-                    candidate = (current_schema.parent / target_part).resolve()
-                    if candidate.is_relative_to(
-                        schemas_root
-                    ) and _is_regular_non_symlink(candidate):
+                    candidate = _resolve_regular_under(
+                        schemas_root, current_schema.parent / target_part
+                    )
+                    if candidate is not None:
                         target_path = candidate
                     elif target_part.startswith("schemas/"):
                         target_path = _resolve_schema_file(
@@ -948,13 +1114,16 @@ def _capability_files(root: Path, capability: str) -> tuple[Path, ...]:
 
 
 def capability_digest(root: Path, capability: str) -> str:
-    """Hash one capability's runtime code, assets, and referenced schemas.
+    """Hash one capability's isolated runtime code, assets, and schemas.
 
-    Walks the capability's entrypoint(s), static AST runtime imports under
-    ``lib/`` (skipping ``if TYPE_CHECKING:`` blocks), referenced non-Python runtime
-    assets under ``lib/``, and referenced JSON schemas including their transitive
-    ``$ref`` targets, hashing with the same deterministic tree encoder used by
-    ``functional_digest``.
+    Whole-package ``functional_digest`` changes whenever any command or schema
+    in ``ci-skills`` changes, which would otherwise force redundant live runs for
+    already-proven capabilities. By hashing only ``capability``'s static
+    closure (entrypoint, AST runtime imports skipping ``if TYPE_CHECKING:``,
+    non-Python ``lib/`` assets, and transitive ``$ref`` schemas) with
+    ``provenance.py``'s deterministic encoder, unchanged capabilities carry
+    forward safely across verified revisions while even a 1-byte closure edit
+    invalidates the affected capability.
 
     :param root: Installed or checked-out ``ci-skills`` directory.
     :param capability: Canonical capability key (e.g., ``gitlab_mirror``) or
@@ -1219,7 +1388,17 @@ def check_candidate_identity(receipt: JSONObject, skill_root: Path) -> Sequence[
 def _extract_source_snapshot(
     skill_root: Path, revision: str, destination: Path
 ) -> bool:
-    """Extract ``revision:skill_root.name`` into ``destination`` without altering checkout."""
+    """Extract ``revision:skill_root.name`` into ``destination`` via ``git archive``.
+
+    Carry-forward verification must inspect historical skill bytes at a
+    receipt's recorded commit ``R`` without mutating or checking out into the
+    active working tree.
+
+    :param skill_root: Current repository's installable skill directory.
+    :param revision: Commit SHA to materialize into ``destination``.
+    :param destination: Empty temporary directory receiving the extracted tree.
+    :returns: ``True`` if ``git archive`` extracted cleanly, else ``False``.
+    """
     try:
         archive = subprocess.run(
             [
@@ -2177,11 +2356,24 @@ class AcceptanceReview:
         weakref.finalize(self, self._snapshot_tmpdir.cleanup)
 
     def close(self) -> None:
-        """Release temporary source snapshot directories allocated during review."""
+        """Release temporary source snapshot directories allocated during review.
+
+        Ensures extracted historical git trees do not leak in temp storage
+        when ``evaluate()`` exits normally or raises.
+        """
         self._snapshot_tmpdir.cleanup()
 
     def _snapshot_root(self, revision: str) -> Optional[Path]:
-        """Extract and cache ``revision`` once per review."""
+        """Extract and cache historical ``revision`` once per review.
+
+        Repeatedly invoking ``git archive`` for every receipt sharing the same
+        prior revision ``R`` would slow acceptance checks considerably; caching
+        one extracted tree per ``revision`` keeps multi-receipt carry-forward
+        fast while preserving read-only isolation.
+
+        :param revision: Verified historical commit SHA recorded by a receipt.
+        :returns: Path to extracted ``ci-skills/`` snapshot, or ``None`` if unavailable.
+        """
         if revision in self._snapshot_root_dirs:
             return self._snapshot_root_dirs[revision]
         dest = Path(self._snapshot_tmpdir.name) / revision
@@ -2193,7 +2385,15 @@ class AcceptanceReview:
         return dest
 
     def _source_functional_digest(self, revision: str) -> Optional[str]:
-        """Compute and cache ``functional_digest`` for ``revision``."""
+        """Compute and cache ``functional_digest`` at historical ``revision``.
+
+        Verifies that a carried-forward receipt's recorded ``functional_digest``
+        genuinely matches commit ``R`` in git history rather than trusting an
+        unverified receipt claim.
+
+        :param revision: Verified historical commit SHA recorded by a receipt.
+        :returns: Historical ``functional_digest(R)``, or ``None`` on failure.
+        """
         if revision in self._snapshot_func_digests:
             return self._snapshot_func_digests[revision]
         from lib.python.core.provenance import functional_digest
@@ -2210,7 +2410,14 @@ class AcceptanceReview:
         return digest
 
     def _head_capability_digest(self, capability: str) -> str:
-        """Compute and cache ``capability_digest`` for the candidate ``skill_root``."""
+        """Compute and cache ``capability_digest`` for the candidate ``skill_root``.
+
+        Avoids re-parsing the same capability closure across multiple receipts
+        of the same capability (e.g., connect/delete/repeat series).
+
+        :param capability: Canonical capability key in ``CAPABILITY_ENTRYPOINTS``.
+        :returns: Lowercase SHA-256 hex digest of ``capability`` at candidate HEAD.
+        """
         if capability not in self._head_capability_digests:
             self._head_capability_digests[capability] = capability_digest(
                 self.skill_root, capability
@@ -2220,7 +2427,15 @@ class AcceptanceReview:
     def _source_capability_digest(
         self, revision: str, capability: str
     ) -> Optional[str]:
-        """Compute and cache ``capability_digest`` at ``revision``."""
+        """Compute and cache ``capability_digest`` at historical ``revision``.
+
+        Used alongside ``_head_capability_digest`` to prove that zero bytes in
+        ``capability``'s runtime and schema closure changed since commit ``R``.
+
+        :param revision: Verified historical commit SHA recorded by a receipt.
+        :param capability: Canonical capability key in ``CAPABILITY_ENTRYPOINTS``.
+        :returns: Historical ``capability_digest(R, C)``, or ``None`` if unavailable.
+        """
         key = (revision, capability)
         if key in self._snapshot_cap_digests:
             return self._snapshot_cap_digests[key]
@@ -2240,15 +2455,21 @@ class AcceptanceReview:
     ) -> tuple[str, list[str]]:
         """Resolve the expected functional digest for ``receipt``, allowing safe carry-forward.
 
-        When ``receipt.skill.functional_digest`` equals the candidate's current
-        ``functional_digest``, that digest is returned directly. When they differ,
-        carry-forward succeeds only if the receipt's source revision is verified,
-        its ``kind`` maps to a known capability, ``receipt.skill.functional_digest``
-        matches ``functional_digest(R)`` from git history, and
-        ``capability_digest(HEAD, C) == capability_digest(R, C)``. Otherwise the
-        current candidate's ``functional_digest`` is returned alongside any specific
-        carry-forward failure tokens so callers also preserve
-        ``<name>:functional_digest_mismatch``.
+        Because ``functional_digest`` hashes all of ``ci-skills/{bin,lib,schemas}``
+        globally, requiring an exact ``functional_digest(HEAD)`` match on every
+        receipt would invalidate all 8 proven live capabilities whenever an
+        unrelated command changes. To enforce Prove-Once while failing closed:
+
+        - If ``receipt.skill.functional_digest == functional_digest(HEAD)``, the
+          candidate digest is returned directly.
+        - Otherwise, carry-forward succeeds ONLY if the receipt's source revision
+          ``R`` is verified, its ``kind`` maps to a known capability ``C``,
+          ``receipt.skill.functional_digest == functional_digest(R)`` from git
+          history, and ``capability_digest(HEAD, C) == capability_digest(R, C)``.
+        - Any missing/unreachable git revision, provenance mismatch, unknown
+          capability, or 1-byte closure drift returns ``self.functional_digest``
+          plus specific carry-forward failure tokens so callers preserve
+          ``<name>:functional_digest_mismatch`` and reject the stale receipt.
 
         :param name: Receipt file name prefixed to each reported problem.
         :param receipt: Parsed receipt object under evaluation.
@@ -2268,21 +2489,23 @@ class AcceptanceReview:
             return self.functional_digest, []
         capability = _receipt_capability(receipt)
         if capability is None:
-            return self.functional_digest, [f"{name}:capability_unknown"]
+            return self.functional_digest, [f"{name}:{CAPABILITY_UNKNOWN}"]
         original_functional = self._source_functional_digest(revision)
         if original_functional is None:
-            return self.functional_digest, [f"{name}:carry_forward_source_unavailable"]
+            return self.functional_digest, [
+                f"{name}:{CARRY_FORWARD_SOURCE_UNAVAILABLE}"
+            ]
         if reported != original_functional:
             return self.functional_digest, [
-                f"{name}:recorded_functional_digest_mismatch"
+                f"{name}:{RECORDED_FUNCTIONAL_DIGEST_MISMATCH}"
             ]
         try:
             head_cap = self._head_capability_digest(capability)
         except (AcceptanceError, OSError, ValueError):
-            return self.functional_digest, [f"{name}:capability_digest_mismatch"]
+            return self.functional_digest, [f"{name}:{CAPABILITY_DIGEST_MISMATCH}"]
         orig_cap = self._source_capability_digest(revision, capability)
         if orig_cap is None or head_cap != orig_cap:
-            return self.functional_digest, [f"{name}:capability_digest_mismatch"]
+            return self.functional_digest, [f"{name}:{CAPABILITY_DIGEST_MISMATCH}"]
         return str(reported), []
 
     def setup_receipts(self) -> None:
@@ -3128,6 +3351,12 @@ def evaluate(
 ) -> AcceptanceResult:
     """Compare action receipts with the initial authenticated runtime setup.
 
+    Supports Prove-Once per-capability carry-forward across distinct verified
+    historical revisions ``R1``, ``R2`` while still rejecting mixed revisions
+    within the same capability or across receipts claiming the current HEAD
+    functional digest, and always releases temporary snapshot directories in a
+    ``finally`` block.
+
     :param setup: Existing access receipts keyed by name, captured before writes.
     :param receipts: Parsed operation and setup receipts keyed by file name.
     :param skill_root: Candidate skill tree used for digest comparison.
@@ -3191,7 +3420,7 @@ def evaluate(
         )
         head_revision_conflict = len(head_revisions) > 1
         if same_capability_conflict or head_revision_conflict:
-            result["problems"] = sorted([*result["problems"], "mixed_tested_revisions"])
+            result["problems"] = sorted([*result["problems"], MIXED_TESTED_REVISIONS])
             result[STATUS_FIELD] = BLOCKED
         return result
     finally:
@@ -3210,7 +3439,17 @@ def main() -> int:
     """  # noqa: DOC502 - Argument parsing, imports, and output helpers propagate failures.
     cli = argparse.ArgumentParser(
         description="Verify committed live-access receipts against this revision.",
-        epilog="Example: check_live_acceptance.py --root . --json",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  Evaluate all policy receipts as JSON:\n"
+            "    check_live_acceptance.py --root . --json\n"
+            "  Evaluate a targeted receipt directory without full-policy aggregation:\n"
+            "    check_live_acceptance.py --root . --no-aggregate --receipts tests/acceptance/candidate --json\n\n"
+            "Output modes:\n"
+            "  --json  Structured acceptance report on stdout\n"
+            "  --yaml  YAML acceptance report on stdout"
+        ),
     )
     cli.add_argument("--root", required=True, metavar="PATH", help="repository root")
     cli.add_argument(

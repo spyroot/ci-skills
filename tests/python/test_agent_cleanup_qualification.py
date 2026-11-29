@@ -5,6 +5,10 @@ after the repeat delete, then attaches the ``gitlab_agent_smoke_cleanup`` record
 the delete NO_OP receipt. These tests drive it with the sanitized live receipts of
 run ``9bf3d911…`` under ``tests/fixtures/gitlab-agent/`` and give its output to the
 same ``check_agent_series`` that `tools/check_live_acceptance.py` runs.
+
+Author Mustafa Bayramov
+mbayramo@cisco.com
+spyroot@gmail.com
 """
 
 from __future__ import annotations
@@ -340,7 +344,7 @@ def _attach_files(
     return paths
 
 
-def _attach(paths: Mapping[str, Path]) -> int:
+def _attach(paths: Mapping[str, Path], *extra_args: str) -> int:
     """Run the adapter's attach with the repository copy as the bound copy."""
     return CLI.main(
         [
@@ -357,6 +361,7 @@ def _attach(paths: Mapping[str, Path]) -> int:
             str(paths["receipt"]),
             "--out",
             str(paths["out"]),
+            *extra_args,
         ]
     )
 
@@ -953,6 +958,7 @@ def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Observe refuses existing --out without --overwrite and replaces atomically with it."""
+    atomic_io = sys.modules[CLI.write_json_atomic.__module__]
     connect = _fixture(CONNECT_FIXTURE)
     ownership = CLEANUP.connect_ownership(connect)
     authorities = _authorities(
@@ -975,12 +981,12 @@ def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
     )
     status, reason = _reason(capsys)
     assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
-    assert reason.startswith("agent_cleanup_output_exists")
+    assert reason.startswith(CLI.AGENT_CLEANUP_OUTPUT_EXISTS)
     assert "remove the existing receipt first" in reason
     assert out.read_text(encoding="utf-8") == "existing-stage"
     assert selected == []
     assert logical == []
-    assert not list(tmp_path.glob("*.partial"))
+    assert not list(tmp_path.glob(f"*{atomic_io.STAGED_SUFFIX}"))
 
     code_ow, _, _, _ = _observe(
         monkeypatch,
@@ -991,19 +997,20 @@ def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
         BINDING,
         GITLAB_OPTION,
         PUBLIC,
-        "--overwrite",
+        CLI.OVERWRITE_OPTION,
     )
     status_ow, _ = _reason(capsys)
     assert (code_ow, status_ow) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
     stage = json.loads(out.read_text(encoding="utf-8"))
     assert stage["run_id"] == ownership["run_id"]
-    assert not list(tmp_path.glob("*.partial"))
+    assert not list(tmp_path.glob(f"*{atomic_io.STAGED_SUFFIX}"))
 
 
 def test_attach_replaces_existing_out_with_overwrite(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Attach atomically replaces an existing --out when --overwrite is supplied."""
+    atomic_io = sys.modules[CLI.write_json_atomic.__module__]
     start = datetime.now(UTC) - timedelta(hours=1)
     receipts = _series(start)
     connect = receipts[CONNECT_KEY]
@@ -1015,29 +1022,12 @@ def test_attach_replaces_existing_out_with_overwrite(
     )
     paths["out"].write_text('{"stale": true}', encoding="utf-8")
 
-    code = CLI.main(
-        [
-            CLI.ATTACH,
-            CLI.SKILL_OPTION,
-            str(SKILL_ROOT),
-            "--connect-receipt",
-            str(paths["connect"]),
-            "--after",
-            str(paths["after"]),
-            "--repeat",
-            str(paths["repeat"]),
-            "--receipt",
-            str(paths["receipt"]),
-            "--out",
-            str(paths["out"]),
-            "--overwrite",
-        ]
-    )
+    code = _attach(paths, CLI.OVERWRITE_OPTION)
     assert (code, _reason(capsys)[0]) == (STATUS.exit_code(STATUS.PASS), STATUS.PASS)
     attached = json.loads(paths["out"].read_text(encoding="utf-8"))
     complete = [*(r for k, r in receipts.items() if k != REPEAT_KEY), attached]
     assert EVIDENCE.check_agent_series(complete, now=datetime.now(UTC)) == ()
-    assert not list(tmp_path.glob("*.partial"))
+    assert not list(tmp_path.glob(f"*{atomic_io.STAGED_SUFFIX}"))
 
 
 @pytest.mark.parametrize("mode", ("observe", "attach"))
@@ -1074,7 +1064,7 @@ def test_overwrite_preserves_existing_out_on_atomic_replace_failure(
             BINDING,
             GITLAB_OPTION,
             PUBLIC,
-            "--overwrite",
+            CLI.OVERWRITE_OPTION,
         )
         status, reason = _reason(capsys)
         assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
@@ -1091,29 +1081,12 @@ def test_overwrite_preserves_existing_out_on_atomic_replace_failure(
             _stage(connect, start + timedelta(minutes=4, seconds=30)),
         )
         paths["out"].write_text("preserve-attach", encoding="utf-8")
-        code = CLI.main(
-            [
-                CLI.ATTACH,
-                CLI.SKILL_OPTION,
-                str(SKILL_ROOT),
-                "--connect-receipt",
-                str(paths["connect"]),
-                "--after",
-                str(paths["after"]),
-                "--repeat",
-                str(paths["repeat"]),
-                "--receipt",
-                str(paths["receipt"]),
-                "--out",
-                str(paths["out"]),
-                "--overwrite",
-            ]
-        )
+        code = _attach(paths, CLI.OVERWRITE_OPTION)
         status, reason = _reason(capsys)
         assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
         assert "simulated replace failure" in reason
         assert paths["out"].read_text(encoding="utf-8") == "preserve-attach"
-    assert not list(tmp_path.glob("*.partial"))
+    assert not list(tmp_path.glob(f"*{atomic_io.STAGED_SUFFIX}"))
 
 
 def test_attach_refuses_concurrent_out_creation_during_atomic_link_actionably(
@@ -1143,7 +1116,7 @@ def test_attach_refuses_concurrent_out_creation_during_atomic_link_actionably(
 
     status, reason = _reason(capsys)
     assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
-    assert reason.startswith("agent_cleanup_output_exists")
+    assert reason.startswith(CLI.AGENT_CLEANUP_OUTPUT_EXISTS)
     assert "remove the existing receipt first" in reason
     assert paths["out"].read_text(encoding="utf-8") == '{"raced": true}'
-    assert not list(tmp_path.glob("*.partial"))
+    assert not list(tmp_path.glob(f"*{atomic_io.STAGED_SUFFIX}"))

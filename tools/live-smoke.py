@@ -2,14 +2,33 @@
 """Run one deterministic live smoke fixture lifecycle across GitHub and GitLab.
 
 The behavior lives in ``tools/skillkit/live_smoke.py``; this wrapper only binds
-arguments, resolves the GitLab base URL from the selected target file, and maps
-failures to exit codes. Nothing mutates unless ``apply`` or ``cleanup`` runs.
+arguments, resolves the GitLab base URL from the selected target file, enforces
+plan-before-mutate confirmation, guards against ``SIGINT``/``SIGTERM``, and maps
+failures to exit codes. Nothing mutates unless ``apply`` or ``cleanup`` runs
+with an exact ``--confirm-plan`` SHA-256 digest.
+
+Why these CLI safeguards exist and what problems they solve:
+
+- **Plan-before-mutate confirmation (``--plan`` + ``--confirm-plan``):**
+  Separating read-only preview from confirmed mutation prevents accidental
+  repository/project creation or deletion under mismatched flags or targets.
+- **Offline cleanup planning fallback:** ``cleanup --plan`` can verify local
+  ledger invariants and compute the exact ``plan_digest`` offline even when
+  ambient tokens are absent, while still failing closed if explicit token
+  files are invalid.
+- **Structured signal recovery (``interrupt_guard``):** Translating ``SIGINT``
+  and ``SIGTERM`` into structured ``BLOCKED`` JSON containing the latest
+  persisted ledger gives operators immediate ``--reconcile`` state instead of
+  a silent termination or raw traceback.
 
     tools/live-smoke.py plan --phase ci14 --case mirror
+    tools/live-smoke.py apply --phase ci14 --case mirror --run-id r20261122a --plan
     tools/live-smoke.py apply --phase ci14 --case mirror --run-id r20261122a \\
+        --apply --confirm-plan <plan_digest> \\
         --github-token-file ~/.ci-skills/github.com.token.env
-    tools/live-smoke.py cleanup --run-id r20261122a
-    tools/live-smoke.py cleanup --run-id r20261122a --reconcile
+    tools/live-smoke.py cleanup --run-id r20261122a --plan
+    tools/live-smoke.py cleanup --run-id r20261122a --apply --confirm-plan <plan_digest>
+    tools/live-smoke.py cleanup --run-id r20261122a --apply --repeat --confirm-plan <plan_digest>
 
 ``plan`` needs no credentials and creates nothing; it prints the deterministic
 names both providers would use. ``apply`` creates the GitHub repository and the
@@ -59,8 +78,15 @@ from skillkit.live_smoke import (
     DEFAULT_GITHUB_TOKEN_FILE,
     DEFAULT_GITLAB_GROUP,
     GITHUB_API_HOST,
+    GITHUB_SYSTEM,
     GITHUB_TOKEN_VARIABLES,
+    GITLAB_SYSTEM,
     GITLAB_TOKEN_VARIABLES,
+    REASON_CONFIRM_PLAN_REQUIRED,
+    REASON_CONFLICTING_MODE_FLAGS,
+    REASON_INTERRUPTED,
+    REASON_RUN_ID_REQUIRED,
+    STATUS_BLOCKED,
     GitHubSmoke,
     GitLabSmoke,
     LiveSmoke,
@@ -82,10 +108,28 @@ GITHUB_API_VERSION: Final = "2022-11-28"
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser shared by every entry point.
 
+    Exposes explicit ``--plan``, ``--apply``, ``--confirm-plan``, and
+    ``--repeat`` controls so mutating workflows enforce preview-before-apply
+    confirmation and idempotent repeat absence checks.
+
     :returns: Parser with the plan, apply and cleanup subcommands.
     """
     parser = argparse.ArgumentParser(
         description="Deterministic live smoke fixture lifecycle.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  Preview fixture names and plan_digest offline:\n"
+            "    live-smoke.py plan --phase ci14 --case mirror --run-id r1\n"
+            "  Create fixtures after confirming the previewed digest:\n"
+            "    live-smoke.py apply --phase ci14 --case mirror --run-id r1 "
+            "--apply --confirm-plan <digest>\n"
+            "  Re-verify closed fixture absence with zero DELETE calls:\n"
+            "    live-smoke.py cleanup --run-id r1 --apply --repeat "
+            "--confirm-plan <digest>\n\n"
+            "Output modes:\n"
+            "  json  Pretty-printed JSON plan, ledger, or BLOCKED interrupt record on stdout"
+        ),
     )
     parser.add_argument(
         "--owner",
@@ -195,6 +239,10 @@ def build_parser() -> argparse.ArgumentParser:
 def resolve_gitlab_url_for_plan(arguments: argparse.Namespace) -> str:
     """Resolve the GitLab URL for read-only planning without reading tokens.
 
+    Decoupling URL resolution from credential loading lets ``plan`` and offline
+    ``cleanup --plan`` validate local naming and ledger invariants without
+    requiring live API secrets.
+
     :param arguments: Parsed command-line options.
     :returns: Configured GitLab base URL or an explicit unbound placeholder.
     :raises SmokeError: If an existing target file is invalid.
@@ -234,13 +282,13 @@ def build_smoke(arguments: argparse.Namespace) -> LiveSmoke:
     :param arguments: Parsed command line.
     :returns: Configured smoke session; credentials stay inside it.
     :raises SmokeError: If a credential or the GitLab URL cannot be resolved.
-    """
+    """  # noqa: DOC502 - resolve_token and resolve_gitlab_binding raise SmokeError.
     github_token, github_source = resolve_token(
         arguments.github_token_file,
         GITHUB_TOKEN_VARIABLES,
         DEFAULT_GITHUB_TOKEN_FILE,
         os.environ,
-        "github",
+        GITHUB_SYSTEM,
     )
     gitlab_url, gitlab_token_file = resolve_gitlab_binding(arguments)
     gitlab_token, _ = resolve_token(
@@ -248,7 +296,7 @@ def build_smoke(arguments: argparse.Namespace) -> LiveSmoke:
         GITLAB_TOKEN_VARIABLES,
         None,
         os.environ,
-        "gitlab",
+        GITLAB_SYSTEM,
     )
     github_client = RestClient(
         f"https://{GITHUB_API_HOST}",
@@ -282,7 +330,15 @@ def emit(document: object) -> None:
 
 
 def _offline_smoke(arguments: argparse.Namespace) -> LiveSmoke:
-    """Construct a token-free smoke session for offline planning."""
+    """Construct a token-free smoke session for offline planning.
+
+    Uses an explicit ``https://invalid`` GitHub base URL and token-free GitLab
+    URL resolution so pure ``plan`` and offline ``cleanup --plan`` never read
+    or depend on live credentials.
+
+    :param arguments: Parsed command-line arguments.
+    :returns: Credential-free :class:`LiveSmoke` session for offline planning.
+    """
     return LiveSmoke(
         GitHubSmoke(RestClient("https://invalid", {}), arguments.owner),
         GitLabSmoke(RestClient(resolve_gitlab_url_for_plan(arguments), {})),
@@ -292,7 +348,15 @@ def _offline_smoke(arguments: argparse.Namespace) -> LiveSmoke:
 
 
 def _read_persisted_ledger(arguments: argparse.Namespace) -> Optional[object]:
-    """Read the persisted ledger if present, returning None on absence or error."""
+    """Read the persisted ledger if present, returning None on absence or error.
+
+    Used during ``SIGINT``/``SIGTERM`` recovery so the emitted ``BLOCKED`` JSON
+    includes the latest flushed ``pending_create`` and ``objects`` state for
+    immediate operator reconciliation.
+
+    :param arguments: Parsed command-line arguments carrying ``state_dir`` and ``run_id``.
+    :returns: Serialized ledger JSON mapping if readable, else ``None``.
+    """
     run_id = getattr(arguments, "run_id", "")
     if not isinstance(run_id, str) or not run_id:
         return None
@@ -303,12 +367,34 @@ def _read_persisted_ledger(arguments: argparse.Namespace) -> Optional[object]:
         return None
 
 
+def _reject_plan_flag_conflicts(arguments: argparse.Namespace) -> None:
+    """Reject combining read-only ``--plan`` with mutation flags.
+
+    Prevents ambiguous invocations where an operator passes ``--plan`` alongside
+    ``--apply`` or ``--confirm-plan`` expecting dry-run semantics.
+
+    :param arguments: Parsed subcommand arguments.
+    :raises SmokeError: If ``--plan`` is combined with ``--apply`` or ``--confirm-plan``.
+    """
+    if arguments.apply or arguments.confirm_plan:
+        raise SmokeError(
+            REASON_CONFLICTING_MODE_FLAGS,
+            "--plan cannot be combined with --apply or --confirm-plan",
+        )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run the requested lifecycle step.
+    """Run the requested lifecycle step with plan confirmation and signal guards.
+
+    Enforces preview/confirm separation for ``apply`` and ``cleanup``, supports
+    offline fallback on ``cleanup --plan`` when ambient tokens are absent (while
+    failing closed if explicit token files are unreadable), and handles
+    ``SIGINT``/``SIGTERM`` by emitting structured ``BLOCKED`` JSON containing
+    the latest persisted ledger.
 
     :param argv: Argument vector; ``None`` uses ``sys.argv``.
-    :returns: 0 on success, 2 with the stable reason printed to stderr.
-    """
+    :returns: 0 on success, 2 on ``SmokeError`` or ``SIGINT``/``SIGTERM`` interruption.
+    """  # noqa: DOC501, DOC503 - SmokeError is raised and caught inside main to return exit code 2.
     arguments = build_parser().parse_args(argv)
     with interrupt_guard():
         try:
@@ -321,11 +407,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 0
             if arguments.command == "apply":
                 if arguments.plan:
-                    if arguments.apply or arguments.confirm_plan:
-                        raise SmokeError(
-                            "conflicting_mode_flags",
-                            "--plan cannot be combined with --apply or --confirm-plan",
-                        )
+                    _reject_plan_flag_conflicts(arguments)
                     emit(
                         _offline_smoke(arguments).plan(
                             arguments.phase, arguments.case, arguments.run_id
@@ -333,10 +415,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     )
                     return 0
                 if not arguments.run_id:
-                    raise SmokeError("run_id_required", "apply needs --run-id")
+                    raise SmokeError(REASON_RUN_ID_REQUIRED, "apply needs --run-id")
                 if not arguments.confirm_plan:
                     raise SmokeError(
-                        "confirm_plan_required", "apply requires --confirm-plan"
+                        REASON_CONFIRM_PLAN_REQUIRED, "apply requires --confirm-plan"
                     )
                 smoke = build_smoke(arguments)
                 ledger = smoke.apply(
@@ -349,18 +431,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 emit(ledger.to_json())
                 return 0
             if arguments.plan:
-                if arguments.apply or arguments.confirm_plan:
-                    raise SmokeError(
-                        "conflicting_mode_flags",
-                        "--plan cannot be combined with --apply or --confirm-plan",
-                    )
+                _reject_plan_flag_conflicts(arguments)
                 observe = True
                 try:
                     smoke = build_smoke(arguments)
                 except SmokeError as exc:
                     if exc.reason not in (
-                        "github_token_unresolved",
-                        "gitlab_token_unresolved",
+                        f"{GITHUB_SYSTEM}_token_unresolved",
+                        f"{GITLAB_SYSTEM}_token_unresolved",
                     ) or (
                         arguments.github_token_file is not None
                         or arguments.gitlab_token_file is not None
@@ -380,7 +458,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 0
             if not arguments.confirm_plan:
                 raise SmokeError(
-                    "confirm_plan_required", "cleanup requires --confirm-plan"
+                    REASON_CONFIRM_PLAN_REQUIRED, "cleanup requires --confirm-plan"
                 )
             smoke = build_smoke(arguments)
             ledger = smoke.cleanup(
@@ -399,14 +477,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             run_id = getattr(arguments, "run_id", "") or None
             emit(
                 {
-                    "status": "BLOCKED",
-                    "reason": "interrupted",
+                    "status": STATUS_BLOCKED,
+                    "reason": REASON_INTERRUPTED,
                     "signal": signal_name,
                     "run_id": run_id,
                     "ledger": _read_persisted_ledger(arguments),
                 }
             )
-            print(f"interrupted: {signal_name}", file=sys.stderr)
+            print(f"{REASON_INTERRUPTED}: {signal_name}", file=sys.stderr)
             return 2
         except SmokeError as exc:
             print(

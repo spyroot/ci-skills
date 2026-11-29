@@ -47,8 +47,13 @@ receipt, because the receipt schema's ``smoke_cleanup`` has no ``reconciled`` fi
 and `tools/check_live_acceptance.py` requires two 204 deletes.
 
 SIGINT, and SIGTERM inside ``terminate_as_interrupt()``, stop a mode without
-starting a deletion; ``_interruptible`` raises the stopping reasons, and
-``_allocate`` and ``_staged`` describe the atomic ledger writes.
+starting a deletion; ``_interruptible`` raises the stopping reasons. Ledger and
+receipt persistence delegates to ``tools/skillkit/atomic_io.py`` (``.partial``
+staging + ``os.fsync`` + ``os.link``/``os.replace``) so crash-safe writes are
+shared across verification tools without duplicating staging logic—preserving
+create-only ledger allocation in ``_allocate`` (``overwrite=False``), atomic
+ledger/receipt updates in ``_write`` (``overwrite=True``), and ``os.replace``
+hook compatibility for tests.
 
 Author Mustafa Bayramov
 mbayramo@cisco.com
@@ -1537,9 +1542,11 @@ class MirrorQualification:
     def _allocate(self, fields: JSONMap) -> None:
         """Create the allocation ledger; it must not exist yet.
 
-        ``_allocate`` stages the complete ledger in a temporary file and publishes
-        it with ``os.link``, which fails when a ledger exists. ``_allocate`` holds
-        the ledger only after the link succeeds.
+        Delegates to ``write_json_atomic(..., overwrite=False)`` so the ledger
+        is staged to a synced ``.partial`` file and published with ``os.link``
+        rather than duplicating staging logic. Failing closed via ``os.link``
+        prevents silently clobbering an active ledger that still needs
+        ``--reconcile``, and staging avoids leaving a half-written ledger on crash.
 
         :param fields: Ledger value per ``LEDGER_*_FIELD`` or other ledger key.
         :raises QualificationError: The ledger exists or cannot be written.
@@ -1936,7 +1943,12 @@ def _read(path: Path) -> JSONMap:
 
 
 def _write(path: Path, data: JSONMap) -> None:
-    """Write one JSON object atomically with ``os.replace``.
+    """Write one JSON object atomically via ``atomic_io.write_json_atomic``.
+
+    Delegates to the shared ``.partial`` + ``os.fsync`` + ``os.replace`` helper
+    instead of duplicating staging code so updating the allocation ledger or
+    writing cleanup/NO_OP receipts cannot leave truncated JSON if interrupted,
+    while preserving ``os.replace`` patch hooks used by tests.
 
     :param path: Destination file.
     :param data: Object to write.

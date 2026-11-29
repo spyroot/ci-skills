@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Write the cleanup record of one GitLab Agent qualification series.
 
+Independent cleanup qualification prevents self-attestation by proving from
+the bound installed skill copy and live authorities that every Agent, token,
+Helm release, and Kubernetes run resource created by a ``connect`` receipt is
+gone after ``gitlab_agent.py delete --apply`` and stays gone on repeat delete.
+
 ``observe`` runs after ``gitlab_agent.py delete --apply`` and again after the repeat
 delete. It binds the installed copy named by ``--skill`` to the same target the
 series used (``--binding``, ``--gitlab``, ``--gitlab-profile``), requires that copy
@@ -9,8 +14,15 @@ every resource of that receipt's ownership record, the Helm release and the run
 resources, and writes one stage file.
 ``attach`` builds the ``gitlab_agent_smoke_cleanup`` record from the connect APPLIED
 receipt and the two stage files and writes the delete NO_OP receipt with it.
-`tools/skillkit/agent_cleanup.py` holds the record logic and
-`tools/skillkit/installed_copy.py` the load guard.
+
+Stage files and final qualification receipts are staged and published via
+``tools/skillkit/atomic_io.py`` so mid-write crashes or signals cannot leave
+truncated JSON on disk. Existing ``--out`` files are refused by default with an
+actionable ``agent_cleanup_output_exists`` error (preserving PR #187) so prior
+qualification evidence cannot be silently clobbered, while ``--overwrite`` lets
+operators intentionally refresh an existing output atomically via ``os.replace``
+instead of manually removing files beforehand. `tools/skillkit/agent_cleanup.py`
+holds the record logic and `tools/skillkit/installed_copy.py` the load guard.
 
 Author Mustafa Bayramov
 mbayramo@cisco.com
@@ -63,6 +75,8 @@ OBSERVE: Final = "observe"
 ATTACH: Final = "attach"
 SKILL_OPTION: Final = "--skill"
 BINDING_OPTION: Final = "--binding"
+OVERWRITE_OPTION: Final = "--overwrite"
+AGENT_CLEANUP_OUTPUT_EXISTS: Final = "agent_cleanup_output_exists"
 DEFAULT_TIMEOUT: Final = 300
 STATUS_FIELD: Final = "status"
 REASON_FIELD: Final = "reason"
@@ -76,7 +90,7 @@ REPOSITORY_STATUS_FILE: Final = (
 REPOSITORY_STATUS_NAME: Final = "_qualify_agent_cleanup_repository_status"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InstalledAgent:
     """Modules of the installed copy that this tool calls.
 
@@ -155,13 +169,33 @@ def bind_installed(skill: Path) -> InstalledAgent:
 def build_parser(
     add_selection: Optional[Callable[[argparse.ArgumentParser], None]] = None,
 ) -> argparse.ArgumentParser:
-    """Declare the two subcommands and their file arguments.
+    """Declare the ``observe`` and ``attach`` subcommands and safety flags.
+
+    Accepts ``add_selection`` optionally so ``--help`` works before an installed
+    skill copy is bound, and exposes ``--overwrite`` on both subcommands so
+    operators can intentionally refresh an existing receipt atomically while
+    preserving default fail-if-exists protection against accidental clobbering.
 
     :param add_selection: Installed ``add_gitlab_selection_arguments``; absent
         before a copy is bound, for ``--help``.
     :returns: Parser for ``observe`` and ``attach``.
     """
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n", 1)[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  Capture one post-delete cleanup stage:\n"
+            "    qualify_agent_cleanup.py observe --skill ~/.codex/skills/ci-skills "
+            "--connect-receipt connect.json --out after.json\n"
+            "  Attach two verified stages to the delete NO_OP receipt:\n"
+            "    qualify_agent_cleanup.py attach --skill ~/.codex/skills/ci-skills "
+            "--connect-receipt connect.json --after after.json --repeat repeat.json "
+            "--receipt delete-no-op.json --out delete-no-op-with-cleanup.json\n\n"
+            "Output modes:\n"
+            "  json  One JSON status line (PASS with out path, or BLOCKED with reason) on stdout"
+        ),
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     observe = commands.add_parser(OBSERVE, help="read one cleanup stage")
     attach = commands.add_parser(ATTACH, help="attach the record to the repeat receipt")
@@ -178,7 +212,7 @@ def build_parser(
             help="output file to write (refuses existing unless --overwrite)",
         )
         command.add_argument(
-            "--overwrite",
+            OVERWRITE_OPTION,
             action="store_true",
             help="atomically replace --out if it already exists",
         )
@@ -201,17 +235,44 @@ def build_parser(
 
 
 def _read(path: str) -> dict[str, Any]:
+    """Load one UTF-8 JSON stage or receipt input from disk.
+
+    :param path: Filesystem path to the JSON input file.
+    :returns: Decoded JSON object mapping.
+    """
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def _output_exists_error(path: str) -> AgentCleanupError:
+    """Build an actionable error explaining how to handle an existing ``--out`` file.
+
+    Refusing silent overwrites protects prior qualification evidence from
+    accidental re-runs while telling operators the three safe next steps:
+    remove the existing file, pass ``--overwrite``, or pick a new ``--out`` path.
+
+    :param path: Existing output file path that blocked the write.
+    :returns: ``AgentCleanupError`` carrying the ``agent_cleanup_output_exists`` reason.
+    """
     return AgentCleanupError(
-        "agent_cleanup_output_exists: remove the existing receipt first "
-        f"({path}), pass --overwrite, or pass a new --out path"
+        f"{AGENT_CLEANUP_OUTPUT_EXISTS}: remove the existing receipt first "
+        f"({path}), pass {OVERWRITE_OPTION}, or pass a new --out path"
     )
 
 
 def _write(path: str, document: Mapping[str, Any], *, overwrite: bool = False) -> None:
+    """Stage and atomically publish one cleanup stage or receipt document.
+
+    Delegates to ``write_json_atomic`` so mid-write crashes cannot leave
+    truncated JSON on disk, and translates ``FileExistsError`` from default
+    ``os.link`` publication into the actionable ``agent_cleanup_output_exists``
+    error when ``overwrite`` is ``False``.
+
+    :param path: Destination file path for the JSON output.
+    :param document: Serialized stage or cleanup-attached receipt document.
+    :param overwrite: Atomically replace ``path`` via ``os.replace`` when ``True``;
+        otherwise fail closed if ``path`` exists.
+    :raises AgentCleanupError: If ``overwrite`` is ``False`` and ``path`` already exists.
+    """
     try:
         write_json_atomic(Path(path), document, overwrite=overwrite)
     except FileExistsError as error:
@@ -221,7 +282,11 @@ def _write(path: str, document: Mapping[str, Any], *, overwrite: bool = False) -
 def observe(
     installed: InstalledAgent, args: argparse.Namespace, connect: Mapping[str, Any]
 ) -> dict[str, object]:
-    """Bind the installed copy to the recorded scope and read one stage.
+    """Bind the installed copy to the recorded scope and verify cleanup absence.
+
+    Independently queries the live GitLab project and Kubernetes cluster using
+    the same installed copy that wrote the ``connect`` receipt so cleanup claims
+    cannot rely on self-attestation or stale targets.
 
     :param installed: Modules of the copy named by ``--skill``.
     :param args: Parsed ``observe`` arguments with the series' target selection.
@@ -298,11 +363,16 @@ def _print(status: ModuleType, token: str, field: str, value: object) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run one subcommand and print its status line as JSON.
+    """Run one qualification subcommand and emit a canonical JSON status line.
+
+    Fails fast with ``BLOCKED`` and ``agent_cleanup_output_exists`` before
+    performing live authority reads if ``--out`` already exists without
+    ``--overwrite``, while still relying on ``write_json_atomic``'s ``os.link``
+    check to prevent concurrent overwrite races.
 
     :param argv: Command arguments, or the process arguments when absent.
     :returns: Installed exit code of PASS after writing the output file, or of
-        BLOCKED when binding, a read or a check fails.
+        BLOCKED when binding, an existing output guard, a read, or a check fails.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     skill = _skill(arguments)

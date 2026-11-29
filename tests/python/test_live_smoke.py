@@ -1076,9 +1076,13 @@ def test_cleanup_checks_github_owner_before_provider_calls(
         pytest.fail("cleanup contacted a provider despite github_owner mismatch")
 
     monkeypatch.setattr(live_smoke, "_urlopen", refuse_request)
-    with pytest.raises(live_smoke.SmokeError, match="github_owner_mismatch"):
+    with pytest.raises(
+        live_smoke.SmokeError, match=live_smoke.REASON_GITHUB_OWNER_MISMATCH
+    ):
         session.cleanup_plan(tmp_path, "run1", observe=False)
-    with pytest.raises(live_smoke.SmokeError, match="github_owner_mismatch"):
+    with pytest.raises(
+        live_smoke.SmokeError, match=live_smoke.REASON_GITHUB_OWNER_MISMATCH
+    ):
         session.cleanup(tmp_path, "run1", confirm_plan="ignored")
 
 
@@ -1090,7 +1094,9 @@ def test_cleanup_blocks_when_authenticated_github_login_differs_from_ledger_owne
     _apply(session, "ci14", "mirror", "run1", tmp_path)
     github_fake.user["login"] = "different-user"
     session._github._identity = None
-    with pytest.raises(live_smoke.SmokeError, match="github_owner_mismatch"):
+    with pytest.raises(
+        live_smoke.SmokeError, match=live_smoke.REASON_GITHUB_OWNER_MISMATCH
+    ):
         _cleanup(session, tmp_path, "run1")
     assert github_fake.repositories
 
@@ -1162,8 +1168,8 @@ def test_sigterm_handler_persists_ledger_emits_blocked_json_and_restores_handler
     assert signal.getsignal(signal.SIGINT) == prev_int
     assert signal.getsignal(signal.SIGTERM) == prev_term
     blocked = json.loads(capsys.readouterr().out)
-    assert blocked["status"] == "BLOCKED"
-    assert blocked["reason"] == "interrupted"
+    assert blocked["status"] == live_smoke.STATUS_BLOCKED
+    assert blocked["reason"] == live_smoke.REASON_INTERRUPTED
     assert blocked["signal"] == "SIGTERM"
     assert blocked["ledger"]["objects"]["github"]["id"] > 0
 
@@ -1216,11 +1222,13 @@ def test_fixture_name_length_boundary_100_vs_101(
 ) -> None:
     """Finding 5: 100-char fixture name passes; 101-char fails closed everywhere."""
     session, _, _ = smoke
-    # "smoke-" (6) + "p" (1) + "-" (1) + "c" (1) + "-" (1) = 10 prefix chars -> 90-char?
-    # Note NAME_PATTERN caps each segment at 64, so 30 + 30 + 28 = 88 + 12 = 100 chars!
+    # Note NAME_PATTERN caps each segment at 64, so 30 + 30 + 32 + 12 = 100 chars.
     ok_name = live_smoke.fixture_name("a" * 30, "b" * 30, "c" * 32)
-    assert len(ok_name) == 100
-    assert len(session.plan("a" * 30, "b" * 30, "c" * 32)["name"]) == 100
+    assert len(ok_name) == live_smoke.MAX_FIXTURE_NAME_LENGTH
+    assert (
+        len(session.plan("a" * 30, "b" * 30, "c" * 32)["name"])
+        == live_smoke.MAX_FIXTURE_NAME_LENGTH
+    )
 
     with pytest.raises(live_smoke.SmokeError, match="fixture_name_too_long"):
         live_smoke.fixture_name("a" * 30, "b" * 30, "c" * 33)
@@ -1281,13 +1289,16 @@ def test_empty_ledger_refuses_to_close(
     )
     ledger.write(tmp_path)
     for reconcile in (False, True):
-        with pytest.raises(live_smoke.SmokeError, match="ledger_empty"):
+        with pytest.raises(live_smoke.SmokeError, match=live_smoke.REASON_LEDGER_EMPTY):
             session.cleanup_plan(tmp_path, "empty1", reconcile=reconcile, observe=False)
-        with pytest.raises(live_smoke.SmokeError, match="ledger_empty"):
+        with pytest.raises(live_smoke.SmokeError, match=live_smoke.REASON_LEDGER_EMPTY):
             session.cleanup(
                 tmp_path, "empty1", reconcile=reconcile, confirm_plan="ignored"
             )
-    assert live_smoke.SmokeLedger.read(tmp_path, "empty1").status == "open"
+    assert (
+        live_smoke.SmokeLedger.read(tmp_path, "empty1").status
+        == live_smoke.LEDGER_STATUS_OPEN
+    )
 
 
 def test_rename_expected_id_guards_both_providers(
@@ -1304,7 +1315,7 @@ def test_rename_expected_id_guards_both_providers(
         github.rename_repository("spyroot/missing", "new-name", 123)
     created_gh = github.create_repository("smoke-ci14-mirror-rn-a")
     real_gh_id = int(created_gh["id"])
-    with pytest.raises(live_smoke.SmokeError, match="identity_changed"):
+    with pytest.raises(live_smoke.SmokeError, match=live_smoke.REASON_IDENTITY_CHANGED):
         github.rename_repository(
             "spyroot/smoke-ci14-mirror-rn-a", "new-name", real_gh_id + 1
         )
@@ -1317,14 +1328,14 @@ def test_rename_expected_id_guards_both_providers(
     created_gl = gitlab.create_project(int(grp["id"]), "smoke-ci14-mirror-rn-gl")
     gl_id = int(created_gl["id"])
     gl_path = str(created_gl["path_with_namespace"])
-    with pytest.raises(live_smoke.SmokeError, match="identity_changed"):
+    with pytest.raises(live_smoke.SmokeError, match=live_smoke.REASON_IDENTITY_CHANGED):
         gitlab.rename_project(gl_path, "renamed-gl", gl_id + 1)
     renamed_gl = gitlab.rename_project(gl_path, "renamed-gl", gl_id)
     assert renamed_gl["id"] == gl_id
     assert renamed_gl["name"] == "renamed-gl"
 
     gitlab_fake.projects[gl_path]["marked_for_deletion_on"] = "2027-01-01"
-    with pytest.raises(live_smoke.SmokeError, match="identity_changed"):
+    with pytest.raises(live_smoke.SmokeError, match=live_smoke.REASON_IDENTITY_CHANGED):
         gitlab.rename_project(gl_path, "renamed-again", gl_id)
 
 
@@ -1372,7 +1383,7 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         )
         == 2
     )
-    assert "confirm_plan_required" in capsys.readouterr().err
+    assert live_smoke.REASON_CONFIRM_PLAN_REQUIRED in capsys.readouterr().err
     assert calls == []
 
     # 2. apply --plan produces deterministic plan_digest with zero HTTP calls
@@ -1420,7 +1431,7 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         )
         == 2
     )
-    assert "confirm_plan_mismatch" in capsys.readouterr().err
+    assert live_smoke.REASON_CONFIRM_PLAN_MISMATCH in capsys.readouterr().err
     assert not github_fake.repositories
 
     # 4. Confirmed apply succeeds
@@ -1463,7 +1474,7 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         )
         == 2
     )
-    assert "confirm_plan_required" in capsys.readouterr().err
+    assert live_smoke.REASON_CONFIRM_PLAN_REQUIRED in capsys.readouterr().err
 
     # 6. Cleanup --plan + confirmed cleanup --apply
     assert (
@@ -1500,7 +1511,7 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         == 0
     )
     closed_doc = json.loads(capsys.readouterr().out)
-    assert closed_doc["cleanup_action"] == "APPLIED"
+    assert closed_doc["cleanup_action"] == live_smoke.ACTION_APPLIED
 
     # 7. Repeat cleanup with --repeat executes zero DELETEs and returns NO_OP
     calls.clear()
@@ -1523,5 +1534,5 @@ def test_cli_confirm_plan_and_repeat_noop_flow(
         == 0
     )
     repeat_doc = json.loads(capsys.readouterr().out)
-    assert repeat_doc["cleanup_action"] == "NO_OP"
+    assert repeat_doc["cleanup_action"] == live_smoke.ACTION_NO_OP
     assert all(method == "GET" for method, _ in calls)

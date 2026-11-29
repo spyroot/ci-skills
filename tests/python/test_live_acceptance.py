@@ -3038,7 +3038,11 @@ def test_agent_policy_join_rejects_partial_or_duplicate_series(
 
 
 def _copy_skill_git_repo(tmp_path: Path) -> tuple[Path, Path, str]:
-    """Copy ``ci-skills/{bin,lib,schemas}`` into an isolated git repository at R1."""
+    """Copy ``ci-skills/{bin,lib,schemas}`` into an isolated git repository at R1.
+
+    :param tmp_path: Pytest temporary directory isolating the test git repository.
+    :returns: Repository root, ``ci-skills`` tree path, and baseline commit SHA.
+    """
     repo = tmp_path / "carry_forward_repo"
     skill = repo / "ci-skills"
     skill.mkdir(parents=True)
@@ -3055,7 +3059,14 @@ def _copy_skill_git_repo(tmp_path: Path) -> tuple[Path, Path, str]:
 
 
 def _commit_skill_change(repo: Path, rel_path: str, append_text: str, msg: str) -> str:
-    """Append ``append_text`` to ``ci-skills/<rel_path>``, commit, and check out."""
+    """Append ``append_text`` to ``ci-skills/<rel_path>``, commit, and check out.
+
+    :param repo: Isolated git repository created by :func:`_copy_skill_git_repo`.
+    :param rel_path: Relative file path beneath ``ci-skills/``.
+    :param append_text: Text appended to simulate a minimal code/asset/schema edit.
+    :param msg: Commit message for the isolated test commit.
+    :returns: Full 40-character commit SHA of the new commit.
+    """
     target = repo / "ci-skills" / rel_path
     target.write_text(
         target.read_text(encoding="utf-8") + append_text, encoding="utf-8"
@@ -3071,7 +3082,13 @@ def _commit_skill_change(repo: Path, rel_path: str, append_text: str, msg: str) 
 
 
 def _stamp_receipt(receipt: JSONObject, skill_root: Path, revision: str) -> JSONObject:
-    """Bind a synthetic receipt to ``skill_root`` and ``revision``."""
+    """Bind a synthetic receipt to ``skill_root`` and ``revision``.
+
+    :param receipt: Base receipt fixture to clone and re-stamp.
+    :param skill_root: Skill tree whose current digests stamp the receipt.
+    :param revision: Verified commit SHA recorded in ``skill.revision.value``.
+    :returns: Stamped deep copy of ``receipt``.
+    """
     from lib.python.core.provenance import functional_digest, tree_digest
 
     stamped = deepcopy(receipt)
@@ -3212,7 +3229,7 @@ def test_carry_forward_blocks_on_1_byte_entrypoint_lib_asset_or_schema_change(
     )
     assert res_mirror_lib["status"] == STATUS.BLOCKED
     assert (
-        f"{MIRROR_APPLIED_FILE}:capability_digest_mismatch"
+        f"{MIRROR_APPLIED_FILE}:{ACCEPTANCE.CAPABILITY_DIGEST_MISMATCH}"
         in res_mirror_lib["problems"]
     )
 
@@ -3227,7 +3244,7 @@ def test_carry_forward_blocks_on_1_byte_entrypoint_lib_asset_or_schema_change(
         aggregate=False,
     )
     assert res["status"] == STATUS.BLOCKED
-    assert "access.json:capability_digest_mismatch" in res["problems"]
+    assert f"access.json:{ACCEPTANCE.CAPABILITY_DIGEST_MISMATCH}" in res["problems"]
     assert "access.json:functional_digest_mismatch" in res["problems"]
     res_gl = ACCEPTANCE.evaluate(
         {},
@@ -3270,7 +3287,10 @@ def test_carry_forward_blocks_on_1_byte_entrypoint_lib_asset_or_schema_change(
         aggregate=False,
     )
     assert res_mirror["status"] == STATUS.BLOCKED
-    assert f"{MIRROR_APPLIED_FILE}:capability_digest_mismatch" in res_mirror["problems"]
+    assert (
+        f"{MIRROR_APPLIED_FILE}:{ACCEPTANCE.CAPABILITY_DIGEST_MISMATCH}"
+        in res_mirror["problems"]
+    )
     assert f"{MIRROR_APPLIED_FILE}:functional_digest_mismatch" in res_mirror["problems"]
 
 
@@ -3295,7 +3315,10 @@ def test_carry_forward_fails_closed_on_provenance_and_revision_tampering(
         aggregate=False,
     )
     assert res_unreach["status"] == STATUS.BLOCKED
-    assert "a.json:carry_forward_source_unavailable" in res_unreach["problems"]
+    assert (
+        f"a.json:{ACCEPTANCE.CARRY_FORWARD_SOURCE_UNAVAILABLE}"
+        in res_unreach["problems"]
+    )
     assert "a.json:functional_digest_mismatch" in res_unreach["problems"]
 
     # Unverified revision
@@ -3320,7 +3343,10 @@ def test_carry_forward_fails_closed_on_provenance_and_revision_tampering(
         {}, {"a.json": tampered}, skill, NOW, max_age_days=MAX_AGE_DAYS, aggregate=False
     )
     assert res_tamp["status"] == STATUS.BLOCKED
-    assert "a.json:recorded_functional_digest_mismatch" in res_tamp["problems"]
+    assert (
+        f"a.json:{ACCEPTANCE.RECORDED_FUNCTIONAL_DIGEST_MISMATCH}"
+        in res_tamp["problems"]
+    )
     assert "a.json:functional_digest_mismatch" in res_tamp["problems"]
 
     # Unknown kind
@@ -3335,7 +3361,7 @@ def test_carry_forward_fails_closed_on_provenance_and_revision_tampering(
         aggregate=False,
     )
     assert res_unk["status"] == STATUS.BLOCKED
-    assert "a.json:capability_unknown" in res_unk["problems"]
+    assert f"a.json:{ACCEPTANCE.CAPABILITY_UNKNOWN}" in res_unk["problems"]
     assert "a.json:functional_digest_mismatch" in res_unk["problems"]
 
 
@@ -3363,7 +3389,7 @@ def test_carry_forward_allows_distinct_revisions_across_capabilities_but_blocks_
     )
     assert res_ok["status"] == STATUS.PASS, res_ok["problems"]
     assert res_ok["tested_revision"] is None
-    assert "mixed_tested_revisions" not in res_ok["problems"]
+    assert ACCEPTANCE.MIXED_TESTED_REVISIONS not in res_ok["problems"]
 
     # Same capability at rev1 and rev2 -> BLOCKED with mixed_tested_revisions
     access_r2 = _stamp_receipt(setup_r1["access.json"], skill, rev2)
@@ -3377,4 +3403,28 @@ def test_carry_forward_allows_distinct_revisions_across_capabilities_but_blocks_
     )
     assert res_conflict["status"] == STATUS.BLOCKED
     assert res_conflict["tested_revision"] is None
-    assert "mixed_tested_revisions" in res_conflict["problems"]
+    assert ACCEPTANCE.MIXED_TESTED_REVISIONS in res_conflict["problems"]
+
+
+def test_capability_digest_rejects_internal_symlinks_before_dereferencing(
+    tmp_path: Path,
+) -> None:
+    """Symlinks inside bin/ or schemas/ pointing inside the tree must still fail closed."""
+    _, skill, _ = _copy_skill_git_repo(tmp_path)
+    schema_target = skill / "schemas" / "results" / "gitlab-mirror.schema.json"
+    schema_symlink = skill / "schemas" / "results" / "symlinked-mirror.schema.json"
+    schema_target.replace(schema_symlink)
+    schema_target.symlink_to(schema_symlink)
+    with pytest.raises(
+        ACCEPTANCE.AcceptanceError, match="capability_schema_missing:gitlab_mirror"
+    ):
+        ACCEPTANCE.capability_digest(skill, "gitlab_mirror")
+
+    entrypoint = skill / "bin" / "access_check.py"
+    entrypoint_real = skill / "bin" / "access_check_real.py"
+    entrypoint.replace(entrypoint_real)
+    entrypoint.symlink_to(entrypoint_real)
+    with pytest.raises(
+        ACCEPTANCE.AcceptanceError, match="capability_entrypoint_missing:access_check"
+    ):
+        ACCEPTANCE.capability_digest(skill, "access_check")

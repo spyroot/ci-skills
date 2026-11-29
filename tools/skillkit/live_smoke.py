@@ -27,6 +27,32 @@ needs no credentials and mutates nothing. Deletion is identity-guarded and verif
 absent by path and by native ID, then repeated once; GitLab project removal is
 asynchronous (HTTP 202) and is polled to absence.
 
+Why the ``#167`` lifecycle safeguards exist and what problems they solve:
+
+- **Pending-create triage:** Persisting ``pending_create`` before ``POST`` avoids
+  orphaning fixtures if a crash or 5xx/408 happens mid-request, while clearing it
+  on deterministic 4xx client rejections (except 408) prevents wedging the ledger
+  when no provider resource was created.
+- **Nested GitLab subgroup encoding:** ``encode_path(..., safe="")`` percent-encodes
+  ``/`` as ``%2F`` so subgroup paths work on GitLab REST routes while GitHub
+  ``/repos/{owner}/{repo}`` keeps ``safe="/"``.
+- **Owner continuity:** Binding ``github_owner`` into the ledger and verifying it
+  offline and before ``DELETE`` prevents cross-owner deletion accidents if
+  credentials change between runs.
+- **Signal safety & atomic ledgers:** ``interrupt_guard`` translates ``SIGINT``
+  and ``SIGTERM`` into ``SmokeInterrupted`` and masks re-entrant signals so the
+  ledger flushes via ``atomic_io.write_json_atomic`` rather than truncating or
+  aborting silently.
+- **Name limits & HTTP-first parsing:** Enforcing GitHub's 100-character limit
+  before creating cross-provider state avoids half-created fixtures, and checking
+  HTTP status before ``json.loads`` prevents HTML 502/503/504 gateway errors from
+  being misclassified as ``response_not_json``.
+- **Identity-bound plans & close guards:** ``rename_repository``/``rename_project``
+  verify ``expected_id`` before and after mutation against squatting or drift,
+  empty-ledger closes refuse to fabricate absence proofs, ``--confirm-plan`` binds
+  mutations to an exact SHA-256 ``plan_digest``, and ``--repeat`` proves idempotent
+  ``NO_OP`` absence with zero ``DELETE`` calls.
+
 The checkout provides the shared provider resource lock.
 
 Author Mustafa Bayramov
@@ -63,6 +89,19 @@ PLAN_KIND: Final = "ci_skills_live_smoke_plan"
 CLEANUP_PLAN_KIND: Final = "ci_skills_live_smoke_cleanup_plan"
 LEDGER_STATUS_OPEN: Final = "open"
 LEDGER_STATUS_CLOSED: Final = "closed"
+STATUS_PLANNED: Final = "PLANNED"
+STATUS_BLOCKED: Final = "BLOCKED"
+ACTION_APPLIED: Final = "APPLIED"
+ACTION_NO_OP: Final = "NO_OP"
+
+REASON_CONFIRM_PLAN_REQUIRED: Final = "confirm_plan_required"
+REASON_CONFIRM_PLAN_MISMATCH: Final = "confirm_plan_mismatch"
+REASON_CONFLICTING_MODE_FLAGS: Final = "conflicting_mode_flags"
+REASON_RUN_ID_REQUIRED: Final = "run_id_required"
+REASON_INTERRUPTED: Final = "interrupted"
+REASON_LEDGER_EMPTY: Final = "ledger_empty"
+REASON_IDENTITY_CHANGED: Final = "identity_changed"
+REASON_GITHUB_OWNER_MISMATCH: Final = "github_owner_mismatch"
 
 GITHUB_SYSTEM: Final = "github"
 GITLAB_SYSTEM: Final = "gitlab"
@@ -105,7 +144,12 @@ TOKEN_KIND_UNKNOWN: Final = "unknown"
 
 
 class SmokeError(Exception):
-    """One failed smoke lifecycle step with a reportable reason."""
+    """One failed smoke lifecycle step with a reportable reason.
+
+    Carries a stable machine ``reason`` and optional ``status_code`` so callers
+    and retry/pending-create guards can distinguish deterministic 4xx rejections
+    from ambiguous 408/5xx/transport failures without parsing prose messages.
+    """
 
     def __init__(
         self,
@@ -127,7 +171,13 @@ class SmokeError(Exception):
 
 
 class SmokeInterrupted(KeyboardInterrupt):
-    """Raised when SIGINT or SIGTERM interrupts a smoke lifecycle run."""
+    """Raised when ``SIGINT`` or ``SIGTERM`` interrupts a smoke lifecycle run.
+
+    Subclassing ``KeyboardInterrupt`` with the caught signal's canonical name
+    lets CLI handlers separate external signal aborts from ``SmokeError``
+    validation failures and emit structured ``BLOCKED`` JSON with the latest
+    persisted ledger.
+    """
 
     def __init__(self, signum: int) -> None:
         """Record the signal number and canonical signal name.
@@ -141,11 +191,16 @@ class SmokeInterrupted(KeyboardInterrupt):
 
 @contextlib.contextmanager
 def interrupt_guard() -> Iterator[None]:
-    """Translate SIGINT and SIGTERM into :class:`SmokeInterrupted` and restore handlers.
+    """Translate ``SIGINT`` and ``SIGTERM`` into :class:`SmokeInterrupted`.
 
+    Default ``SIGTERM`` handling terminates Python immediately without running
+    ``finally`` or ledger-flush blocks. Installing a main-thread handler that
+    masks subsequent signals during unwind and raises :class:`SmokeInterrupted`
+    ensures ledgers persist cleanly and previous handlers are restored on exit.
     Safe to enter from non-main threads, where signal installation is skipped.
 
     :yields: Control while signal handlers are active.
+    :ytype: None
     """
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -168,7 +223,15 @@ def interrupt_guard() -> Iterator[None]:
 
 
 def _is_deterministic_client_rejection(exc: SmokeError) -> bool:
-    """Return whether ``exc`` represents a deterministic 4xx POST rejection."""
+    """Return whether ``exc`` proves a ``POST`` created nothing on the provider.
+
+    Deterministic 4xx responses (excluding 408 Request Timeout) guarantee the
+    provider rejected the creation request, so clearing ``pending_create`` keeps
+    partial-create ledgers cleanable instead of wedging them permanently.
+
+    :param exc: Smoke failure raised during a provider creation request.
+    :returns: ``True`` for 4xx HTTP statuses other than 408; ``False`` otherwise.
+    """
     return (
         exc.status_code is not None
         and 400 <= exc.status_code < 500
@@ -178,6 +241,10 @@ def _is_deterministic_client_rejection(exc: SmokeError) -> bool:
 
 def _plan_digest(document: Mapping[str, JSONValue]) -> str:
     """Compute the canonical SHA-256 digest of a plan payload.
+
+    Binds ``apply`` and ``cleanup`` mutations via ``--confirm-plan`` to the
+    exact targets and parameters produced by ``--plan`` so plans cannot drift
+    silently between preview and execution.
 
     :param document: Deterministic plan payload without volatile status fields.
     :returns: Lowercase 64-character hexadecimal SHA-256 digest.
@@ -273,7 +340,16 @@ def sanitize_segment(value: str, label: str) -> str:
 
 
 def _validate_fixture_name_length(name: str) -> None:
-    """Fail closed when a fixture name exceeds GitHub's 100-character limit."""
+    """Fail closed when a fixture name exceeds GitHub's 100-character limit.
+
+    Each individual segment matches ``NAME_PATTERN`` (up to 64 chars), so their
+    combined ``smoke-<phase>-<case>-<run_id>`` name can exceed GitHub's 100-char
+    repository limit and fail partway through cross-provider ``apply`` if not
+    checked up front.
+
+    :param name: Candidate fixture or renamed repository/project name.
+    :raises SmokeError: With ``fixture_name_too_long`` when length exceeds 100.
+    """
     if len(name) > MAX_FIXTURE_NAME_LENGTH:
         raise SmokeError(
             "fixture_name_too_long",
@@ -284,11 +360,16 @@ def _validate_fixture_name_length(name: str) -> None:
 def fixture_name(phase: str, case: str, run_id: str) -> str:
     """Build the deterministic fixture name shared by GitHub and GitLab.
 
+    Enforces ``NAME_PATTERN`` per segment and GitHub's 100-character total cap
+    before either provider is contacted so ``apply`` cannot create an orphaned
+    project on one provider before failing validation on the other.
+
     :param phase: Phase bucket, e.g. ``ci14``.
     :param case: Smoke case, e.g. ``mirror``.
     :param run_id: Run identifier the caller chose for this fixture set.
-    :returns: The smoke- name both systems use.
-    """
+    :returns: The ``smoke-<phase>-<case>-<run_id>`` name both systems use.
+    :raises SmokeError: If any segment is invalid or total length exceeds 100.
+    """  # noqa: DOC502 - sanitize_segment and _validate_fixture_name_length raise SmokeError.
     name = NAME_TEMPLATE.format(
         phase=sanitize_segment(phase, "phase"),
         case=sanitize_segment(case, "case"),
@@ -308,9 +389,25 @@ def _urlopen(request: urllib.request.Request, timeout_seconds: float) -> object:
     return urllib.request.urlopen(request, timeout=timeout_seconds)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ApiResponse:
-    """One REST response with the headers the smoke evidence needs."""
+    """One REST response with the headers the smoke evidence needs.
+
+    .. attribute :: status
+        :type: int
+
+        HTTP response status code.
+
+    .. attribute :: body
+        :type: JSONValue
+
+        Decoded JSON body, or ``None`` when the response payload is empty.
+
+    .. attribute :: headers
+        :type: Mapping[str, str]
+
+        Lowercased HTTP response headers.
+    """
 
     status: int
     body: JSONValue
@@ -348,15 +445,20 @@ class RestClient:
         body: Optional[JSONObject] = None,
         expected: Sequence[int] = (HTTPStatus.OK,),
     ) -> ApiResponse:
-        """Send one JSON request and map failures to stable smoke reasons.
+        """Send one JSON request and check HTTP status before JSON decoding.
+
+        Validating ``status in expected`` prior to ``json.loads`` prevents HTML
+        502/503/504 gateway error pages from being misclassified as
+        ``response_not_json``, while preserving ``status_code`` on the raised
+        ``SmokeError`` for deterministic-rejection triage.
 
         :param method: HTTP method name.
         :param path: Absolute path beginning with ``/``.
         :param body: Optional JSON object sent as the request body.
         :param expected: Status codes treated as success.
         :returns: Response with lowercased header names.
-        :raises SmokeError: On transport failure, JSON decode failure or an
-            unexpected status, with the provider message when present.
+        :raises SmokeError: On transport failure, unexpected HTTP status, or
+            non-JSON body on an expected status.
         """
         url = f"{self._base_url}{path}"
         data: Optional[bytes] = None
@@ -397,7 +499,14 @@ class RestClient:
 
 
 def _extract_error_message(payload: bytes) -> str:
-    """Best-effort extract a provider JSON ``message`` string from an error body."""
+    """Best-effort extract a provider JSON ``message`` string from an error body.
+
+    Gracefully returns ``""`` for HTML gateway error pages or non-UTF-8 payloads
+    so ``RestClient.request`` still surfaces the HTTP status code.
+
+    :param payload: Raw HTTP error response bytes.
+    :returns: Provider error message string if present and JSON, else ``""``.
+    """
     if not payload:
         return ""
     try:
@@ -412,7 +521,12 @@ def _extract_error_message(payload: bytes) -> str:
 
 
 def encode_path(value: str, *, safe: str = "") -> str:
-    """URL-encode one provider path parameter.
+    """URL-encode one provider path parameter with explicit slash handling.
+
+    GitLab REST endpoints require nested subgroup and project path segments
+    (e.g. ``parent/subgroup/project``) to encode ``/`` as ``%2F`` (``safe=""``),
+    whereas GitHub ``/repos/{owner}/{repo}`` routes require literal ``/``
+    (``safe="/"``).
 
     :param value: Raw path, e.g. ``parent/subgroup`` or ``owner/repo``.
     :param safe: Characters preserved unencoded; use ``"/"`` for GitHub
@@ -465,6 +579,7 @@ class GitHubSmoke:
         """Read and cache the authenticated GitHub user.
 
         :returns: The ``/user`` record; never holds credential material.
+        :raises SmokeError: If the ``/user`` payload is not a JSON object.
         """
         if self._identity is None:
             response = self._client.request("GET", "/user")
@@ -489,6 +604,7 @@ class GitHubSmoke:
         """Report the authenticated account login.
 
         :returns: Login of the token owner; the token itself stays private.
+        :raises SmokeError: If the authenticated user record lacks a ``login``.
         """
         record = self.identity()
         login = record.get("login")
@@ -506,13 +622,15 @@ class GitHubSmoke:
             owner.casefold() != self._owner.casefold()
             or owner.casefold() != self.login().casefold()
         ):
-            raise SmokeError("github_owner_mismatch", owner)
+            raise SmokeError(REASON_GITHUB_OWNER_MISMATCH, owner)
 
     def repository(self, path: str) -> Optional[JSONObject]:
         """Read one repository by ``owner/name``.
 
         :param path: Full repository path.
         :returns: Repository record, or ``None`` when GitHub answers 404.
+        :raises SmokeError: If the API returns an unexpected non-404 status or a
+            non-object JSON body.
         """
         encoded = encode_path(path, safe="/")
         try:
@@ -530,6 +648,7 @@ class GitHubSmoke:
 
         :param repository_id: Numeric GitHub repository ID.
         :returns: Whether the ID still resolves.
+        :raises SmokeError: If GitHub answers with an unexpected non-404 status.
         """
         try:
             self._client.request("GET", f"/repositories/{repository_id}")
@@ -606,6 +725,10 @@ class GitHubSmoke:
     ) -> JSONObject:
         """Rename one repository after verifying its exact native identity.
 
+        Because repository names can be recreated or squatted after deletion or
+        drift, verifying ``expected_id`` and ``full_name`` both before ``PATCH``
+        and on the returned record prevents mutating an unrelated repository.
+
         :param path: Current full repository path.
         :param new_name: New repository name segment.
         :param expected_id: Native repository ID that must match before and after rename.
@@ -623,7 +746,7 @@ class GitHubSmoke:
             or not isinstance(current_path, str)
             or current_path.casefold() != path.casefold()
         ):
-            raise SmokeError("identity_changed", path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, path)
         owner = current_path.split("/", 1)[0]
         expected_new_path = f"{owner}/{new_name}"
         encoded = encode_path(path, safe="/")
@@ -639,7 +762,7 @@ class GitHubSmoke:
             or not isinstance(renamed_path, str)
             or renamed_path.casefold() != expected_new_path.casefold()
         ):
-            raise SmokeError("identity_changed", path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, path)
         return renamed
 
     def delete_repository(self, path: str, expected_id: int) -> JSONObject:
@@ -652,6 +775,8 @@ class GitHubSmoke:
         :param path: Full repository path recorded in the ledger.
         :param expected_id: Native ID the run created.
         :returns: Cleanup evidence with statuses for the ledger.
+        :raises SmokeError: If the repository is absent before delete, its native
+            ID or path drifted, or deletion/absence verification fails.
         """
         current = self.repository(path)
         if current is None:
@@ -662,7 +787,7 @@ class GitHubSmoke:
             or not isinstance(current_path, str)
             or current_path.casefold() != path.casefold()
         ):
-            raise SmokeError("identity_changed", path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, path)
         self._client.request(
             "DELETE",
             f"/repos/{encode_path(path, safe='/')}",
@@ -739,6 +864,7 @@ class GitLabSmoke:
         """Read the authenticated GitLab user.
 
         :returns: The ``/user`` record; never holds credential material.
+        :raises SmokeError: If the ``/user`` payload is not a JSON object.
         """
         response = self._client.request("GET", "/api/v4/user")
         if not isinstance(response.body, MutableMapping):
@@ -748,8 +874,14 @@ class GitLabSmoke:
     def group(self, full_path: str) -> Optional[JSONObject]:
         """Read one group by its full path.
 
+        Uses ``encode_path(..., safe="")`` so nested subgroup paths (such as
+        ``parent/subgroup``) encode ``/`` as ``%2F`` as GitLab's REST API
+        requires.
+
         :param full_path: Group path, e.g. ``ci-skills-smoke`` or ``parent/subgroup``.
         :returns: Group record, or ``None`` when absent.
+        :raises SmokeError: If GitLab returns an unexpected non-404 status or a
+            non-object JSON body.
         """
         try:
             response = self._client.request(
@@ -778,6 +910,8 @@ class GitLabSmoke:
         :param before_create: Persist intent immediately before sending the create.
         :param on_rejected: Clear pending intent when POST is deterministically rejected.
         :returns: Group record and whether this call created it.
+        :raises SmokeError: If group creation is forbidden, returns an unexpected
+            status, or yields a non-object body.
         """
         existing = self.group(full_path)
         if existing is not None:
@@ -809,8 +943,13 @@ class GitLabSmoke:
     def project(self, full_path: str) -> Optional[JSONObject]:
         """Read one project by its full path.
 
+        Uses ``encode_path(..., safe="")`` so projects under nested subgroups
+        resolve unambiguously through ``/api/v4/projects/{encoded}``.
+
         :param full_path: Project path with namespace.
         :returns: Project record, or ``None`` when absent.
+        :raises SmokeError: If GitLab returns an unexpected non-404 status or a
+            non-object JSON body.
         """
         encoded = encode_path(full_path, safe="")
         try:
@@ -840,6 +979,8 @@ class GitLabSmoke:
         :param on_created: Record the create response before the read-back.
         :param on_rejected: Clear pending intent when POST is deterministically rejected.
         :returns: The created project record with its native ID.
+        :raises SmokeError: If name length exceeds 100, creation is forbidden or
+            fails, or read-back does not match the created project ID.
         """
         _validate_fixture_name_length(name)
         if before_create is not None:
@@ -884,6 +1025,11 @@ class GitLabSmoke:
     ) -> JSONObject:
         """Rename one project after verifying its exact native identity.
 
+        Verifies ``expected_id``, path consistency, and absence of a
+        ``marked_for_deletion_on`` state before ``PUT`` and re-reads by native
+        ID afterward so renamed projects cannot collide with squatted or
+        pending-deletion entries.
+
         :param full_path: Current project path with namespace.
         :param new_name: New project display name.
         :param expected_id: Native project ID that must match before and after rename.
@@ -896,7 +1042,7 @@ class GitLabSmoke:
         if current is None:
             raise SmokeError("project_absent_before_rename", full_path)
         if current.get("marked_for_deletion_on"):
-            raise SmokeError("identity_changed", full_path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
         response = self._client.request(
             "PUT", f"/api/v4/projects/{expected_id}", {"name": new_name}
         )
@@ -911,7 +1057,7 @@ class GitLabSmoke:
             or readback.get("id") != expected_id
             or readback.get("name") != new_name
         ):
-            raise SmokeError("identity_changed", full_path)
+            raise SmokeError(REASON_IDENTITY_CHANGED, full_path)
         return updated
 
     def _cleanup_project(
@@ -1240,7 +1386,82 @@ def create_test_gitlab_repo(
 
 @dataclass
 class SmokeLedger:
-    """JSON ledger binding one apply run to the objects it created."""
+    """JSON ledger binding one apply run to the objects it created.
+
+    Persists ``github_owner``, ``gitlab_server``, ``pending_create``, and exact
+    native IDs atomically so crashes, ``SIGTERM``, or credential changes never
+    orphan fixtures or allow cross-owner deletions.
+
+    .. attribute :: run_id
+        :type: str
+
+        Run identifier isolating this fixture set and ledger file.
+
+    .. attribute :: phase
+        :type: str
+
+        Normalized phase segment used in the fixture name.
+
+    .. attribute :: case
+        :type: str
+
+        Normalized smoke case segment used in the fixture name.
+
+    .. attribute :: name
+        :type: str
+
+        Deterministic ``smoke-<phase>-<case>-<run_id>`` fixture name.
+
+    .. attribute :: objects
+        :type: MutableMapping[str, JSONObject]
+
+        Created provider object records keyed by system (``github``, ``gitlab``).
+
+    .. attribute :: status
+        :type: str
+
+        Ledger lifecycle state (``open`` or ``closed``).
+
+    .. attribute :: created_at
+        :type: str
+
+        ISO 8601 UTC timestamp when the ledger was created.
+
+    .. attribute :: closed_at
+        :type: Optional[str]
+
+        ISO 8601 UTC timestamp when cleanup closed the ledger, or ``None``.
+
+    .. attribute :: cleanup
+        :type: MutableMapping[str, JSONObject]
+
+        Per-system cleanup and repeat-absence verification evidence.
+
+    .. attribute :: github_owner
+        :type: Optional[str]
+
+        GitHub owner login bound at apply time for offline cleanup checks.
+
+    .. attribute :: gitlab_server
+        :type: Optional[str]
+
+        Credential-free GitLab base URL bound at apply time.
+
+    .. attribute :: gitlab_group
+        :type: Optional[JSONObject]
+
+        Created smoke group record when apply created the namespace, else ``None``.
+
+    .. attribute :: pending_create
+        :type: Optional[str]
+
+        System/kind currently in flight during ``POST`` creation, or ``None``.
+
+    .. attribute :: cleanup_action
+        :type: Optional[str]
+
+        Final cleanup outcome token (``APPLIED`` or ``NO_OP``), or ``None``.
+    """
 
     run_id: str
     phase: str
@@ -1360,7 +1581,11 @@ class SmokeLedger:
         return state_dir / f"{sanitize_segment(run_id, 'run_id')}.json"
 
     def write(self, state_dir: Path) -> Path:
-        """Replace the ledger after syncing its new contents to disk.
+        """Replace the ledger atomically after syncing its contents to disk.
+
+        Uses ``atomic_io.write_json_atomic(..., overwrite=True)`` so a crash or
+        ``SIGTERM`` during incremental ``pending_create``/``cleanup`` updates
+        never truncates the existing on-disk ledger.
 
         :param state_dir: Directory that holds smoke ledgers.
         :returns: The ledger path written.
@@ -1418,6 +1643,43 @@ def _locked_run(state_dir: Path, run_id: str) -> Iterator[Path]:
         raise SmokeError("run_lock_io_error", str(state_dir)) from exc
 
 
+def _require_confirmed_plan(
+    expected_digest: str, confirm_plan: Optional[str], run_id: str, action: str
+) -> None:
+    """Enforce exact ``--confirm-plan`` SHA-256 binding before mutating providers.
+
+    Requiring ``confirm_plan == expected_digest`` guarantees operators previewed
+    and confirmed the exact target plan rather than mutating with stale or
+    arbitrary parameters.
+
+    :param expected_digest: Canonical SHA-256 digest of the computed plan body.
+    :param confirm_plan: Caller-supplied confirmation digest.
+    :param run_id: Run identifier reported in mismatch diagnostics.
+    :param action: Lifecycle action name (``apply`` or ``cleanup``).
+    :raises SmokeError: If ``confirm_plan`` is missing or differs from ``expected_digest``.
+    """
+    if not confirm_plan:
+        raise SmokeError(
+            REASON_CONFIRM_PLAN_REQUIRED, f"{action} requires confirm_plan"
+        )
+    if confirm_plan != expected_digest:
+        raise SmokeError(REASON_CONFIRM_PLAN_MISMATCH, run_id)
+
+
+def _repeat_delete_record(repeat_absence: Mapping[str, JSONValue]) -> JSONObject:
+    """Build the canonical idempotent repeat-delete NO_OP verification record.
+
+    :param repeat_absence: Absence evidence returned by ``verify_absence``.
+    :returns: Structured repeat-delete record with ``mutated=False``.
+    """
+    return {
+        "action": ACTION_NO_OP,
+        "mutated": False,
+        "absent_by_path": bool(repeat_absence.get("absent_by_path")),
+        "absent_by_id": bool(repeat_absence.get("absent_by_id")),
+    }
+
+
 class LiveSmoke:
     """Plan, create and remove one deterministic fixture set for a smoke case.
 
@@ -1448,7 +1710,11 @@ class LiveSmoke:
         self._group_path = group_path
 
     def plan(self, phase: str, case: str, run_id: str) -> JSONObject:
-        """Describe the fixture set without touching either provider.
+        """Describe the fixture set and its ``plan_digest`` without provider I/O.
+
+        Validates segment syntax and GitHub's 100-character length limit offline
+        and hashes the deterministic plan body into ``plan_digest`` so
+        ``apply`` can bind mutations to the previewed plan.
 
         :param phase: Phase bucket, e.g. ``ci14``.
         :param case: Smoke case, e.g. ``mirror``.
@@ -1508,14 +1774,26 @@ class LiveSmoke:
         }
         return {
             **plan_body,
-            "status": "PLANNED",
+            "status": STATUS_PLANNED,
             "plan_digest": _plan_digest(plan_body),
         }
 
     def _validate_cleanup_ledger(
         self, ledger: SmokeLedger, run_id: str, *, repeat_noop: bool
     ) -> None:
-        """Validate local ledger invariants offline before provider calls."""
+        """Validate local ledger invariants offline before provider calls.
+
+        Checking ledger status, GitLab server, ``github_owner``, unresolved
+        ``pending_create``, and non-empty ``objects`` prior to any HTTP request
+        prevents cross-owner deletion attempts or fabricating absence proofs for
+        empty ledgers.
+
+        :param ledger: Loaded ledger for ``run_id``.
+        :param run_id: Run identifier requested for cleanup.
+        :param repeat_noop: Allow closed ledgers when re-verifying absence.
+        :raises SmokeError: If any ownership, server, status, pending-create, or
+            non-empty-ledger invariant fails.
+        """
         if repeat_noop:
             if ledger.status not in (LEDGER_STATUS_OPEN, LEDGER_STATUS_CLOSED):
                 raise SmokeError("ledger_invalid", "status")
@@ -1530,16 +1808,26 @@ class LiveSmoke:
             or ledger.github_owner.casefold() != self._owner.casefold()
         ):
             raise SmokeError(
-                "github_owner_mismatch",
+                REASON_GITHUB_OWNER_MISMATCH,
                 ledger.github_owner or "missing",
             )
         if ledger.pending_create is not None:
             raise SmokeError("create_outcome_unknown", ledger.pending_create)
         if not ledger.objects:
-            raise SmokeError("ledger_empty", run_id)
+            raise SmokeError(REASON_LEDGER_EMPTY, run_id)
 
     def _cleanup_plan_body(self, ledger: SmokeLedger, *, reconcile: bool) -> JSONObject:
-        """Build the canonical deterministic cleanup plan payload."""
+        """Build the canonical deterministic cleanup plan payload.
+
+        Separates the immutable, native-ID-bound deletion targets and
+        ``protected_survivors`` from volatile ``observed`` state so
+        ``plan_digest`` remains stable across preview and confirmed ``cleanup``.
+
+        :param ledger: Validated smoke ledger.
+        :param reconcile: Whether already-absent objects are tolerated on cleanup.
+        :returns: Canonical cleanup plan mapping ready for hashing.
+        :raises SmokeError: If any ledger object record lacks valid ``id``/``path``/``created``.
+        """
         targets: list[JSONObject] = []
         for key in sorted(ledger.objects):
             record = ledger.objects[key]
@@ -1607,6 +1895,12 @@ class LiveSmoke:
     ) -> JSONObject:
         """Build a read-only cleanup plan bound to the ledger's owned native IDs.
 
+        Computes ``plan_digest`` over the deterministic ledger targets so
+        operators can verify exact targets and ``protected_survivors`` (the
+        smoke group) before confirming ``cleanup --apply``. Optional live
+        ``observed`` checks stay outside the hashed plan body so planning works
+        both online and offline.
+
         :param state_dir: Directory that holds smoke ledgers.
         :param run_id: Run identifier whose ledger is inspected.
         :param reconcile: Whether absence during cleanup will be tolerated.
@@ -1614,14 +1908,14 @@ class LiveSmoke:
         :param observe: Read current provider state outside the hashed plan payload.
         :returns: Cleanup plan document with ``plan_digest``.
         :raises SmokeError: If the ledger is missing, invalid, mismatched, or empty.
-        """
+        """  # noqa: DOC502 - SmokeLedger.read and _validate_cleanup_ledger raise SmokeError.
         ledger = SmokeLedger.read(state_dir, run_id)
         self._validate_cleanup_ledger(ledger, run_id, repeat_noop=repeat_noop)
         plan_body = self._cleanup_plan_body(ledger, reconcile=reconcile)
         digest = _plan_digest(plan_body)
         result: JSONObject = {
             **plan_body,
-            "status": "PLANNED",
+            "status": STATUS_PLANNED,
             "plan_digest": digest,
         }
         if observe:
@@ -1650,7 +1944,11 @@ class LiveSmoke:
         *,
         confirm_plan: Optional[str] = None,
     ) -> SmokeLedger:
-        """Create the fixture set, enforcing stop-if-present on both providers.
+        """Create the fixture set, enforcing stop-if-present and plan binding.
+
+        Validates ``confirm_plan`` against ``plan()`` before acquiring the run
+        lock or creating any provider resource, so unconfirmed or mismatched
+        apply requests fail with zero mutations.
 
         :param phase: Phase bucket for the fixture name.
         :param case: Smoke case for the fixture name.
@@ -1660,12 +1958,9 @@ class LiveSmoke:
         :returns: The open ledger recording both created objects.
         :raises SmokeError: If confirmation is missing/mismatched, a ledger for
             ``run_id`` already exists, either fixture is present, or creation fails.
-        """
-        if not confirm_plan:
-            raise SmokeError("confirm_plan_required", "apply requires confirm_plan")
+        """  # noqa: DOC502 - _require_confirmed_plan and _apply raise SmokeError.
         expected_digest = str(self.plan(phase, case, run_id)["plan_digest"])
-        if confirm_plan != expected_digest:
-            raise SmokeError("confirm_plan_mismatch", run_id)
+        _require_confirmed_plan(expected_digest, confirm_plan, run_id, "apply")
         with _locked_run(state_dir, run_id) as directory:
             return self._apply(
                 phase, case, run_id, directory, confirm_plan=confirm_plan
@@ -1682,6 +1977,11 @@ class LiveSmoke:
     ) -> SmokeLedger:
         """Create a fixture pair while holding the run lock.
 
+        Persists ``pending_create`` before each ``POST`` and clears it only on
+        completion or deterministic 4xx client rejections (via ``on_rejected``)
+        so ambiguous 408/5xx/network failures preserve recovery evidence while
+        deterministic rejections never wedge subsequent cleanup.
+
         :param phase: Fixture phase.
         :param case: Fixture case.
         :param run_id: Operation ID.
@@ -1690,11 +1990,8 @@ class LiveSmoke:
         :returns: The open ledger.
         :raises SmokeError: If a fixture or ledger already exists or creation fails.
         """
-        if not confirm_plan:
-            raise SmokeError("confirm_plan_required", "apply requires confirm_plan")
         expected_digest = str(self.plan(phase, case, run_id)["plan_digest"])
-        if confirm_plan != expected_digest:
-            raise SmokeError("confirm_plan_mismatch", run_id)
+        _require_confirmed_plan(expected_digest, confirm_plan, run_id, "apply")
         name = fixture_name(phase, case, run_id)
         if SmokeLedger.path_for(state_dir, run_id).is_file():
             raise SmokeError("run_already_open", run_id)
@@ -1759,6 +2056,20 @@ class LiveSmoke:
             raise
         return ledger
 
+    def _verify_object_absence(
+        self,
+        system: object,
+        path: str,
+        expected_id: int,
+        deletion_path: Optional[str] = None,
+    ) -> JSONObject:
+        """Verify absence on the owning provider by both path and native ID."""
+        if system == GITHUB_SYSTEM:
+            return self._github.verify_absence(path, expected_id)
+        return self._gitlab.verify_absence(
+            path, expected_id, deletion_path=deletion_path
+        )
+
     def cleanup(
         self,
         state_dir: Path,
@@ -1770,11 +2081,12 @@ class LiveSmoke:
     ) -> SmokeLedger:
         """Delete the ledger objects with identity guards and absence read-back.
 
-        Objects are deleted in ledger key order. Each delete re-reads the object
-        and refuses a changed ID. With ``reconcile``, an object that is already
-        absent is recorded as cleaned instead of aborting, which finishes a
-        cleanup that a previous run left partial. With ``repeat_noop``, a closed
-        ledger re-verifies absence with zero delete calls and returns ``NO_OP``.
+        Objects are deleted in ledger key order after verifying owner continuity
+        and ``confirm_plan`` against ``cleanup_plan``. Each delete re-reads the
+        object and refuses a changed ID. With ``reconcile``, an object that is
+        already absent is verified absent and recorded without aborting. With
+        ``repeat_noop``, a closed ledger re-verifies absence with zero ``DELETE``
+        calls and records ``cleanup_action="NO_OP"``.
 
         :param state_dir: Directory that holds smoke ledgers.
         :param run_id: Run identifier whose ledger is closed.
@@ -1785,7 +2097,7 @@ class LiveSmoke:
         :raises SmokeError: If confirmation is missing/mismatched, the ledger is
             missing, already closed, empty, mismatched, an object identity changed,
             or an absence read-back fails.
-        """
+        """  # noqa: DOC502 - _cleanup raises SmokeError for validation/delete failures.
         with _locked_run(state_dir, run_id) as directory:
             return self._cleanup(
                 directory,
@@ -1806,6 +2118,10 @@ class LiveSmoke:
     ) -> SmokeLedger:
         """Close a verified ledger while holding its run lock.
 
+        Persists per-object cleanup evidence or error diagnostics after every
+        step and continues attempting remaining owned objects if one delete
+        fails so partial cleanups do not leave the second provider orphaned.
+
         :param state_dir: Canonical ledger directory.
         :param run_id: Operation ID.
         :param reconcile: Verify prior absences as cleanup evidence.
@@ -1817,11 +2133,9 @@ class LiveSmoke:
         ledger = SmokeLedger.read(state_dir, run_id)
         self._validate_cleanup_ledger(ledger, run_id, repeat_noop=repeat_noop)
         plan_body = self._cleanup_plan_body(ledger, reconcile=reconcile)
-        expected_digest = _plan_digest(plan_body)
-        if not confirm_plan:
-            raise SmokeError("confirm_plan_required", "cleanup requires confirm_plan")
-        if confirm_plan != expected_digest:
-            raise SmokeError("confirm_plan_mismatch", run_id)
+        _require_confirmed_plan(
+            _plan_digest(plan_body), confirm_plan, run_id, "cleanup"
+        )
         assert ledger.github_owner is not None
         self._github.require_owner(ledger.github_owner)
         if repeat_noop and ledger.status == LEDGER_STATUS_CLOSED:
@@ -1835,7 +2149,6 @@ class LiveSmoke:
                 system = record["system"]
                 path = str(record["path"])
                 raw_id = int(record["id"])
-                provider = self._github if system == GITHUB_SYSTEM else self._gitlab
                 try:
                     if system == GITHUB_SYSTEM:
                         evidence = self._github.delete_repository(path, raw_id)
@@ -1858,32 +2171,22 @@ class LiveSmoke:
                         errors.append(exc)
                         continue
                     evidence = {
-                        **provider.verify_absence(path, raw_id),
+                        **self._verify_object_absence(system, path, raw_id),
                         "already_absent": True,
                         "mutated": False,
                     }
-                repeat_absence = (
-                    self._github.verify_absence(path, raw_id)
-                    if system == GITHUB_SYSTEM
-                    else self._gitlab.verify_absence(
-                        path,
-                        raw_id,
-                        deletion_path=(
-                            str(evidence["deletion_path"])
-                            if evidence.get("deletion_path")
-                            else None
-                        ),
-                    )
+                deletion_path = (
+                    str(evidence["deletion_path"])
+                    if evidence.get("deletion_path")
+                    else None
+                )
+                repeat_absence = self._verify_object_absence(
+                    system, path, raw_id, deletion_path=deletion_path
                 )
                 evidence["action"] = (
-                    "NO_OP" if evidence.get("already_absent") else "APPLIED"
+                    ACTION_NO_OP if evidence.get("already_absent") else ACTION_APPLIED
                 )
-                evidence["repeat_delete"] = {
-                    "action": "NO_OP",
-                    "mutated": False,
-                    "absent_by_path": bool(repeat_absence.get("absent_by_path")),
-                    "absent_by_id": bool(repeat_absence.get("absent_by_id")),
-                }
+                evidence["repeat_delete"] = _repeat_delete_record(repeat_absence)
                 ledger.cleanup[key] = evidence
                 ledger.write(state_dir)
         except KeyboardInterrupt:
@@ -1891,7 +2194,7 @@ class LiveSmoke:
             raise
         if errors:
             raise errors[0]
-        ledger.cleanup_action = "NO_OP" if all_already_absent else "APPLIED"
+        ledger.cleanup_action = ACTION_NO_OP if all_already_absent else ACTION_APPLIED
         ledger.status = LEDGER_STATUS_CLOSED
         ledger.closed_at = utc_now()
         ledger.write(state_dir)
@@ -1900,7 +2203,16 @@ class LiveSmoke:
     def _repeat_closed_cleanup(
         self, ledger: SmokeLedger, state_dir: Path
     ) -> SmokeLedger:
-        """Re-verify absence with zero DELETE calls on an already-closed ledger."""
+        """Re-verify absence with zero ``DELETE`` calls on a closed ledger.
+
+        Implements idempotent ``cleanup --repeat`` so re-running cleanup after
+        closure proves absence without issuing destructive ``DELETE`` requests.
+
+        :param ledger: Closed smoke ledger whose objects must remain absent.
+        :param state_dir: Canonical ledger directory.
+        :returns: Updated ledger with ``cleanup_action="NO_OP"``.
+        :raises SmokeError: If any object is unexpectedly present again.
+        """
         errors: list[SmokeError] = []
         try:
             for key in sorted(ledger.objects):
@@ -1915,23 +2227,14 @@ class LiveSmoke:
                     else None
                 )
                 try:
-                    repeat_absence = (
-                        self._github.verify_absence(path, raw_id)
-                        if system == GITHUB_SYSTEM
-                        else self._gitlab.verify_absence(
-                            path, raw_id, deletion_path=deletion_path
-                        )
+                    repeat_absence = self._verify_object_absence(
+                        system, path, raw_id, deletion_path=deletion_path
                     )
                 except SmokeError as exc:
                     errors.append(exc)
                     continue
                 existing_entry = dict(prior) if isinstance(prior, Mapping) else {}
-                existing_entry["repeat_delete"] = {
-                    "action": "NO_OP",
-                    "mutated": False,
-                    "absent_by_path": bool(repeat_absence.get("absent_by_path")),
-                    "absent_by_id": bool(repeat_absence.get("absent_by_id")),
-                }
+                existing_entry["repeat_delete"] = _repeat_delete_record(repeat_absence)
                 ledger.cleanup[key] = existing_entry
                 ledger.write(state_dir)
         except KeyboardInterrupt:
@@ -1939,6 +2242,6 @@ class LiveSmoke:
             raise
         if errors:
             raise errors[0]
-        ledger.cleanup_action = "NO_OP"
+        ledger.cleanup_action = ACTION_NO_OP
         ledger.write(state_dir)
         return ledger
