@@ -12,6 +12,7 @@ from lib.python.core.gitlab.cluster_agent.selection import (
     ConnectSelection,
     release_name,
 )
+from lib.python.core.gitlab.cluster_agent.terms import InstallationRecoveryState
 from lib.python.core.json_types import (
     JSONObject,
     copy_json_object,
@@ -34,7 +35,6 @@ from lib.python.core.schema import SpecificationError, validate_specification
 _OWNERSHIP_SCHEMA: Final = "gitlab-agent-ownership.schema.json"
 _DATA_KEY: Final = "ownership.json"
 _KIND: Final = "ConfigMap"
-_PENDING: Final = "PENDING"
 _RECORD_UID: Final = "ownership_record_uid"
 
 CREDENTIAL_ID: Final = "registration_credential_id"
@@ -154,7 +154,7 @@ class AgentRecoveryStore:
     def _initial(document: JSONObject) -> bool:
         created = json_object(document["created"])
         return (
-            document["state"] == _PENDING
+            document["state"] == InstallationRecoveryState.PENDING
             and document[_RECORD_UID] is None
             and all(document[key] is None for key in _NATIVE_IDS)
             and created["ownership_record"] is True

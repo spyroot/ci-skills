@@ -38,6 +38,7 @@ from lib.python.core.gitlab.cluster_agent.terms import (
     AGENT_RUNTIME_KINDS,
     DELETE,
     PRESENT,
+    InstallationRecoveryState,
 )
 from lib.python.core.gitlab.gitlab_session import GitLabService
 from lib.python.core.helm.native import HelmClient, HelmRelease
@@ -213,9 +214,9 @@ def _installation_recovery(record: RecoveryRecord, namespace: str) -> bool:
     :returns: Whether public delete must use installation-only resource bounds.
     """
     state = record.document.get("state")
-    if state == "PENDING":
+    if state == InstallationRecoveryState.PENDING:
         return True
-    if state != "DELETING":
+    if state != InstallationRecoveryState.DELETING:
         return False
     try:
         _original_resources(record.document, namespace, installation_only=True)
@@ -485,11 +486,11 @@ def _read_delete(
     document = record.document
     scope = selection.scope
     state = document.get("state")
-    resume = state == "DELETING"
+    resume = state == InstallationRecoveryState.DELETING
     allowed = (
-        ("PENDING", "DELETING")
+        (InstallationRecoveryState.PENDING, InstallationRecoveryState.DELETING)
         if installation_only
-        else ("CONNECTED", "VERIFIED", "DELETING")
+        else ("CONNECTED", "VERIFIED", InstallationRecoveryState.DELETING)
     )
     if state not in allowed:
         raise KubernetesError(_RECORD_MISMATCH)
@@ -643,7 +644,11 @@ def _delete_tracked(
         if deadline.call(store.read) != record:
             raise KubernetesError("agent_delete_journal_changed")
     else:
-        deadline.call(store.replace, record, {**record.document, "state": "DELETING"})
+        deadline.call(
+            store.replace,
+            record,
+            {**record.document, "state": InstallationRecoveryState.DELETING.value},
+        )
 
     if before.token_present:
         deadline.call(provider.delete_token, agent.id, token)

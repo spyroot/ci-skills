@@ -7,6 +7,7 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Final
 
 from lib.python.core.kubernetes.kinds import LEASE_KIND, REPLICA_SET_KIND
@@ -15,6 +16,14 @@ from lib.python.core.kubernetes.kinds import LEASE_KIND, REPLICA_SET_KIND
 CONNECT: Final = "connect"
 VERIFY: Final = "verify"
 DELETE: Final = "delete"
+
+
+class InstallationRecoveryState(StrEnum):
+    """Persisted states used when recovering an unverified Agent installation."""
+
+    PENDING = "PENDING"
+    DELETING = "DELETING"
+
 
 # State of an owned resource row or of the Agent token.
 PRESENT: Final = "PRESENT"
