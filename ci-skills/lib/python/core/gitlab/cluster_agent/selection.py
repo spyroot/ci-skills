@@ -19,12 +19,12 @@ from lib.python.core.runner_identity import (
     resolve_name,
 )
 
-CHART_VERSION: Final = "2.20.1"
+CHART_VERSION: Final = "2.33.0"
 CHART_ARCHIVE: Final = (
     f"https://gitlab-charts.s3.amazonaws.com/gitlab-agent-{CHART_VERSION}.tgz"
 )
-CHART_SHA256: Final = "4d2214c73856533f27cefd2de673c7e0abbb7925352c0cb157458287eb591210"
-APP_VERSION: Final = "v18.5.2"
+CHART_SHA256: Final = "5a780463754750aeac46b6baf09b125a0277ff8c4220780ccb40cb8b0ff227ac"
+APP_VERSION: Final = "v19.5.0"
 IMAGE_TAG: Final = (
     "registry.gitlab.com/gitlab-org/cluster-integration/gitlab-agent/agentk:"
     f"{APP_VERSION}"
