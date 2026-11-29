@@ -55,6 +55,21 @@ shared_paths = [
 ]
 
 [tool.ci-skills.focused-mutation.test_owners]
+"tests/python/test_catalog.py" = [
+    "ci-skills/lib/python/core/catalog.py",
+]
+"tests/python/test_gitlab_agent_absence.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/absence.py",
+]
+"tests/python/test_gitlab_agent_cli.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/cli.py",
+]
+"tests/python/test_gitlab_agent_connect.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connect.py",
+]
+"tests/python/test_gitlab_agent_plan.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/plan.py",
+]
 "tests/python/test_ci_required_result.py" = ["tools/ci_required_result.py"]
 "tests/python/test_gitlab_agent_authority.py" = [
     "ci-skills/lib/python/core/gitlab/cluster_agent/authority.py",
