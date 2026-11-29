@@ -286,16 +286,16 @@ def _provider_state(
 
 
 def _delete_resource(
-    kubernetes: KubernetesService, deadline: RequestDeadline, resource: _Resource
+    kubernetes: KubernetesService,
+    deadline: RequestDeadline,
+    kind: str,
+    name: str,
+    namespace: str,
+    *,
+    uid: str,
 ) -> None:
     with execution_trace(None):
-        deadline.call(
-            kubernetes.delete,
-            resource.kind,
-            resource.name,
-            resource.namespace,
-            expected_uid=resource.uid,
-        )
+        deadline.call(kubernetes.delete, kind, name, namespace, expected_uid=uid)
 
 
 def _unrecorded_lease(
@@ -337,15 +337,10 @@ def _unrecorded_lease(
     _delete_resource(
         kubernetes,
         deadline,
-        _Resource(
-            {},
-            LEASE_KIND,
-            agent_lease_name(agent.id),
-            namespace,
-            lease.uid,
-            COORDINATION_API_VERSION,
-            True,
-        ),
+        LEASE_KIND,
+        agent_lease_name(agent.id),
+        namespace,
+        uid=lease.uid,
     )
     return frozenset((lease.uid,))
 
@@ -657,7 +652,14 @@ def _delete_tracked(
     for kind in _DELETE_ORDER:
         for item in resources:
             if item.kind == kind and item.uid in present:
-                _delete_resource(kubernetes, deadline, item)
+                _delete_resource(
+                    kubernetes,
+                    deadline,
+                    item.kind,
+                    item.name,
+                    item.namespace,
+                    uid=item.uid,
+                )
 
     if scope.owns_namespace:
         verify_agent_namespace_cleanup(
@@ -676,10 +678,24 @@ def _delete_tracked(
             timeout=deadline.remaining(),
         )
         namespace = next(item for item in resources if item.kind == "Namespace")
-        _delete_resource(kubernetes, deadline, namespace)
+        _delete_resource(
+            kubernetes,
+            deadline,
+            namespace.kind,
+            namespace.name,
+            namespace.namespace,
+            uid=namespace.uid,
+        )
     else:
         journal = next(item for item in resources if item.kind == "ConfigMap")
-        _delete_resource(kubernetes, deadline, journal)
+        _delete_resource(
+            kubernetes,
+            deadline,
+            journal.kind,
+            journal.name,
+            journal.namespace,
+            uid=journal.uid,
+        )
 
     if (
         deadline.call(provider.read_agent, agent.id) is not None
