@@ -378,11 +378,81 @@ def test_each_command_declares_the_authorities_it_needs_and_their_protocol() -> 
             else:
                 assert field not in contract
         assert contract["mutates"] is entry.get("mutates", False)
-        assert contract["subcommands"] == entry.get("subcommands", {})
+        assert contract["subcommands"] == json.loads(
+            json.dumps(entry.get("subcommands", {}))
+        )
         assert contract["side_effects"] == entry.get("side_effects", "none")
         assert contract["execution_surface"] == entry.get(
             "execution_surface", "selected authority API"
         )
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "access", "target_protocol"),
+    (
+        (
+            "bin/ci-api",
+            "json",
+            (ENDPOINTS.GITHUB_AUTHORITY, ENDPOINTS.GITLAB_AUTHORITY),
+            CATALOG.TARGET_PROTOCOL,
+        ),
+        ("bin/ci-binary-build", "json", (), []),
+        ("reference.py", "json for legacy nodes; human for next/get", (), []),
+    ),
+)
+def test_catalog_describes_read_and_discovery_commands(
+    command: str,
+    output: str,
+    access: tuple[str, ...],
+    target_protocol: list[dict[str, str]],
+) -> None:
+    """Publish each read or discovery command's distinct standalone contract."""
+    read = command in CATALOG.READ_COMMANDS
+    registry = CATALOG.READ_COMMANDS if read else CATALOG.DISCOVERY_COMMANDS
+    entry = registry[command]
+    contract = CATALOG.describe(command)
+
+    assert REQUIRED_CONTRACT_FIELDS <= contract.keys()
+    assert contract["command"] == command
+    assert contract["kind"] == "command_contract"
+    assert contract["schema_version"] == "1.0"
+    assert contract["summary"] == entry["purpose"]
+    for field in (
+        "report_kind",
+        "purpose",
+        "use_when",
+        "requires_authorities",
+        "required_tools",
+        "required_options",
+        "description",
+        "examples",
+        "output_modes",
+        "usage",
+        "returns",
+        "side_effects",
+        "execution_surface",
+    ):
+        assert contract[field] == entry[field], (command, field)
+    assert contract["subcommands"] == entry.get("subcommands", {})
+    assert contract["mutates"] is False
+    assert contract["capabilities"] == []
+    assert "credentials" not in contract
+    assert contract["default_output"] == output
+    assert contract["status_values"] == CATALOG.STATUS_MEANING
+    assert contract["exit_codes"] == (
+        CATALOG.READ_EXIT_CODES if read else CATALOG.EXIT_CODES
+    )
+    assert contract["target_protocol"] == target_protocol
+    assert contract["access_protocol"] == {
+        name: CATALOG.ACCESS_PROTOCOL[name] for name in access
+    }
+    if read:
+        assert contract["options"] == entry["options"]
+    else:
+        assert contract["options"] == {
+            name: {**CATALOG.UNIVERSAL_OPTIONS, **CATALOG.NAV_OPTIONS}[name]
+            for name in entry["options"]
+        }
 
 
 def test_the_kubernetes_chain_declares_ambient_fallback_after_selected_sources() -> (
