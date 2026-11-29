@@ -422,9 +422,10 @@ changing its version, or bumps MAJOR without adding the new file.
    proof). The `uses`,
    `REFERENCES` and index-file closed-world cases ride with CI08-ROUTING and
    CI09-REFERENCE (CI06-TESTS, their sections), since those records do not
-   exist yet. Written with the block; run status UNVERIFIED (CI03-GATES, G0;
-   D-GATE, decided 2026-10-06: no gate for now, and the pytest and bats suites
-   are never run on the laptop).
+   exist yet. Written with the block; schema checks (`bless_check_schemas`,
+   `bless_check_json` in `lib/bash/automation/bless.bash`) plus Python and
+   Bats suites run in `.github/workflows/validate.yml` (`ci-skills/required`,
+   superseding the historical 2026-10-06 gate deferral).
 3. *Smoke*: this phase changes no live behaviour and adds no live smoke
    case. The static read-back is
    `tools/check_schemas.py --root . --json` over `ci-skills/tools.json` and

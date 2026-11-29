@@ -18,7 +18,7 @@ cluster it was.
 The access gate resolved GitHub and GitLab on the first call, because the target
 file named the host and repository. The kubeconfig took six separate probes
 across one session, because nothing named it: environment, default path,
-per-project guesses. Same gate, same host, same operator — the only difference
+per-project guesses. Same gate, same host, same user — the only difference
 was whether the location was declared.
 
 After declaring `kubernetes.kubeconfigs`, a zero-argument run from an unrelated

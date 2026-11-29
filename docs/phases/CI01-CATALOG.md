@@ -285,15 +285,17 @@ below goes beyond them.
    request; merge per CI10-PHASES, How a phase lands.
 7. Read back: `bin/ci-skills list` shows exactly one `ci-skills` record,
    plus `glab` and `glab-stack`. Comparing `bin/ci-skills get glab` with
-   `glab skills get glab` needs `glab`, which no gate route installs
-   (CI03-GATES, G0), so that comparison runs on this laptop, where `glab`
-   1.120.0 was observed on 2026-10-02 (CI05-VENDOR).
+   `glab skills get glab` needs `glab`, which runs locally on an authenticated
+   host (`.github/workflows/validate.yml` publishes `ci-skills/required` for
+   repository checks), where `glab` 1.120.0 was observed on 2026-10-02
+   (CI05-VENDOR).
 
 ## Gates
 
-- **Tests.** Written with the block (Delivery, test and proof, part 2); run
-  status UNVERIFIED until a gate route exists (CI03-GATES, G0; decided
-  2026-10-06, D-GATE).
+- **Tests.** Written with the block (Delivery, test and proof, part 2);
+  executed in GitHub CI by `.github/workflows/validate.yml`
+  (`ci-skills/required` via `required-result`, superseding the historical
+  2026-10-06 gate deferral).
 - **Evidence.** Follow Delivery, test and proof, part 4 for candidate identity
   and affected live capability evidence; catalog validation does not require
   a full-publication receipt.
@@ -317,7 +319,8 @@ below goes beyond them.
    `bin/ci-skills install glab --skills-dir DIR --apply --confirm-plan DIGEST --json`;
    `tools/render_manifest.py`;
    `tools/install_ci_skills.py --scope user --dry-run --json`.
-2. *Tests*, written with the block; run status UNVERIFIED (CI03-GATES, G0).
+2. *Tests*, written with the block; executed in GitHub CI by
+   `.github/workflows/validate.yml` (`ci-skills/required`).
    The cases CI06-TESTS lists for this phase, by file:
    - `tests/python/test_skillkit_discover.py` (new):
      - the walk order is `ci-skills/`, then the direct children of

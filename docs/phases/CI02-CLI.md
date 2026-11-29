@@ -183,8 +183,10 @@ Every command follows the pinned agent-grade checklist, as:
 
 ## Interface gate
 
-The `cli` gate of `./scripts/check.sh` (CI03-GATES, G1) runs on the gate
-route (CI03-GATES, G0; none as of 2026-10-06, D-GATE).
+The CLI contract checks run through `scripts/ci/static.sh` and
+`tests/python/` in `.github/workflows/validate.yml` (`ci-skills/required`,
+superseding the historical `./scripts/check.sh` wrapper and 2026-10-06
+gate deferral).
 
 - **Which commands.** Every entrypoint `core/catalog.py` declares, plus
   `scripts/check.sh` and `bin/ci-skills` (planned, CI05-VENDOR); never a
@@ -252,7 +254,9 @@ route (CI03-GATES, G0; none as of 2026-10-06, D-GATE).
    `lib/ci/check.bash`, left the tree in `88bd9f6` (#26), so
    `check.sh --help` exits 1 today; and the argument that selects one gate
    is not defined.
-2. *Tests*, written with the block; run status UNVERIFIED (CI03-GATES, G0).
+2. *Tests*, written with the block; executed in GitHub CI via
+   `.github/workflows/validate.yml` (`ci-skills/required`, covering
+   `tests/python/` and `tests/bash/`).
    The cases of CI06-TESTS, "CI02-CLI", each with its file:
    - `tests/python/test_cli_contract.py` (exists):
      - `--help` and `--describe` exit 0 with an empty environment and no
@@ -324,9 +328,9 @@ route (CI03-GATES, G0; none as of 2026-10-06, D-GATE).
      (`render_manifest.py:69-72`). Observed 2026-10-06: `FileNotFoundError:
      no catalog module under <root>/skills/ci-skills/scripts`
      (`render_manifest.py:27`, `:32-34`; block 0).
-   - `./scripts/check.sh` with the `cli` gate: one `PASS` per command. The
-     line's format is not defined in the tree; CI03-GATES G1 owns it, and
-     the route that runs it is D-GATE.
+   - Static, schema, Python, and Bats gates run in
+     `.github/workflows/validate.yml` (`ci-skills/required`), superseding the
+     historical `./scripts/check.sh` gate deferral.
    - Relevant live setup and operation receipts must prove the installed
      candidate's behavior, read-back and cleanup. Full-publication access
      checks apply when that capability is exercised; unrelated runtime target
