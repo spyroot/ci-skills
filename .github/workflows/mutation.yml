@@ -1,5 +1,5 @@
 ---
-name: mutation worker profile
+name: acceptance evaluator profile
 "on":
   workflow_dispatch:
 
@@ -11,13 +11,14 @@ defaults:
     shell: bash
 
 env:
-  PERF_SOURCE: 7b0efc871ce93b95dd952a2132a0328e166b1d2c
+  PERF_BASELINE: f90ee57b310931d09088035f5999c2f926426015
+  PERF_CANDIDATE: 5d0b8ff40edce7f5c44b0369389f68c072a6f649
 
 jobs:
   profile:
-    name: Profile the same Mutmut sample with one, two and four workers
+    name: Compare acceptance evaluator revisions on one GitHub runner
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     container:
       image: >-
         condaforge/miniforge3:26.9.4-2@sha256:3a0d9b6b5d8b9059aca9b82ee7660b5f558b71fe764b94dea294549e88287bcf
@@ -26,158 +27,67 @@ jobs:
         run: |
           set -Eeuo pipefail
           apt-get update -qq
-          apt-get install -y -qq git jq time
+          apt-get install -y -qq git time
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.PERF_SOURCE }}
+          ref: ${{ env.PERF_CANDIDATE }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Prepare identical sample inputs
+      - name: Prepare matched revisions and a shared dependency snapshot
         run: |
           set -Eeuo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          [[ "$(git rev-parse HEAD)" == "$PERF_SOURCE" ]]
+          [[ "$(git rev-parse HEAD)" == "$PERF_CANDIDATE" ]]
+          diff_paths="$(git diff --name-only "$PERF_BASELINE" "$PERF_CANDIDATE")"
+          [[ "$diff_paths" == "tools/check_live_acceptance.py" ]]
           mamba env create -f environment.yml
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
-      - name: Measure CPU, memory, phases and verdicts for two repetitions
+      - name: Measure identical real receipts and existing positive and negative cases
         run: |
           set -Eeuo pipefail
-          report="$GITHUB_WORKSPACE/worker-profile"
-          scratch="$(mktemp -d "$RUNNER_TEMP/mutation-worker-profile.XXXXXX")"
-          mkdir -p "$report" "$scratch/source"
-          git archive "$PERF_SOURCE" | tar -x -C "$scratch/source"
-          git rev-parse HEAD >"$report/source.txt"
+          report="$GITHUB_WORKSPACE/acceptance-profile"
+          scratch="$(mktemp -d "$RUNNER_TEMP/acceptance-profile.XXXXXX")"
+          mkdir -p "$report"
+          git worktree add --detach "$scratch/Baseline" "$PERF_BASELINE"
+          git worktree add --detach "$scratch/Candidate" "$PERF_CANDIDATE"
+          git config --global --add safe.directory "$scratch/Baseline"
+          git config --global --add safe.directory "$scratch/Candidate"
+          printf 'Baseline %s\nCandidate %s\n' "$PERF_BASELINE" "$PERF_CANDIDATE" >"$report/source.txt"
           python --version >>"$report/source.txt"
-          mutmut --version >>"$report/source.txt"
           nproc >>"$report/source.txt"
-          python -c 'import os; print("cpu_count", os.cpu_count()); print("affinity", len(os.sched_getaffinity(0)))' \
-            >>"$report/source.txt"
-          awk '/^MemTotal:/ {print}' /proc/meminfo >>"$report/source.txt"
-
-          catalog="ci-skills/lib/python/core/catalog.py"
-          delete="ci-skills/lib/python/core/gitlab/cluster_agent/delete.py"
-          jq -n --arg catalog "$catalog" --arg delete "$delete" \
-            '{changed:[$catalog,$delete]}' >"$scratch/selection.json"
-          python tools/skillkit/mutation_scope.py prepare \
-            --changes "$scratch/selection.json" --workspace "$scratch/source" \
-            >"$report/scope.json"
-          python - "$scratch/source" "$catalog" "$delete" >"$report/mutant-names.txt" <<'PY'
-          import hashlib
-          from pathlib import Path
-          from sys import argv
-          from mutmut.mutation.file_mutation import mutate_file_contents
-
-          root, *targets = argv[1:]
-          for target in targets:
-              module = target.removeprefix("ci-skills/").removesuffix(".py").replace("/", ".")
-              generated = mutate_file_contents(target, (Path(root) / target).read_text())
-              names = {f"{module}.{name}" for name in generated.mutant_names}
-              assert len(names) >= 100, target
-              sample = sorted(names, key=lambda name: hashlib.sha256(name.encode()).digest())[:100]
-              print(*sorted(sample), sep="\n")
-          PY
-          [[ "$(sort -u "$report/mutant-names.txt" | wc -l)" -eq 200 ]]
-          mapfile -t mutants <"$report/mutant-names.txt"
-
-          cgroup=/sys/fs/cgroup
-          relative="$(awk -F: '$1 == "0" {print $3; exit}' /proc/self/cgroup)"
-          if [[ -n "$relative" && -f "/sys/fs/cgroup$relative/cpu.stat" ]]; then
-            cgroup="/sys/fs/cgroup$relative"
-          fi
-          capture_resources() {
-            local destination="$1"
-            local counter
-            for counter in cpu.max cpu.stat memory.max memory.current memory.peak memory.events; do
-              if [[ -r "$cgroup/$counter" ]]; then
-                printf '%s\n' "$counter"
-                cat "$cgroup/$counter"
-              else
-                printf '%s unavailable\n' "$counter"
-              fi
-            done >"$destination"
-          }
-
-          cat >"$scratch/timed-mutmut.py" <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          import sys
-          import time
-
-          directory, workers, *mutants = sys.argv[1:]
-          out = Path(directory)
-          phases = ("Running stats", "Running clean tests", "Running forced fail test", "Running mutation testing")
-          offsets = {}
-          command = [
-              "/usr/bin/time", "-o", str(out / "time.txt"), "-f",
-              "wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_process_rss_kib=%M",
-              "mutmut", "run", "--max-children", workers, *mutants,
-          ]
-          started = time.monotonic()
-          with subprocess.Popen(
-              command,
-              env={**os.environ, "PYTHONUNBUFFERED": "1"},
-              stdout=subprocess.PIPE,
-              stderr=subprocess.STDOUT,
-              text=True,
-              encoding="utf-8",
-              errors="replace",
-          ) as process, (out / "mutmut.log").open("w") as log:
-              assert process.stdout is not None
-              for line in process.stdout:
-                  log.write(line)
-                  for phase in phases:
-                      if phase in line and phase not in offsets:
-                          offsets[phase] = round(time.monotonic() - started, 3)
-              code = process.wait()
-          offsets["completed"] = round(time.monotonic() - started, 3)
-          (out / "phases.json").write_text(json.dumps(offsets, indent=2))
-          sys.exit(code)
-          PY
-
-          cat >"$scratch/check-results.py" <<'PY'
-          from pathlib import Path
-          from sys import argv
-
-          names, directory = map(Path, argv[1:])
-          expected = set(names.read_text().splitlines())
-          results = {}
-          for line in (directory / "all-results.txt").read_text().splitlines():
-              name, _, verdict = line.strip().partition(": ")
-              if name in expected:
-                  assert name not in results, name
-                  results[name] = verdict
-          assert expected == results.keys(), sorted(expected - results.keys())
-          assert set(results.values()) <= {"killed", "survived", "no tests", "timeout", "suspicious"}, results
-          (directory / "sample-results.txt").write_text(
-              "".join(f"{key}: {results[key]}\n" for key in sorted(results))
+          python -m pip freeze >"$report/dependencies.txt"
+          printf '%s\n' 'The test selection is identical between revisions.' >"$report/workload.txt"
+          tests="tests/python/test_live_acceptance.py"
+          cases=(
+            "$tests::test_targeted_gitlab_actions_and_aggregate_require_delivery_readback"
+            "$tests::test_aggregate_acceptance_requires_the_delivered_chain"
+            "$tests::test_podman_receipt_requires_current_runtime_and_cleanup_proof[errors-invalid-result_schema_invalid]"
+            "$tests::test_carry_forward_fails_closed_on_provenance_and_revision_tampering"
           )
-          PY
+          printf '%s\n' "${cases[@]}" >>"$report/workload.txt"
 
-          for sample in 1:1 1:2 1:4 2:4 2:2 2:1; do
+          for sample in 0:Baseline 0:Candidate 1:Candidate 1:Baseline 2:Baseline 2:Candidate 3:Candidate 3:Baseline; do
             repetition="${sample%:*}"
-            workers="${sample#*:}"
-            output="$report/repetition-$repetition-workers-$workers"
-            mkdir -p "$output"
-            sample_workspace="$(mktemp -d "$scratch/sample.XXXXXX")"
-            cp -a "$scratch/source/." "$sample_workspace"
-            capture_resources "$output/resources-before.txt"
+            variant="${sample#*:}"
+            destination="$report/pair-$repetition-$variant"
+            mkdir -p "$destination"
             (
-              cd "$sample_workspace"
-              python "$scratch/timed-mutmut.py" "$output" "$workers" "${mutants[@]}"
-              mutmut results --all true >"$output/all-results.txt"
+              cd "$scratch/$variant"
+              /usr/bin/time -o "$destination/evaluator.time" -f 'wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_rss_kib=%M' \
+                python tools/check_live_acceptance.py \
+                --root . --json --no-aggregate --receipts tests/acceptance/candidate \
+                >"$destination/evaluator.json" 2>"$destination/evaluator.stderr"
+              /usr/bin/time -o "$destination/tests.time" -f 'wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_rss_kib=%M' \
+                python -W error -m pytest -q --junitxml="$destination/pytest.xml" "${cases[@]}" \
+                >"$destination/pytest.stdout" 2>"$destination/pytest.stderr"
             )
-            capture_resources "$output/resources-after.txt"
-            python "$scratch/check-results.py" "$report/mutant-names.txt" "$output"
-            if [[ "$sample" != "1:1" ]]; then
-              cmp "$report/repetition-1-workers-1/sample-results.txt" "$output/sample-results.txt"
-            fi
+            cmp "$report/pair-0-Baseline/evaluator.json" "$destination/evaluator.json"
             printf '%s\n' "$sample"
-            cat "$output/time.txt" "$output/phases.json"
+            cat "$destination/evaluator.time" "$destination/tests.time"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mutation-worker-profile
-          path: worker-profile
+          name: acceptance-evaluator-profile
+          path: acceptance-profile
           if-no-files-found: error
