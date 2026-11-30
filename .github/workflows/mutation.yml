@@ -1,5 +1,5 @@
 ---
-name: acceptance evaluator profile
+name: mutation timeout profile
 "on":
   workflow_dispatch:
 
@@ -11,83 +11,134 @@ defaults:
     shell: bash
 
 env:
-  PERF_BASELINE: f90ee57b310931d09088035f5999c2f926426015
-  PERF_CANDIDATE: 5d0b8ff40edce7f5c44b0369389f68c072a6f649
+  PERF_SOURCE: 206aa22cab566466cb4513e50e22c47d2889e588
+  PERF_BASE: 65a001e0ce42829d31d6e45c90ac885b217824f7
 
 jobs:
   profile:
-    name: Compare acceptance evaluator revisions on one GitHub runner
+    name: Compare exact delete mutant timeouts on a single GitHub runner
     runs-on: ubuntu-latest
     timeout-minutes: 12
     container:
       image: >-
         condaforge/miniforge3:26.9.4-2@sha256:3a0d9b6b5d8b9059aca9b82ee7660b5f558b71fe764b94dea294549e88287bcf
     steps:
-      - name: Install git and process timing
+      - name: Install git and GNU time
         run: |
           set -Eeuo pipefail
           apt-get update -qq
-          apt-get install -y -qq git time
+          apt-get install -y -qq git jq time
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.PERF_CANDIDATE }}
+          ref: ${{ env.PERF_SOURCE }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Prepare matched revisions and a shared dependency snapshot
+      - name: Prepare the exact mutation configuration
         run: |
           set -Eeuo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          [[ "$(git rev-parse HEAD)" == "$PERF_CANDIDATE" ]]
-          diff_paths="$(git diff --name-only "$PERF_BASELINE" "$PERF_CANDIDATE")"
-          [[ "$diff_paths" == "tools/check_live_acceptance.py" ]]
+          [[ "$(git rev-parse HEAD)" == "$PERF_SOURCE" ]]
           mamba env create -f environment.yml
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
-      - name: Measure identical real receipts and existing positive and negative cases
+      - name: Measure the clean test phases and reproduce known mutant outcomes
         run: |
           set -Eeuo pipefail
-          report="$GITHUB_WORKSPACE/acceptance-profile"
-          scratch="$(mktemp -d "$RUNNER_TEMP/acceptance-profile.XXXXXX")"
-          mkdir -p "$report"
-          git worktree add --detach "$scratch/Baseline" "$PERF_BASELINE"
-          git worktree add --detach "$scratch/Candidate" "$PERF_CANDIDATE"
-          git config --global --add safe.directory "$scratch/Baseline"
-          git config --global --add safe.directory "$scratch/Candidate"
-          printf 'Baseline %s\nCandidate %s\n' "$PERF_BASELINE" "$PERF_CANDIDATE" >"$report/source.txt"
-          python --version >>"$report/source.txt"
-          nproc >>"$report/source.txt"
-          python -m pip freeze >"$report/dependencies.txt"
-          printf '%s\n' 'The test selection is identical between revisions.' >"$report/workload.txt"
-          tests="tests/python/test_live_acceptance.py"
-          cases=(
-            "$tests::test_targeted_gitlab_actions_and_aggregate_require_delivery_readback"
-            "$tests::test_aggregate_acceptance_requires_the_delivered_chain"
-            "$tests::test_podman_receipt_requires_current_runtime_and_cleanup_proof[errors-invalid-result_schema_invalid]"
-            "$tests::test_carry_forward_fails_closed_on_provenance_and_revision_tampering"
-          )
-          printf '%s\n' "${cases[@]}" >>"$report/workload.txt"
+          report="$GITHUB_WORKSPACE/delete-timeout-profile"
+          scratch="$(mktemp -d "$RUNNER_TEMP/delete-timeout-profile.XXXXXX")"
+          mkdir -p "$report" "$scratch/source"
+          git archive "$PERF_SOURCE" | tar -x -C "$scratch/source"
+          python tools/classify_changed_paths.py --root . \
+            --base "$PERF_BASE" --head "$PERF_SOURCE" --json >"$report/changes.json"
+          python tools/skillkit/mutation_scope.py prepare \
+            --changes "$report/changes.json" --workspace "$scratch/source" >"$report/scope.json"
+          jq -er '.baseline_tests[]' "$report/scope.json" >"$report/owner-tests.txt"
+          mapfile -t tests <"$report/owner-tests.txt"
+          [[ "${#tests[@]}" -eq 6 ]]
+          printf 'Source %s\nBase %s\n' "$PERF_SOURCE" "$PERF_BASE" >"$report/environment.txt"
+          python --version >>"$report/environment.txt"
+          mutmut --version >>"$report/environment.txt"
+          nproc >>"$report/environment.txt"
+          cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max >>"$report/environment.txt"
+          cgroup=/sys/fs/cgroup
+          relative="$(awk -F: '$1 == "0" {print $3; exit}' /proc/self/cgroup)"
+          if [[ -n "$relative" && -f "/sys/fs/cgroup$relative/cpu.stat" ]]; then
+            cgroup="/sys/fs/cgroup$relative"
+          fi
 
-          for sample in 0:Baseline 0:Candidate 1:Candidate 1:Baseline 2:Baseline 2:Candidate 3:Candidate 3:Baseline; do
-            repetition="${sample%:*}"
-            variant="${sample#*:}"
-            destination="$report/pair-$repetition-$variant"
+          cat >"$scratch/record_test_phases.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          records = []
+
+          def pytest_runtest_logreport(report):
+              records.append({
+                  "test": report.nodeid,
+                  "phase": report.when,
+                  "outcome": report.outcome,
+                  "duration_s": report.duration,
+              })
+
+          def pytest_sessionfinish():
+              output = Path(os.environ["PERF_TEST_PHASE_FILE"])
+              output.write_text(json.dumps(records, indent=2))
+          PY
+          PERF_TEST_PHASE_FILE="$report/clean-test-phases.json" \
+            PYTHONPATH="$scratch${PYTHONPATH:+:$PYTHONPATH}" \
+            python -W error -m pytest -q -p record_test_phases "${tests[@]}" >"$report/clean-tests.txt"
+
+          namespace=lib.python.core.gitlab.cluster_agent.delete
+          controls=(
+            x__read_delete__mutmut_1 x__read_delete__mutmut_254 x__read_delete__mutmut_253
+            x__delete_tracked__mutmut_1 x__delete_tracked__mutmut_153 x__delete_tracked__mutmut_152
+          )
+          previous_timeouts=(
+            x__delete_tracked__mutmut_170 x__delete_tracked__mutmut_24 x__delete_tracked__mutmut_73
+            x__delete_tracked__mutmut_74 x__delete_tracked__mutmut_79
+            x__read_delete__mutmut_155 x__read_delete__mutmut_159 x__read_delete__mutmut_170
+            x__read_delete__mutmut_189 x__read_delete__mutmut_195 x__read_delete__mutmut_21
+            x__installation_recovery__mutmut_1 x__original_resources__mutmut_102
+            x__delete_deadline__mutmut_5 x_delete_tracked_agent__mutmut_14
+          )
+          qualify() {
+            local name
+            for name in "$@"; do
+              printf '%s.%s\n' "$namespace" "$name"
+            done
+          }
+          qualify "${controls[@]}" >"$report/control-names.txt"
+          qualify "${previous_timeouts[@]}" >"$report/previous-timeout-names.txt"
+          run_sample() {
+            local workers="$1"
+            local destination="$2"
+            local names_file="$3"
+            local mutant_metadata=mutants/src/lib/python/core/gitlab/cluster_agent/delete.py.meta
+            local -a names
             mkdir -p "$destination"
+            mapfile -t names <"$names_file"
+            cat "$cgroup/cpu.stat" "$cgroup/memory.events" >"$destination/resources-before.txt"
+            /usr/bin/time -o "$destination/time.txt" -f 'wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_rss_kib=%M' \
+              mutmut run --max-children "$workers" "${names[@]}" >"$destination/mutmut.log" 2>&1
+            cat "$cgroup/cpu.stat" "$cgroup/memory.events" >"$destination/resources-after.txt"
+            mutmut results --all true >"$destination/all-results.txt"
+            cp "$mutant_metadata" "$destination/delete.py.meta"
+            cp mutants/mutmut-stats.json "$destination/mutmut-stats.json"
+            printf 'workers=%s case=%s\n' "$workers" "$names_file"
+            cat "$destination/time.txt"
+          }
+          for workers in 1 4; do
+            trial="$(mktemp -d "$scratch/workers-$workers.XXXXXX")"
+            cp -a "$scratch/source/." "$trial"
             (
-              cd "$scratch/$variant"
-              /usr/bin/time -o "$destination/evaluator.time" -f 'wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_rss_kib=%M' \
-                python tools/check_live_acceptance.py \
-                --root . --json --no-aggregate --receipts tests/acceptance/candidate \
-                >"$destination/evaluator.json" 2>"$destination/evaluator.stderr"
-              /usr/bin/time -o "$destination/tests.time" -f 'wall_s=%e\nuser_s=%U\nsystem_s=%S\nmax_rss_kib=%M' \
-                python -W error -m pytest -q --junitxml="$destination/pytest.xml" "${cases[@]}" \
-                >"$destination/pytest.stdout" 2>"$destination/pytest.stderr"
+              cd "$trial"
+              run_sample "$workers" "$report/workers-$workers-controls" "$report/control-names.txt"
+              run_sample "$workers" "$report/workers-$workers-timeouts" "$report/previous-timeout-names.txt"
             )
-            cmp "$report/pair-0-Baseline/evaluator.json" "$destination/evaluator.json"
-            printf '%s\n' "$sample"
-            cat "$destination/evaluator.time" "$destination/tests.time"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: acceptance-evaluator-profile
-          path: acceptance-profile
+          name: delete-timeout-profile
+          path: delete-timeout-profile
           if-no-files-found: error
