@@ -58,6 +58,10 @@ from lib.python.core.cli_api import response_decoder
 from lib.python.core.endpoints import GITLAB_AUTHORITY, KUBERNETES_AUTHORITY
 from lib.python.core.git.mirroring import MirrorField
 from lib.python.core.git.remote import GIT_EXECUTABLE
+from lib.python.core.gitlab.branch_protection_options import (
+    BRANCH_PROTECTION_MUTATING_OPERATIONS,
+    BRANCH_PROTECTION_READ_OPERATIONS,
+)
 from lib.python.core.gitlab.cluster_agent.evidence import (
     AGENT_KIND,
     AGENT_OPERATION_KEYS,
@@ -245,6 +249,7 @@ RECEIPT_KIND: Final = "access_check"
 GITLAB_RECEIPT_KINDS: Final = frozenset(
     {
         "gitlab_access",
+        "gitlab_branch_protection",
         "gitlab_milestone",
         "gitlab_issue",
         "gitlab_wiki",
@@ -321,8 +326,21 @@ RUNNER_CONTROL_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
     for operation in RUNNER_CONTROLS
     for action in (APPLIED, NO_OP)
 )
+BRANCH_PROTECTION_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
+    {
+        ("gitlab_branch_protection", operation, None)
+        for operation in BRANCH_PROTECTION_READ_OPERATIONS
+    }
+    | {
+        ("gitlab_branch_protection", operation, action)
+        for operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
+        for action in (APPLIED, NO_OP)
+    }
+)
 SUPPORTED_GITLAB_OPERATIONS: Final = (
-    REQUIRED_GITLAB_OPERATIONS | RUNNER_CONTROL_OPERATIONS
+    REQUIRED_GITLAB_OPERATIONS
+    | RUNNER_CONTROL_OPERATIONS
+    | BRANCH_PROTECTION_RECEIPT_OPERATIONS
 )
 SUPPORTED_REQUIRED_OPERATIONS: Final[frozenset[OperationKey]] = (
     SUPPORTED_GITLAB_OPERATIONS
@@ -344,6 +362,7 @@ CAPABILITY_ENTRYPOINTS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         "event_trace": ("bin/event_trace.py",),
         "gitlab_access": ("bin/gitlab_access.py",),
         "gitlab_agent": ("bin/gitlab_agent.py",),
+        "gitlab_branch_protection": ("bin/gitlab_branch_protection.py",),
         "gitlab_issue": ("bin/gitlab_issue.py",),
         "gitlab_job": ("bin/gitlab_job.py",),
         "gitlab_merge_request": ("bin/gitlab_mr.py",),
@@ -1771,6 +1790,12 @@ def _check_gitlab_receipt(
     elif (kind, operation) in READ_ONLY_GITLAB_OPERATIONS:
         problems.extend(_check_gitlab_read_receipt(name, receipt, required))
     elif (
+        kind == "gitlab_branch_protection"
+        and isinstance(operation, str)
+        and operation in BRANCH_PROTECTION_READ_OPERATIONS
+    ):
+        problems.extend(_check_branch_protection_read_receipt(name, receipt, required))
+    elif (
         receipt.get("phase") != "APPLY"
         or receipt.get("mutated") is not (required.get("result_action") == "APPLIED")
         or receipt.get("operation") != operation
@@ -1864,6 +1889,46 @@ def _runner_control_readback_verified(
         new = set(json_strings(desired.get(field)))
         return len(old - new) == 1 and len(new - old) <= 1
     return True
+
+
+def _check_branch_protection_read_receipt(
+    name: str, receipt: JSONObject, required: JSONObject
+) -> Sequence[str]:
+    """Validate a read-only GitLab branch-protection receipt.
+
+    :param name: Receipt file name used in diagnostics.
+    :param receipt: Parsed ``gitlab_branch_protection`` ``get`` or ``list`` receipt.
+    :param required: Expected operation metadata.
+    :returns: Acceptance problems for this branch-protection read receipt.
+    """
+    problems: MutableSequence[str] = []
+    records = receipt.get("records")
+    readback = receipt.get("readback")
+    operation = required.get("operation")
+    if (
+        receipt.get(STATUS_FIELD) != PASS
+        or receipt.get("phase") != "READ"
+        or receipt.get("mutated") is not False
+        or receipt.get("operation") != operation
+        or receipt.get("result_action") is not None
+        or receipt.get("errors")
+        or not isinstance(records, list)
+        or not isinstance(readback, dict)
+        or readback.get("verified") is not True
+    ):
+        problems.append(f"{name}:read_operation_readback_missing")
+        return problems
+    if operation == "list" and readback.get("count") != len(records):
+        problems.append(f"{name}:branch_protection_list_count_mismatch")
+    if operation == "get":
+        protected = readback.get("protected")
+        if (
+            not isinstance(protected, bool)
+            or (protected and len(records) != 1)
+            or (not protected and records)
+        ):
+            problems.append(f"{name}:branch_protection_get_readback_mismatch")
+    return problems
 
 
 def _check_gitlab_read_receipt(
@@ -3094,7 +3159,11 @@ def _check_targeted_receipt(
                 f"{name}:{item}" for item in _check_source_revision(receipt)
             )
             operation_key = _operation_key(receipt)
-            if (
+            if kind == "gitlab_branch_protection":
+                validate_specification(
+                    receipt, "results/gitlab-branch-protection.schema.json"
+                )
+            elif (
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
             ):

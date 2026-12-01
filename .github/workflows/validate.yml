@@ -165,6 +165,9 @@ jobs:
             ci-skills/lib/python/core/gitlab/gitlab_actions.py \
             ci-skills/lib/python/core/gitlab/gitlab_milestones.py \
             ci-skills/lib/python/core/gitlab/gitlab_repository.py \
+            ci-skills/lib/python/core/gitlab/branch_protection_options.py \
+            ci-skills/lib/python/core/gitlab/gitlab_branch_protection.py \
+            ci-skills/bin/gitlab_branch_protection.py \
             ci-skills/lib/python/core/gitlab/gitlab_merge_requests.py \
             ci-skills/lib/python/core/gitlab/gitlab_api.py \
             ci-skills/lib/python/core/gitlab/runner_manager \
@@ -220,6 +223,7 @@ jobs:
             schemas/smoke-result.schema.json \
             schemas/live-acceptance-policy.schema.json \
             ci-skills/schemas/results/gitlab-action.schema.json \
+            ci-skills/schemas/results/gitlab-branch-protection.schema.json \
             ci-skills/schemas/results/gitlab-job-list.schema.json \
             ci-skills/schemas/results/gitlab-pipeline-watch.schema.json \
             ci-skills/schemas/results/toolbox-workflow.schema.json \

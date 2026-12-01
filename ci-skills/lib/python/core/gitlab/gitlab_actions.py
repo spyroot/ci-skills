@@ -23,6 +23,13 @@ from lib.python.core.abstract.skill_action import SkillAction
 from lib.python.core.catalog import PROJECT_NAMING_OPTIONS, ROUTED_RESULT_SCHEMA_VERSION
 from lib.python.core.cli import output_mode, parser
 from lib.python.core.endpoints import ROUTING_RESULT_KEY
+from lib.python.core.gitlab.branch_protection_options import (
+    ACCESS_LEVEL_BY_NAME,
+    BOOL_BY_TEXT,
+    BRANCH_PROTECTION_MUTATING_OPERATIONS,
+    BRANCH_PROTECTION_OPERATIONS,
+    UNPROTECT_LEVEL_BY_NAME,
+)
 from lib.python.core.gitlab.gitlab_api import GlabAPIClient
 from lib.python.core.gitlab.gitlab_session import BoundGitLabSession
 from lib.python.core.json_types import (
@@ -154,6 +161,8 @@ class ActionPlan(SkillAction):
         ``plan_digest``, and ``_result`` copies it into ``routing``. The value is
         ``None`` only when code built the target without a route; the plan and
         the result then carry no ``routing``.
+    :param branch_protection_snapshot: Optional before/desired snapshot bound to
+        branch-protection mutations.
 
     .. attribute :: kind
         :type: str
@@ -232,6 +241,12 @@ class ActionPlan(SkillAction):
         :type: str | None
 
         Optional consumer naming input retained privately for confirmation.
+
+    .. attribute :: branch_protection_snapshot
+        :type: Optional[JSONObject]
+
+        Optional live before/desired branch-protection snapshot bound to
+        confirmation for ``protect`` and ``unprotect``.
     """
 
     kind: str
@@ -249,6 +264,7 @@ class ActionPlan(SkillAction):
     runner_snapshot: Optional[JSONObject] = None
     routing: Optional[GitLabRoute] = None
     project_name: str | None = None
+    branch_protection_snapshot: Optional[JSONObject] = None
 
     @property
     def digest(self) -> str:
@@ -298,6 +314,11 @@ class ActionPlan(SkillAction):
             data["project_name"] = validate_project_name(self.project_name)
         if self.kind == "gitlab_runner" and self.operation == "delete":
             data["runner_snapshot"] = self.runner_snapshot
+        if (
+            self.kind == "gitlab_branch_protection"
+            and self.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
+        ):
+            data["branch_protection"] = self.branch_protection_snapshot
         if self.routing is not None:
             data[ROUTING_RESULT_KEY] = self.routing.as_dict()
         return plan_digest(data)
@@ -355,21 +376,28 @@ class ActionPlan(SkillAction):
             if self.project_ids is not None
             else None,
             "confirmation_ready": not (
-                self.kind == "gitlab_runner"
-                and (
-                    (
-                        self.operation == "assign"
-                        and self.target_kind == "group"
-                        and self.project_ids is None
-                    )
-                    or (
+                (
+                    self.kind == "gitlab_runner"
+                    and (
                         (
-                            self.operation == "delete"
-                            or self.operation in RUNNER_CONTROLS
+                            self.operation == "assign"
+                            and self.target_kind == "group"
+                            and self.project_ids is None
                         )
-                        and self.runner_snapshot is None
+                        or (
+                            (
+                                self.operation == "delete"
+                                or self.operation in RUNNER_CONTROLS
+                            )
+                            and self.runner_snapshot is None
+                        )
+                        or pending_runner_identity(self)
                     )
-                    or pending_runner_identity(self)
+                )
+                or (
+                    self.kind == "gitlab_branch_protection"
+                    and self.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
+                    and self.branch_protection_snapshot is None
                 )
             ),
             "fields": sorted(self.body),
@@ -394,6 +422,11 @@ class ActionPlan(SkillAction):
             and self.runner_snapshot is not None
         ):
             result["runner_control"] = self.runner_snapshot
+        if (
+            self.kind == "gitlab_branch_protection"
+            and self.branch_protection_snapshot is not None
+        ):
+            result["branch_protection"] = self.branch_protection_snapshot
         return result
 
 
@@ -500,6 +533,7 @@ def _select_target(
         "gitlab_issue",
         "gitlab_wiki",
         "gitlab_repository",
+        "gitlab_branch_protection",
         "gitlab_merge_request",
     }:
         if group:
@@ -577,6 +611,10 @@ def make_plan(
         prepared = prepare(args)
     elif kind == "gitlab_repository":
         from lib.python.core.gitlab.gitlab_repository import prepare
+
+        prepared = prepare(args)
+    elif kind == "gitlab_branch_protection":
+        from lib.python.core.gitlab.gitlab_branch_protection import prepare
 
         prepared = prepare(args)
     elif kind == "gitlab_merge_request":
@@ -783,6 +821,10 @@ def apply_plan(
         from lib.python.core.gitlab.gitlab_repository import apply
 
         return apply(api, session, plan, target_id)
+    if plan.kind == "gitlab_branch_protection":
+        from lib.python.core.gitlab.gitlab_branch_protection import apply
+
+        return apply(api, session, plan, target_id)
     if plan.kind == "gitlab_merge_request":
         from lib.python.core.gitlab.gitlab_merge_requests import apply
 
@@ -809,6 +851,7 @@ def action_parser(kind: str) -> argparse.ArgumentParser:
         "gitlab_issue": ("open-bug", "create-bug"),
         "gitlab_wiki": ("create", "update"),
         "gitlab_repository": ("commit",),
+        "gitlab_branch_protection": BRANCH_PROTECTION_OPERATIONS,
         "gitlab_merge_request": ("create", "update"),
         "gitlab_runner": (
             "assign",
@@ -879,6 +922,41 @@ def _resource_arguments(result: argparse.ArgumentParser, kind: str) -> None:
             "--actions-file",
             metavar="PATH",
             help="JSON array of native GitLab create or update file actions",
+        )
+    if kind == "gitlab_branch_protection":
+        result.add_argument(
+            "--branch",
+            help="exact branch name or GitLab wildcard pattern (for example main)",
+        )
+        result.add_argument(
+            "--push-access-level",
+            choices=tuple(ACCESS_LEVEL_BY_NAME),
+            help="role allowed to push (default: maintainer)",
+        )
+        result.add_argument(
+            "--merge-access-level",
+            choices=tuple(ACCESS_LEVEL_BY_NAME),
+            help="role allowed to merge (default: maintainer)",
+        )
+        result.add_argument(
+            "--unprotect-access-level",
+            choices=tuple(UNPROTECT_LEVEL_BY_NAME),
+            help="optional role allowed to unprotect",
+        )
+        result.add_argument(
+            "--allow-force-push",
+            choices=tuple(BOOL_BY_TEXT),
+            help="whether force push is permitted (default: false)",
+        )
+        result.add_argument(
+            "--code-owner-approval-required",
+            choices=tuple(BOOL_BY_TEXT),
+            help="optional GitLab code-owner approval toggle",
+        )
+        result.add_argument(
+            "--live-plan",
+            action="store_true",
+            help="read live branch protection state for an apply-ready plan",
         )
     if kind == "gitlab_merge_request":
         result.add_argument("--source-branch", help="source branch for MR creation")

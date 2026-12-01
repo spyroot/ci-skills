@@ -53,6 +53,7 @@ dry-run and write only with `--apply` and the printed plan fingerprint.
 `k8s_verify_mtu_consistency.py --apply` creates temporary OpenShift debug Pods
 and verifies cleanup; its default invocation reads the selected node inventory
 and returns a plan.
+Parse `--json`/`--yaml` from **stdout only**—diagnostics go to **stderr** (never pipe `2>&1` into a JSON parser).
 
 ## Target selection
 
@@ -169,6 +170,7 @@ Routing, in short:
 | create, update, or adjust milestone dates | `gitlab_milestone.py` |
 | open a bug issue | `gitlab_issue.py open-bug` |
 | create or update a wiki page | `gitlab_wiki.py` |
+| inspect, protect, or unprotect a GitLab branch | `gitlab_branch_protection.py get\|list\|protect\|unprotect` |
 | inspect, create, tag, rename, bind, protect, or delete a runner record | `gitlab_runner.py` |
 | Ceph hierarchy and Pods | `ceph_cluster.py --namespace NAME` |
 | physical PCI NIC MTU mismatch across nodes | `k8s_verify_mtu_consistency.py` |
