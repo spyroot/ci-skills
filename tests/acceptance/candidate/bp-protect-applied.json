@@ -1,0 +1,196 @@
+{
+  "captured_at": "2026-12-01T20:31:07.641536+00:00",
+  "cleanup": {
+    "status": "NOT_APPLICABLE"
+  },
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_branch_protection",
+  "mutated": true,
+  "operation": "protect",
+  "origin": "https://gitlab.dcloud.run",
+  "phase": "APPLY",
+  "plan": {
+    "body_sha256": "03e348203cfe2b8ab1eef764b0d56b6823e1f0e1ccc97055458915f5881cfe2c",
+    "branch_protection": {
+      "before": null,
+      "branch": "smoke/bp-live-verify-7cf539d",
+      "desired": {
+        "allow_force_push": false,
+        "merge_access_level": 40,
+        "name": "smoke/bp-live-verify-7cf539d",
+        "push_access_level": 40
+      },
+      "project_id": 123
+    },
+    "confirmation_ready": true,
+    "fields": [
+      "allow_force_push",
+      "merge_access_level",
+      "name",
+      "push_access_level"
+    ],
+    "one_time_sink_required": false,
+    "operation": "protect",
+    "plan_digest": "c443ecf1fc166a63093b18dbfe6f95d06602f7162520c9fcdb975e1f6ad7969a",
+    "project_ids": null,
+    "resource_id": "smoke/bp-live-verify-7cf539d",
+    "target_kind": "project",
+    "target_reference": "hott/test"
+  },
+  "plan_digest": "c443ecf1fc166a63093b18dbfe6f95d06602f7162520c9fcdb975e1f6ad7969a",
+  "readback": {
+    "action": "APPLIED",
+    "branch": "smoke/bp-live-verify-7cf539d",
+    "branch_protection": {
+      "before": null,
+      "branch": "smoke/bp-live-verify-7cf539d",
+      "desired": {
+        "allow_force_push": false,
+        "merge_access_level": 40,
+        "name": "smoke/bp-live-verify-7cf539d",
+        "push_access_level": 40
+      },
+      "project_id": 123
+    },
+    "cleanup": {
+      "status": "NOT_APPLICABLE"
+    },
+    "mutated": true,
+    "observed": {
+      "allow_force_push": false,
+      "code_owner_approval_required": false,
+      "id": 1566,
+      "merge_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "name": "smoke/bp-live-verify-7cf539d",
+      "push_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "deploy_key_id": null,
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "unprotect_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "group_id": null,
+          "user_id": null
+        }
+      ]
+    },
+    "protected": true,
+    "verified": true
+  },
+  "records": [
+    {
+      "action": "APPLIED",
+      "branch": "smoke/bp-live-verify-7cf539d",
+      "branch_protection": {
+        "before": null,
+        "branch": "smoke/bp-live-verify-7cf539d",
+        "desired": {
+          "allow_force_push": false,
+          "merge_access_level": 40,
+          "name": "smoke/bp-live-verify-7cf539d",
+          "push_access_level": 40
+        },
+        "project_id": 123
+      },
+      "cleanup": {
+        "status": "NOT_APPLICABLE"
+      },
+      "mutated": true,
+      "observed": {
+        "allow_force_push": false,
+        "code_owner_approval_required": false,
+        "id": 1566,
+        "merge_access_levels": [
+          {
+            "access_level": 40,
+            "access_level_description": "Maintainers",
+            "group_id": null,
+            "user_id": null
+          }
+        ],
+        "name": "smoke/bp-live-verify-7cf539d",
+        "push_access_levels": [
+          {
+            "access_level": 40,
+            "access_level_description": "Maintainers",
+            "deploy_key_id": null,
+            "group_id": null,
+            "user_id": null
+          }
+        ],
+        "unprotect_access_levels": [
+          {
+            "access_level": 40,
+            "access_level_description": "Maintainers",
+            "group_id": null,
+            "user_id": null
+          }
+        ]
+      },
+      "protected": true,
+      "verified": true
+    }
+  ],
+  "result_action": "APPLIED",
+  "routing": {
+    "gitlab": "gitlab",
+    "harbor": null,
+    "kubernetes": null,
+    "selected_by": "legacy"
+  },
+  "schema_version": "1.1",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "31d2686d7ca3b646085ea175b2e4f6a6363f8f7ab3c228f2c409c237a94a0936",
+    "file_count": 339,
+    "functional_digest": "298a69747d14dcd055dea762f45200f212c9942541b7fc040d9e4f9f14f914a8",
+    "revision": {
+      "source": "installer_record",
+      "value": "7cf539d0d71374277683c7f5d9592e03e5dd5582",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "summary": {
+    "error_count": 0,
+    "record_count": 1
+  },
+  "target": {
+    "kind": "project",
+    "reference": "hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user;argv:--project",
+  "tested_revision": "7cf539d0d71374277683c7f5d9592e03e5dd5582",
+  "verified_target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  }
+}

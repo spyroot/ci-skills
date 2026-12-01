@@ -1,0 +1,132 @@
+{
+  "captured_at": "2026-12-01T20:31:36.792901+00:00",
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_branch_protection",
+  "mutated": false,
+  "operation": "list",
+  "origin": "https://gitlab.dcloud.run",
+  "phase": "READ",
+  "plan": {
+    "body_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "confirmation_ready": true,
+    "fields": [],
+    "one_time_sink_required": false,
+    "operation": "list",
+    "plan_digest": "f86206fee0f5f1305e6212135f8ab4ab1cd88c8c5d6b2642fe9c8de9c8d721fc",
+    "project_ids": null,
+    "resource_id": null,
+    "target_kind": "project",
+    "target_reference": "hott/test"
+  },
+  "plan_digest": "f86206fee0f5f1305e6212135f8ab4ab1cd88c8c5d6b2642fe9c8de9c8d721fc",
+  "readback": {
+    "count": 2,
+    "project_id": 123,
+    "verified": true
+  },
+  "records": [
+    {
+      "allow_force_push": false,
+      "code_owner_approval_required": false,
+      "id": 201,
+      "merge_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "name": "neroshige/ci-skills-job-list-smoke-20261007",
+      "push_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "deploy_key_id": null,
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "unprotect_access_levels": []
+    },
+    {
+      "allow_force_push": false,
+      "code_owner_approval_required": false,
+      "id": 1566,
+      "merge_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "name": "smoke/bp-live-verify-7cf539d",
+      "push_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "deploy_key_id": null,
+          "group_id": null,
+          "user_id": null
+        }
+      ],
+      "unprotect_access_levels": [
+        {
+          "access_level": 40,
+          "access_level_description": "Maintainers",
+          "group_id": null,
+          "user_id": null
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "gitlab": "gitlab",
+    "harbor": null,
+    "kubernetes": null,
+    "selected_by": "legacy"
+  },
+  "schema_version": "1.1",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "31d2686d7ca3b646085ea175b2e4f6a6363f8f7ab3c228f2c409c237a94a0936",
+    "file_count": 339,
+    "functional_digest": "298a69747d14dcd055dea762f45200f212c9942541b7fc040d9e4f9f14f914a8",
+    "revision": {
+      "source": "installer_record",
+      "value": "7cf539d0d71374277683c7f5d9592e03e5dd5582",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "summary": {
+    "error_count": 0,
+    "record_count": 2
+  },
+  "target": {
+    "kind": "project",
+    "reference": "hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user;argv:--project",
+  "tested_revision": "7cf539d0d71374277683c7f5d9592e03e5dd5582",
+  "verified_target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  }
+}
