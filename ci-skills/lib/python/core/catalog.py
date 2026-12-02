@@ -52,6 +52,9 @@ from lib.python.core.endpoints import (
     KUBERNETES_AUTHORITY,
     TARGET_CONTRACT,
 )
+from lib.python.core.gitlab.branch_protection_options import (
+    BRANCH_PROTECTION_READ_OPERATIONS,
+)
 from lib.python.core.json_types import (
     JSONValue,
     copy_json_object,
@@ -65,6 +68,9 @@ SCHEMA_VERSION = "1.0"
 ROUTED_RESULT_SCHEMA_VERSION: Final = "1.1"
 SKILL_NAME = "ci-skills"
 GITLAB_ACTION_SCHEMA: Final = "schemas/results/gitlab-action.schema.json"
+GITLAB_BRANCH_PROTECTION_SCHEMA: Final = (
+    "schemas/results/gitlab-branch-protection.schema.json"
+)
 # Reference names that commands list in `references` and that key PROPOSITION_REFERENCES.
 GITHUB_ARC_REFERENCE: Final = "GitHub Actions Runner Controller"
 GITLAB_RUNNER_HELM_REFERENCE: Final = "GitLab Runner Helm chart"
@@ -1349,6 +1355,86 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ],
         "returns": "A plan or verified branch, commit SHA and per-file content digests.",
     },
+    "gitlab_branch_protection.py": {
+        "kind": "gitlab_branch_protection",
+        "purpose": "Inspect, protect, or unprotect GitLab project branches and verify the live rule.",
+        "use_when": "Read protected branch rules or enforce push, merge, and force-push policy on a GitLab branch.",
+        "requires": (GITLAB_AUTHORITY,),
+        "capabilities": (),
+        "mutates": True,
+        "related": ("gitlab_repository.py", "gitlab_pipeline.py", "gitlab_mr.py"),
+        "references": ("GitLab branch protection",),
+        "required_tools": ("glab",),
+        "side_effects": "get and list are read-only; confirmed protect creates or replaces a simple protected-branch rule (with rollback on replace failure) and confirmed unprotect deletes it.",
+        "options": {
+            "--project": "exact project path or numeric ID",
+            "--branch": "exact branch name or GitLab wildcard pattern (for example main)",
+            "--push-access-level": "role allowed to push: no-one, developer, maintainer (default), or admin",
+            "--merge-access-level": "role allowed to merge: no-one, developer, maintainer (default), or admin",
+            "--unprotect-access-level": "optional role allowed to unprotect: maintainer or admin",
+            "--allow-force-push": "whether force push is permitted: true or false (default: false)",
+            "--code-owner-approval-required": "optional GitLab code-owner approval toggle: true or false",
+            "--live-plan": "read live branch protection before-state for an apply-ready plan",
+            "--apply": "perform the confirmed protect or unprotect change",
+            "--confirm-plan": "SHA-256 fingerprint printed by the live plan",
+            "--timeout": "maximum seconds for each external request",
+            **persistence_options(
+                GITLAB_MODE_POLICY,
+                "write the verified branch-protection rule and read-back evidence",
+                read_operations=BRANCH_PROTECTION_READ_OPERATIONS,
+                live_plan=True,
+            ),
+        },
+        "subcommands": {
+            "get": {
+                "purpose": "Read the live protection rule for one branch without mutating.",
+                "required_options": ["--branch"],
+                "result_schema": GITLAB_BRANCH_PROTECTION_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/protected_branches/:name.",
+            },
+            "list": {
+                "purpose": "List all protected-branch rules on the selected project without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_BRANCH_PROTECTION_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/protected_branches.",
+            },
+            "protect": {
+                "purpose": "Create or update a protected-branch rule and verify via independent GET.",
+                "required_options": ["--branch"],
+                "result_schema": GITLAB_BRANCH_PROTECTION_SCHEMA,
+                "mutates": True,
+                "read_back": "Independent GET verifying name, push/merge access levels, and force-push policy.",
+            },
+            "unprotect": {
+                "purpose": "Remove branch protection and independently verify HTTP 404 absence.",
+                "required_options": ["--branch"],
+                "result_schema": GITLAB_BRANCH_PROTECTION_SCHEMA,
+                "mutates": True,
+                "read_back": "Independent GET confirming the protected-branch rule is absent.",
+            },
+        },
+        "examples": [
+            {
+                "description": "Read current protection settings for one branch",
+                "command": 'gitlab_branch_protection.py get --project "$PROJECT" --branch main --json',
+            },
+            {
+                "description": "Capture live before-state and plan_digest for Maintainer push/merge with force push off",
+                "command": 'gitlab_branch_protection.py protect --project "$PROJECT" --branch main --push-access-level maintainer --merge-access-level maintainer --allow-force-push false --live-plan --json',
+            },
+            {
+                "description": "Apply the confirmed branch protection rule and verify via GET read-back",
+                "command": 'gitlab_branch_protection.py protect --project "$PROJECT" --branch main --push-access-level maintainer --merge-access-level maintainer --allow-force-push false --apply --confirm-plan "$PLAN_DIGEST" --json',
+            },
+            {
+                "description": "Remove protection from a branch after capturing its live plan",
+                "command": 'gitlab_branch_protection.py unprotect --project "$PROJECT" --branch "$BRANCH" --apply --confirm-plan "$PLAN_DIGEST" --json',
+            },
+        ],
+        "returns": "Read-only rule state, a live plan with before/desired snapshot, or verified APPLIED/NO_OP read-back.",
+    },
     "gitlab_mr.py": {
         "kind": "gitlab_merge_request",
         "purpose": "Create a GitLab merge request or attach it to a milestone.",
@@ -2028,6 +2114,10 @@ PROPOSITION_REFERENCES: Final = MappingProxyType(
             "summary": "Native file-action keys, text/base64 content and branch examples.",
             "pointer": "references/gitlab-repository.md",
         },
+        "GitLab branch protection": {
+            "summary": "Inspect, protect, and unprotect GitLab branches with live read-back.",
+            "pointer": "references/gitlab-branch-protection.md",
+        },
         "GitLab merge requests": {
             "summary": "Source/target branches, MR IID and milestone ID examples.",
             "pointer": "references/gitlab-merge-requests.md",
@@ -2522,6 +2612,7 @@ def manifest() -> MutableMapping[str, JSONValue]:
                 "create or change a GitLab milestone": "gitlab_milestone.py",
                 "open a GitLab bug": "gitlab_issue.py",
                 "commit files to a GitLab branch": "gitlab_repository.py",
+                "protect or inspect GitLab branch protection rules": "gitlab_branch_protection.py",
                 "create a GitLab MR or assign its milestone": "gitlab_mr.py",
                 "create or change a GitLab wiki page": "gitlab_wiki.py",
                 "read or manage a GitLab runner": "gitlab_runner.py",

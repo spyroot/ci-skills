@@ -216,6 +216,61 @@ def _runner_record(item: JSONObject, operation: str) -> Sequence[str]:
     return lines
 
 
+def _branch_protection_header(data: JSONObject) -> Sequence[str]:
+    """Render branch-protection operation identity and plan digest.
+
+    :param data: Branch-protection report with operation and plan metadata.
+    :returns: Header lines including operation, plan digest, and target branch.
+    """
+    lines = [
+        f"Operation: {data.get('operation', 'unknown')}",
+        f"Plan: {data.get('plan_digest', 'unavailable')}",
+    ]
+    readback = data.get("readback")
+    if isinstance(readback, Mapping) and "protected" in readback:
+        lines.append(
+            f"Protected: {str(readback.get('protected')).lower()}"
+            f"  verified={str(readback.get('verified', False)).lower()}"
+        )
+    return lines
+
+
+def _branch_protection_record(item: JSONObject, operation: str) -> Sequence[str]:
+    """Render one branch-protection read or mutation record for humans.
+
+    :param item: Branch-protection rule or mutation read-back record.
+    :param operation: Branch-protection verb (``get``, ``list``, ``protect``, ``unprotect``).
+    :returns: Human-readable lines showing branch, access levels, force-push, and verification.
+    """
+    if operation in {"get", "list"}:
+        push = [
+            str(entry.get("access_level"))
+            for entry in item.get("push_access_levels", [])
+            if isinstance(entry, Mapping)
+        ]
+        merge = [
+            str(entry.get("access_level"))
+            for entry in item.get("merge_access_levels", [])
+            if isinstance(entry, Mapping)
+        ]
+        return [
+            (
+                f"  branch={sanitize(str(item.get('name', 'unknown')), 120)}"
+                f"  push={','.join(push) or 'none'}"
+                f"  merge={','.join(merge) or 'none'}"
+                f"  allow_force_push={str(item.get('allow_force_push', False)).lower()}"
+            )
+        ]
+    return [
+        (
+            f"  branch={sanitize(str(item.get('branch', 'unknown')), 120)}"
+            f"  action={item.get('action', 'unknown')}"
+            f"  protected={str(item.get('protected', False)).lower()}"
+            f"  verified={str(item.get('verified', False)).lower()}"
+        )
+    ]
+
+
 def _job_list_record(item: JSONObject) -> Sequence[str]:
     """Render the selected fields of one listed GitLab job.
 
@@ -347,6 +402,8 @@ def _record_renderer(
 
     if kind == "gitlab_runner":
         return lambda item: _runner_record(item, operation)
+    if kind == "gitlab_branch_protection":
+        return lambda item: _branch_protection_record(item, operation)
     if kind == "gitlab_job" and operation == "list":
         return _job_list_record
 
@@ -458,6 +515,8 @@ def _diagnostic_lines(data: JSONObject) -> MutableSequence[str]:
     ]
     if data.get("kind") == "gitlab_runner":
         lines.extend(_runner_header(data))
+    if data.get("kind") == "gitlab_branch_protection":
+        lines.extend(_branch_protection_header(data))
     render_record = _record_renderer(data)
     for item in records:
         lines.extend(render_record(item))

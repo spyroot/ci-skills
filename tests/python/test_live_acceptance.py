@@ -3092,8 +3092,8 @@ def _stamp_receipt(receipt: JSONObject, skill_root: Path, revision: str) -> JSON
 
 
 def test_capability_digest_covers_all_shipped_commands_and_rejects_unknown() -> None:
-    """Resolve all 32 shipped capabilities and fail closed on unknown capabilities."""
-    assert len(ACCEPTANCE.CAPABILITY_ENTRYPOINTS) == 32
+    """Resolve all 33 shipped capabilities and fail closed on unknown capabilities."""
+    assert len(ACCEPTANCE.CAPABILITY_ENTRYPOINTS) == 33
     digests = {
         cap: ACCEPTANCE.capability_digest(SKILL_ROOT, cap)
         for cap in ACCEPTANCE.CAPABILITY_ENTRYPOINTS

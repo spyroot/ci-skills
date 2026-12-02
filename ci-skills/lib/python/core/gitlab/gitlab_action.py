@@ -25,6 +25,10 @@ from lib.python.core.action_modes import (
 )
 from lib.python.core.cli import _failure
 from lib.python.core.executor import WorkflowExecutor
+from lib.python.core.gitlab.branch_protection_options import (
+    BRANCH_PROTECTION_MUTATING_OPERATIONS,
+    BRANCH_PROTECTION_READ_OPERATIONS,
+)
 from lib.python.core.gitlab.callback import GitlabCallback, GitLabState
 from lib.python.core.gitlab.cli import resolve_gitlab_target
 from lib.python.core.gitlab.gitlab_actions import (
@@ -56,15 +60,25 @@ from lib.python.sys.status import DRY_RUN, PARTIAL, PASS, PLANNED
 WorkflowMode = Union[ActionMode, Literal["describe"]]
 
 
+def _is_read_operation(kind: str, operation: str) -> bool:
+    """Identify GitLab action operations that perform reads only.
+
+    :param kind: Registered GitLab action kind.
+    :param operation: Selected verb name.
+    :returns: Whether the operation performs read-only inspection.
+    """
+    if kind == "gitlab_branch_protection":
+        return operation in BRANCH_PROTECTION_READ_OPERATIONS
+    return kind == "gitlab_runner" and operation in GITLAB_RUNNER_READ_OPERATIONS
+
+
 def _runner_read(plan: ActionPlan) -> bool:
-    """Identify the runner operations that perform reads only.
+    """Identify the runner or branch-protection operations that perform reads only.
 
     :param plan: Concrete operation selected during planning.
-    :returns: Whether the operation gets or lists scoped runners.
+    :returns: Whether the operation performs read-only inspection.
     """
-    return (
-        plan.kind == "gitlab_runner" and plan.operation in GITLAB_RUNNER_READ_OPERATIONS
-    )
+    return _is_read_operation(plan.kind, plan.operation)
 
 
 def _requires_snapshot(plan: ActionPlan) -> bool:
@@ -73,6 +87,8 @@ def _requires_snapshot(plan: ActionPlan) -> bool:
     :param plan: Prepared operation before authentication.
     :returns: Whether the operation needs a live snapshot.
     """
+    if plan.kind == "gitlab_branch_protection":
+        return plan.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
     return plan.kind == "gitlab_runner" and (
         plan.operation == "delete"
         or plan.operation in RUNNER_CONTROLS
@@ -90,12 +106,14 @@ def _workflow_mode(args: argparse.Namespace) -> WorkflowMode:
     """
     if not args.action:
         raise ActionError("action_required")
-    runner_read = (
-        args.kind == "gitlab_runner" and args.action in GITLAB_RUNNER_READ_OPERATIONS
-    )
+    read_only = _is_read_operation(args.kind, args.action)
     live_plan = getattr(args, "live_plan", False)
-    if runner_read and (args.apply or args.confirm_plan or live_plan):
-        raise ActionError("runner_read_rejects_apply_options")
+    if read_only and (args.apply or args.confirm_plan or live_plan):
+        raise ActionError(
+            "runner_read_rejects_apply_options"
+            if args.kind == "gitlab_runner"
+            else "read_operation_rejects_apply_options"
+        )
     try:
         return validate_action_mode(
             apply=bool(args.apply),
@@ -106,7 +124,7 @@ def _workflow_mode(args: argparse.Namespace) -> WorkflowMode:
             output_requested=bool(args.output_dir or args.log_file),
             timeout=args.timeout,
             policy=GITLAB_MODE_POLICY,
-            read_only=runner_read,
+            read_only=read_only,
         )
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
@@ -212,6 +230,17 @@ class GitLabAuth(GitlabCallback[GitLabAuthAction]):
         plan = resolve_runner_identity(plan, service.access)
         if not _requires_snapshot(plan):
             return plan
+        if plan.kind == "gitlab_branch_protection":
+            from lib.python.core.gitlab.gitlab_branch_protection import (
+                snapshot as branch_protection_snapshot,
+            )
+
+            return replace(
+                plan,
+                branch_protection_snapshot=branch_protection_snapshot(
+                    service.api, service.session, plan, service.target_id
+                ),
+            )
         if plan.operation == "assign":
             from lib.python.core.gitlab.gitlab_runners import project_ids
 
@@ -329,6 +358,7 @@ class GitLabOperation(GitlabCallback[ActionPlan]):
             revision=revision,
             project_ids=self.action.project_ids,
             runner_snapshot=self.action.runner_snapshot,
+            branch_protection_snapshot=self.action.branch_protection_snapshot,
         )
         from lib.python.core.gitlab.gitlab_runners import resolve_runner_identity
 
@@ -455,7 +485,19 @@ def _operation_report(state: GitLabState) -> MutableMapping[str, JSONValue]:
     }
     status = PASS
     if state.phase == "READ":
-        fields.update(_read_fields(record))
+        if state.plan.kind == "gitlab_branch_protection":
+            records = record.get("records")
+            readback = _object(
+                record.get("readback"), "branch_protection_readback", "verified"
+            )
+            if not isinstance(records, list):
+                raise ActionError("branch_protection_observation_invalid_shape")
+            fields.update(
+                records=[_object(item, "protected_branch_rule") for item in records],
+                readback=readback,
+            )
+        else:
+            fields.update(_read_fields(record))
     else:
         errors = _operation_errors(record)
         cleanup = _object(
@@ -571,7 +613,9 @@ class GitLabWorkflow:
         plan, session = state.plan, state.gitlab.session
         state.phase = "LIVE_PLAN"
         snapshot = (
-            {"runner_snapshot": plan.runner_snapshot}
+            {"branch_protection": plan.branch_protection_snapshot}
+            if plan.kind == "gitlab_branch_protection"
+            else {"runner_snapshot": plan.runner_snapshot}
             if plan.operation == "delete"
             else {"runner_control": plan.runner_snapshot}
             if plan.kind == "gitlab_runner" and plan.operation in RUNNER_CONTROLS
@@ -665,6 +709,11 @@ def operation_callback(plan: ActionPlan) -> GitLabOperation:
     :param plan: Required operation inputs, independent of workflow state.
     :returns: Selected callback for the registered GitLab operation.
     """
+    from lib.python.core.gitlab.gitlab_branch_protection import (
+        ProtectBranch,
+        ReadBranchProtection,
+        UnprotectBranch,
+    )
     from lib.python.core.gitlab.gitlab_merge_requests import (
         CreateMergeRequest,
         UpdateMergeRequest,
@@ -684,6 +733,12 @@ def operation_callback(plan: ActionPlan) -> GitLabOperation:
 
     callbacks: Mapping[str, Mapping[str, type[GitLabOperation]]] = {
         "gitlab_repository": {"commit": GitLabOperation},
+        "gitlab_branch_protection": {
+            "get": ReadBranchProtection,
+            "list": ReadBranchProtection,
+            "protect": ProtectBranch,
+            "unprotect": UnprotectBranch,
+        },
         "gitlab_merge_request": {
             "create": CreateMergeRequest,
             "update": UpdateMergeRequest,

@@ -575,6 +575,87 @@
       },
       "use_when": "Install an Agent, verify selected-project CI access, or remove one owned run."
     },
+    "gitlab_branch_protection.py": {
+      "capabilities": [],
+      "execution_surface": "selected authority API",
+      "options": [
+        "--allow-force-push",
+        "--apply",
+        "--binding",
+        "--branch",
+        "--code-owner-approval-required",
+        "--confirm-plan",
+        "--describe",
+        "--dry-run",
+        "--gitlab",
+        "--gitlab-profile",
+        "--human",
+        "--json",
+        "--live-plan",
+        "--log-file",
+        "--log-format",
+        "--log-level",
+        "--merge-access-level",
+        "--output-dir",
+        "--project",
+        "--push-access-level",
+        "--receipt-out",
+        "--revision",
+        "--run-id",
+        "--timeout",
+        "--unprotect-access-level",
+        "--yaml"
+      ],
+      "purpose": "Inspect, protect, or unprotect GitLab project branches and verify the live rule.",
+      "read_only": false,
+      "report_kind": "gitlab_branch_protection",
+      "required_options": [],
+      "required_tools": [
+        "glab"
+      ],
+      "requires_authorities": [
+        "gitlab"
+      ],
+      "returns": "Read-only rule state, a live plan with before/desired snapshot, or verified APPLIED/NO_OP read-back.",
+      "side_effects": "get and list are read-only; confirmed protect creates or replaces a simple protected-branch rule (with rollback on replace failure) and confirmed unprotect deletes it.",
+      "subcommands": {
+        "get": {
+          "mutates": false,
+          "purpose": "Read the live protection rule for one branch without mutating.",
+          "read_back": "Independent GET /projects/:id/protected_branches/:name.",
+          "required_options": [
+            "--branch"
+          ],
+          "result_schema": "schemas/results/gitlab-branch-protection.schema.json"
+        },
+        "list": {
+          "mutates": false,
+          "purpose": "List all protected-branch rules on the selected project without mutating.",
+          "read_back": "Bounded GET /projects/:id/protected_branches.",
+          "required_options": [],
+          "result_schema": "schemas/results/gitlab-branch-protection.schema.json"
+        },
+        "protect": {
+          "mutates": true,
+          "purpose": "Create or update a protected-branch rule and verify via independent GET.",
+          "read_back": "Independent GET verifying name, push/merge access levels, and force-push policy.",
+          "required_options": [
+            "--branch"
+          ],
+          "result_schema": "schemas/results/gitlab-branch-protection.schema.json"
+        },
+        "unprotect": {
+          "mutates": true,
+          "purpose": "Remove branch protection and independently verify HTTP 404 absence.",
+          "read_back": "Independent GET confirming the protected-branch rule is absent.",
+          "required_options": [
+            "--branch"
+          ],
+          "result_schema": "schemas/results/gitlab-branch-protection.schema.json"
+        }
+      },
+      "use_when": "Read protected branch rules or enforce push, merge, and force-push policy on a GitLab branch."
+    },
     "gitlab_issue.py": {
       "capabilities": [],
       "execution_surface": "selected authority API",
@@ -2028,6 +2109,7 @@
     "physical uplink MTU consistency across nodes": "k8s_verify_mtu_consistency.py",
     "plan an exact-commit binary BuildConfig": "bin/ci-binary-build",
     "prepare or remove reusable cluster tools": "prepare_tool_pod.py",
+    "protect or inspect GitLab branch protection rules": "gitlab_branch_protection.py",
     "prove configured access authorities": "access_check.py",
     "prove nested Podman runtime readiness": "image_build_readiness.py",
     "publish an image to Harbor": "harbor_push.py",
