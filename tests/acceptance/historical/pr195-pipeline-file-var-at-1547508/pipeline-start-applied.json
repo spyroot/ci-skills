@@ -1,0 +1,147 @@
+{
+  "captured_at": "2026-12-02T09:01:36.065254+00:00",
+  "cleanup": {
+    "status": "NOT_APPLICABLE"
+  },
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_pipeline",
+  "mutated": true,
+  "operation": "start",
+  "origin": "https://gitlab.dcloud.run",
+  "phase": "APPLY",
+  "plan": {
+    "body_sha256": "0cdfe43fb431a03356e8cd330f55d35cbb30b5cc18e90c221145de43e9006f89",
+    "confirmation_ready": true,
+    "fields": [
+      "expected_sha",
+      "file_variables",
+      "protected_ref",
+      "ref",
+      "requested_ref",
+      "require_protected_ref",
+      "resolved_sha",
+      "run_id",
+      "variables"
+    ],
+    "file_variables": [
+      {
+        "key": "CI_SKILLS_FILE_VAR_PROOF",
+        "sha256": "1c65fe2bce58939427a4719e86bddc01af51d4731b2fd170ac4e44ab8c84ff68",
+        "variable_type": "file"
+      }
+    ],
+    "one_time_sink_required": false,
+    "operation": "start",
+    "plan_digest": "0f2dbece50e1528e7421d2384b582eafd5cdec2e50b8fd49545d4a70a3ae0902",
+    "project_ids": null,
+    "resource_id": null,
+    "target_kind": "project",
+    "target_reference": "hott/test"
+  },
+  "plan_digest": "0f2dbece50e1528e7421d2384b582eafd5cdec2e50b8fd49545d4a70a3ae0902",
+  "readback": {
+    "action": "APPLIED",
+    "after": {
+      "id": 24562,
+      "project_id": 123,
+      "ref": "agent-ci-proof-c15",
+      "sha": "b807ad25d8ba0f0f24b15164add89fd225cef286",
+      "status": "running"
+    },
+    "cleanup": {
+      "status": "NOT_APPLICABLE"
+    },
+    "errors": [],
+    "file_variables": [
+      {
+        "key": "CI_SKILLS_FILE_VAR_PROOF",
+        "sha256": "1c65fe2bce58939427a4719e86bddc01af51d4731b2fd170ac4e44ab8c84ff68",
+        "variable_type": "file"
+      }
+    ],
+    "id": 24562,
+    "mutated": true,
+    "ref": "agent-ci-proof-c15",
+    "sha": "b807ad25d8ba0f0f24b15164add89fd225cef286",
+    "status": "running",
+    "verified": true
+  },
+  "records": [
+    {
+      "action": "APPLIED",
+      "after": {
+        "id": 24562,
+        "project_id": 123,
+        "ref": "agent-ci-proof-c15",
+        "sha": "b807ad25d8ba0f0f24b15164add89fd225cef286",
+        "status": "running"
+      },
+      "cleanup": {
+        "status": "NOT_APPLICABLE"
+      },
+      "errors": [],
+      "file_variables": [
+        {
+          "key": "CI_SKILLS_FILE_VAR_PROOF",
+          "sha256": "1c65fe2bce58939427a4719e86bddc01af51d4731b2fd170ac4e44ab8c84ff68",
+          "variable_type": "file"
+        }
+      ],
+      "id": 24562,
+      "mutated": true,
+      "ref": "agent-ci-proof-c15",
+      "sha": "b807ad25d8ba0f0f24b15164add89fd225cef286",
+      "status": "running",
+      "verified": true
+    }
+  ],
+  "result_action": "APPLIED",
+  "routing": {
+    "gitlab": "gitlab",
+    "harbor": null,
+    "kubernetes": null,
+    "selected_by": "legacy"
+  },
+  "schema_version": "1.1",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "518235e783722879ac8ae539b7cd5fee4c66eeb2698bfd5fdd0a9aea9b016a7e",
+    "file_count": 339,
+    "functional_digest": "93a2aa6ab1032350758a8618c43a94086a692cf5d283f9f703853c7a58534c7c",
+    "revision": {
+      "source": "installer_record",
+      "value": "1547508112f1978736887f1ca6267bd8fe91e9f3",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "summary": {
+    "error_count": 0,
+    "record_count": 1
+  },
+  "target": {
+    "kind": "project",
+    "reference": "hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user;argv:--project",
+  "tested_revision": "1547508112f1978736887f1ca6267bd8fe91e9f3",
+  "verified_target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  }
+}

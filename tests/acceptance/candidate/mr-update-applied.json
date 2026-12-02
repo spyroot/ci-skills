@@ -1,0 +1,94 @@
+{
+  "captured_at": "2026-12-02T08:52:46.280867+00:00",
+  "cleanup": {
+    "status": "NOT_APPLICABLE"
+  },
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_merge_request",
+  "mutated": true,
+  "operation": "update",
+  "origin": "https://gitlab.dcloud.run",
+  "phase": "APPLY",
+  "plan": {
+    "body_sha256": "486996301be6832ccbb83fe5dfca908406f84e6c55e961cecafaddfabbbce8f6",
+    "confirmation_ready": true,
+    "fields": [
+      "description"
+    ],
+    "one_time_sink_required": false,
+    "operation": "update",
+    "plan_digest": "a3a95645a3ff6d9f63048ac5216e5f8ee938f73f011c106977ca261c47388694",
+    "project_ids": null,
+    "resource_id": 8,
+    "target_kind": "project",
+    "target_reference": "hott/test"
+  },
+  "plan_digest": "a3a95645a3ff6d9f63048ac5216e5f8ee938f73f011c106977ca261c47388694",
+  "readback": {
+    "action": "APPLIED",
+    "id": 1931,
+    "iid": 8,
+    "milestone_id": null,
+    "title": "smoke: #194 MR description update",
+    "verified": true
+  },
+  "records": [
+    {
+      "action": "APPLIED",
+      "id": 1931,
+      "iid": 8,
+      "milestone_id": null,
+      "title": "smoke: #194 MR description update",
+      "verified": true
+    }
+  ],
+  "result_action": "APPLIED",
+  "routing": {
+    "gitlab": "gitlab",
+    "harbor": null,
+    "kubernetes": null,
+    "selected_by": "legacy"
+  },
+  "schema_version": "1.1",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "518235e783722879ac8ae539b7cd5fee4c66eeb2698bfd5fdd0a9aea9b016a7e",
+    "file_count": 339,
+    "functional_digest": "93a2aa6ab1032350758a8618c43a94086a692cf5d283f9f703853c7a58534c7c",
+    "revision": {
+      "source": "installer_record",
+      "value": "1547508112f1978736887f1ca6267bd8fe91e9f3",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "summary": {
+    "error_count": 0,
+    "record_count": 1
+  },
+  "target": {
+    "kind": "project",
+    "reference": "hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user;argv:--project",
+  "tested_revision": "1547508112f1978736887f1ca6267bd8fe91e9f3",
+  "verified_target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  }
+}
