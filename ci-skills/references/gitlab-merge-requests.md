@@ -1,8 +1,9 @@
 # GitLab merge requests
 
 Source: [GitLab Merge requests API](https://docs.gitlab.com/api/merge_requests/),
-checked 2026-10-19. The installed command creates MRs and assigns milestones;
-GitLab's other MR capabilities remain available through its native API.
+checked 2026-12-02. The installed command creates MRs and updates existing MRs'
+milestones and/or descriptions; GitLab's other MR capabilities remain available
+through its native API.
 
 ## Select the correct identities
 
@@ -11,7 +12,7 @@ GitLab's other MR capabilities remain available through its native API.
 | `--source-branch` | `source_branch` | Existing branch containing the requested changes. |
 | `--target-branch` | `target_branch` | Existing destination branch. |
 | `--title` | `title` | Requested MR title. |
-| `--description-file` | `description` | UTF-8 file, at most 1 MiB, whose text becomes the MR description on create. |
+| `--description-file` | `description` | UTF-8 file (<=1 MiB) for the MR description on create or update. |
 | `--mr-iid` | `merge_request_iid` | Project-local MR number shown as `!N`. |
 | `--milestone-id` | `milestone_id` | Global milestone `id`, not its project-local `iid`. |
 
@@ -37,18 +38,20 @@ plan refuses the apply. The response includes verified MR `id`, `iid` and
 the file text, ignoring trailing line breaks. An existing open MR for the same
 branches is reused only when its title, and any requested description or
 milestone, match; otherwise the command returns `existing_mr_differs_use_update`.
-`update` does not change a description; edit it through GitLab's native
-`PUT /projects/:id/merge_requests/:merge_request_iid` with `description`.
 
-## Attach an existing MR to a milestone
+## Update an existing MR's milestone or description
 
 ```bash
 gitlab_mr.py update --project "$PROJECT" \
   --mr-iid "$MR_IID" --milestone-id "$MILESTONE_ID" --json
+gitlab_mr.py update --project "$PROJECT" \
+  --mr-iid "$MR_IID" --description-file description.md --json
 ```
 
-Confirm the returned plan with the same `--apply --confirm-plan DIGEST` pair.
-This update changes only the selected MR's milestone and reads it back.
+Pass `--milestone-id`, `--description-file`, or both, then confirm the returned
+plan with `--apply --confirm-plan DIGEST`. This update changes only the
+requested fields, reads the exact MR back, and returns `PASS` only when the
+stored milestone and/or description match (ignoring trailing line breaks).
 
 ## Related commands
 

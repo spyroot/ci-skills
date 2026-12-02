@@ -104,6 +104,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="pipeline variable; repeat for additional variables",
     )
     cli.add_argument(
+        "--file-variable",
+        action="append",
+        default=[],
+        metavar="KEY=PATH",
+        help="file-type pipeline variable read from PATH; repeat for additional files",
+    )
+    cli.add_argument(
         "--require-protected-ref",
         action="store_true",
         help="require the resolved start ref to be a protected branch",
@@ -160,6 +167,7 @@ def _reject_unrelated(args: argparse.Namespace, action: str) -> None:
     start_only = {
         "ref": args.ref,
         "variable": bool(args.variable),
+        "file_variable": bool(args.file_variable),
         "require_protected_ref": args.require_protected_ref,
         "expected_sha": args.expected_sha,
         "live_plan": args.live_plan,

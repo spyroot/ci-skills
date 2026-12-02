@@ -8,10 +8,12 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
-from collections.abc import MutableSequence
+from collections.abc import Collection, Mapping, MutableSequence, Sequence
 from dataclasses import replace
-from typing import Optional
+from types import MappingProxyType
+from typing import Final, Optional
 from urllib.parse import quote, urlencode
 
 from lib.python.core.abstract.callback import AbstractCallback
@@ -29,9 +31,12 @@ from lib.python.core.gitlab.gitlab_action import (
     GitLabWorkflow,
 )
 from lib.python.core.gitlab.gitlab_actions import (
+    FILE_VARIABLES_FIELD,
+    PIPELINE_KIND,
     ActionError,
     ActionPlan,
     _array,
+    _file_text,
     _pages,
     _result,
     _verified_skill_revision,
@@ -49,16 +54,42 @@ from lib.python.core.json_types import (
     json_object,
 )
 from lib.python.core.target import GitLabOperationTarget, GitLabSelection
-from lib.python.sys.status import DRY_RUN, PLANNED
+from lib.python.sys.status import APPLIED, DRY_RUN, NO_OP, PLANNED
 
-PIPELINE_KIND = "gitlab_pipeline"
-PIPELINE_PLAN_VARIABLE = "CI_SKILLS_PIPELINE_PLAN_DIGEST"
-DEFAULT_REQUEST_TIMEOUT = 25
-_FULL_SHA = re.compile(r"[0-9a-f]{40}")
-_VARIABLE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PIPELINE_PLAN_VARIABLE: Final[str] = "CI_SKILLS_PIPELINE_PLAN_DIGEST"
+FILE_VARIABLE_TYPE: Final[str] = "file"
+ENV_VARIABLE_TYPE: Final[str] = "env_var"
+DEFAULT_REQUEST_TIMEOUT: Final[int] = 25
+_FULL_SHA: Final = re.compile(r"[0-9a-f]{40}")
+_VARIABLE_KEY: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_EMPTY_FILE_CONTENTS: Final[Mapping[str, str]] = MappingProxyType({})
+__all__ = [
+    "DEFAULT_REQUEST_TIMEOUT",
+    "ENV_VARIABLE_TYPE",
+    "FILE_VARIABLES_FIELD",
+    "FILE_VARIABLE_TYPE",
+    "PIPELINE_KIND",
+    "PIPELINE_PLAN_VARIABLE",
+    "PipelineStartWorkflow",
+    "ResolvePipelineStart",
+    "StartPipeline",
+    "prepare_start_inputs",
+    "prepare_start_plan",
+    "start_pipeline",
+    "start_workflow",
+]
 
 
-def _variables(values: list[str]) -> list[JSONObject]:
+def _content_sha256(text: str) -> str:
+    """Return the lowercase hexadecimal SHA-256 digest of UTF-8 text.
+
+    :param text: UTF-8 string whose bytes are fingerprinted.
+    :returns: 64-character lowercase hexadecimal SHA-256 digest.
+    """
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _variables(values: Sequence[str]) -> list[JSONObject]:
     """Parse repeatable GitLab pipeline variables without exposing them in reports.
 
     :param values: Caller-supplied ``KEY=VALUE`` strings.
@@ -78,6 +109,51 @@ def _variables(values: list[str]) -> list[JSONObject]:
         names.add(key)
         selected.append({"key": key, "value": content})
     return selected
+
+
+def _file_variables(
+    values: Sequence[str],
+    existing_keys: Collection[str],
+) -> tuple[list[JSONObject], Mapping[str, str]]:
+    """Read repeatable ``KEY=PATH`` file variables and bind only key and SHA-256.
+
+    Why this helper exists:
+        File-type GitLab pipeline variables frequently carry release manifests,
+        target specs, or configuration documents that must not be echoed in
+        plans, receipts, or error reports. Binding ``sha256`` into ``plan.body``
+        while retaining raw content only in private in-memory state preserves
+        deterministic plan confirmation without exposing file contents.
+
+    :param values: Caller-supplied ``KEY=PATH`` strings.
+    :param existing_keys: Variable keys already declared via ``--variable``.
+    :returns: Tuple of ``(nonsecret_summaries, private_key_to_content_map)``.
+    :raises ActionError: A key is malformed, reserved, duplicated across variable
+        flags, or a referenced file is missing, unreadable, non-UTF-8, or >1 MiB.
+    """  # noqa: DOC503 - _file_text propagates ActionError for unreadable/oversized files.
+    summaries: list[JSONObject] = []
+    contents: dict[str, str] = {}
+    seen = set(existing_keys)
+    for raw in values:
+        key, separator, path_text = raw.partition("=")
+        if not separator or not _VARIABLE_KEY.fullmatch(key) or not path_text.strip():
+            raise ActionError("pipeline_file_variable_must_be_key_path")
+        if key == PIPELINE_PLAN_VARIABLE:
+            raise ActionError("pipeline_variable_reserved_for_plan_identity")
+        if key in seen:
+            raise ActionError("pipeline_variable_key_repeated")
+        text = _file_text(path_text, "pipeline_file_variable")
+        if text is None:
+            raise ActionError("pipeline_file_variable_unreadable")
+        seen.add(key)
+        contents[key] = text
+        summaries.append(
+            {
+                "key": key,
+                "variable_type": FILE_VARIABLE_TYPE,
+                "sha256": _content_sha256(text),
+            }
+        )
+    return summaries, MappingProxyType(contents)
 
 
 def _project_target(
@@ -100,31 +176,39 @@ def _project_target(
     return selected, f"{target_source};{selector}"
 
 
-def prepare_start_plan(
+def prepare_start_inputs(
     args: argparse.Namespace,
     target: GitLabOperationTarget,
     target_source: str,
-) -> ActionPlan:
-    """Create a non-contacting pipeline plan awaiting live ref resolution.
+) -> tuple[ActionPlan, Mapping[str, str]]:
+    """Create a non-contacting pipeline plan plus private file-variable contents.
 
     :param args: Parsed start inputs and output controls.
     :param target: GitLab target selected without credential binding.
     :param target_source: Source that selected the target file.
-    :returns: Pipeline action plan whose digest changes after live SHA resolution.
-    :raises ActionError: Project, variables, or expected SHA are invalid.
-    """
+    :returns: Tuple of ``(plan, file_contents)`` where ``plan`` binds only file
+        SHA-256 digests and ``file_contents`` holds raw UTF-8 payloads in memory.
+    :raises ActionError: Project, variables, file variables, or expected SHA are invalid.
+    """  # noqa: DOC503 - variable and target helpers propagate ActionError.
     project, source = _project_target(target, args.project, target_source)
     expected_sha = args.expected_sha
     if expected_sha is not None and not _FULL_SHA.fullmatch(expected_sha):
         raise ActionError("expected_sha_must_be_full_lowercase_commit_sha")
+    env_vars = _variables(getattr(args, "variable", ()))
+    env_keys = {str(item["key"]) for item in env_vars}
+    file_summaries, file_contents = _file_variables(
+        getattr(args, "file_variable", ()), env_keys
+    )
     body: dict[str, JSONValue] = {
         "requested_ref": args.ref,
         "run_id": args.run_id,
-        "variables": _variables(args.variable),
+        "variables": env_vars,
         "require_protected_ref": args.require_protected_ref,
         "expected_sha": expected_sha,
     }
-    return ActionPlan(
+    if file_summaries:
+        body[FILE_VARIABLES_FIELD] = file_summaries
+    plan = ActionPlan(
         kind=PIPELINE_KIND,
         operation="start",
         origin=target.gitlab.url,
@@ -136,6 +220,24 @@ def prepare_start_plan(
         revision=args.revision,
         routing=target.routing,
     )
+    return plan, file_contents
+
+
+def prepare_start_plan(
+    args: argparse.Namespace,
+    target: GitLabOperationTarget,
+    target_source: str,
+) -> ActionPlan:
+    """Create a non-contacting pipeline plan awaiting live ref resolution.
+
+    :param args: Parsed start inputs and output controls.
+    :param target: GitLab target selected without credential binding.
+    :param target_source: Source that selected the target file.
+    :returns: Pipeline action plan whose digest changes after live SHA resolution.
+    :raises ActionError: Project, variables, file variables, or expected SHA are invalid.
+    """  # noqa: DOC502 - prepare_start_inputs validates all inputs.
+    plan, _ = prepare_start_inputs(args, target, target_source)
+    return plan
 
 
 def _provider_text(value: JSONValue, field: str) -> str:
@@ -252,13 +354,18 @@ def _pipeline_readback(value: JSONValue, project_id: int) -> JSONObject:
     return item
 
 
-def _pipeline_has_plan(state: GitLabState, pipeline_id: int) -> bool:
+def _pipeline_has_plan(
+    state: GitLabState, pipeline_id: int, *, verify_file_variables: bool = False
+) -> bool:
     """Read the managed variable that associates a pipeline with one plan.
 
     :param state: Access-verified state holding the confirmed plan.
     :param pipeline_id: Exact candidate pipeline ID in the selected project.
-    :returns: Whether this pipeline carries the confirmed plan digest.
-    :raises ActionError: Variable evidence is malformed or repeats the managed key.
+    :param verify_file_variables: When ``True``, also verify every planned file
+        variable is present with ``variable_type == "file"`` and matching SHA-256.
+    :returns: Whether this pipeline carries the confirmed plan digest (and
+        matching file variables when requested).
+    :raises ActionError: Variable evidence is malformed or repeats a key.
     :raises GitLabAPIError: Provider variable read-back fails.
     """  # noqa: DOC503 - provider errors propagate unchanged.
     service = state.gitlab
@@ -274,7 +381,28 @@ def _pipeline_has_plan(state: GitLabState, pipeline_id: int) -> bool:
         raise ActionError("pipeline_plan_marker_repeated")
     if markers and not isinstance(markers[0].get("value"), str):
         raise ActionError("pipeline_plan_marker_invalid")
-    return bool(markers) and markers[0].get("value") == state.plan.digest
+    if not markers or markers[0].get("value") != state.plan.digest:
+        return False
+    if not verify_file_variables:
+        return True
+    planned_files = state.plan.body.get(FILE_VARIABLES_FIELD)
+    if not planned_files:
+        return True
+    for expected in _array(planned_files, "pipeline_file_variables"):
+        key = expected.get("key")
+        expected_sha = expected.get("sha256")
+        matched = [item for item in variables if item.get("key") == key]
+        if len(matched) != 1:
+            return False
+        observed_var = matched[0]
+        raw_value = observed_var.get("value")
+        if (
+            observed_var.get("variable_type") != FILE_VARIABLE_TYPE
+            or not isinstance(raw_value, str)
+            or _content_sha256(raw_value) != expected_sha
+        ):
+            return False
+    return True
 
 
 def _find_started_pipeline(state: GitLabState) -> Optional[int]:
@@ -335,12 +463,12 @@ def _started_pipeline_result(
         observed.get("id") != pipeline_id
         or observed.get("ref") != plan.body.get("ref")
         or observed.get("sha") != plan.body.get("resolved_sha")
-        or not _pipeline_has_plan(state, pipeline_id)
+        or not _pipeline_has_plan(state, pipeline_id, verify_file_variables=True)
     ):
         raise ActionError("pipeline_readback_identity_mismatch")
     state.mutated = applied
-    return {
-        "action": "APPLIED" if applied else "NO_OP",
+    record: dict[str, JSONValue] = {
+        "action": APPLIED if applied else NO_OP,
         "mutated": applied,
         "verified": True,
         "id": pipeline_id,
@@ -357,42 +485,86 @@ def _started_pipeline_result(
         "cleanup": {"status": "NOT_APPLICABLE"},
         "errors": [],
     }
+    if plan.body.get(FILE_VARIABLES_FIELD):
+        record[FILE_VARIABLES_FIELD] = copy_json(plan.body[FILE_VARIABLES_FIELD])
+    return record
 
 
-def _start_request(plan: ActionPlan) -> JSONObject:
-    """Add the plan marker without changing caller variables or hashing itself.
+def _start_request(
+    plan: ActionPlan,
+    file_contents: Mapping[str, str] = _EMPTY_FILE_CONTENTS,
+) -> JSONObject:
+    """Add the plan marker and verified file variables without hashing the marker.
 
     :param plan: Confirmed pipeline inputs before adding provider correlation.
+    :param file_contents: In-memory file payloads keyed by variable name; each
+        value is verified against the SHA-256 bound in ``plan.body`` before send.
     :returns: Native create-pipeline request with one managed plan variable.
-    :raises ActionError: Variables are malformed or collide with the managed key.
+    :raises ActionError: Variables are malformed, collide with the managed key
+        or each other, or a file variable's content is missing or fails SHA-256
+        verification.
     """  # noqa: DOC502 - shared validators propagate malformed input failures.
     variables = _array(plan.body.get("variables"), "pipeline_variables")
-    if any(item.get("key") == PIPELINE_PLAN_VARIABLE for item in variables):
-        raise ActionError("pipeline_variable_reserved_for_plan_identity")
+    seen_keys: set[str] = set()
+    for item in variables:
+        key = _provider_text(item.get("key"), "variable_key")
+        if key == PIPELINE_PLAN_VARIABLE:
+            raise ActionError("pipeline_variable_reserved_for_plan_identity")
+        if key in seen_keys:
+            raise ActionError("pipeline_variable_key_repeated")
+        seen_keys.add(key)
+    payload_variables: list[JSONObject] = list(variables)
+    planned_files = plan.body.get(FILE_VARIABLES_FIELD)
+    if planned_files:
+        for item in _array(planned_files, "pipeline_file_variables"):
+            key = _provider_text(item.get("key"), "file_variable_key")
+            expected_sha = _provider_text(item.get("sha256"), "file_variable_sha256")
+            if item.get("variable_type") != FILE_VARIABLE_TYPE:
+                raise ActionError("pipeline_file_variable_type_invalid")
+            if key == PIPELINE_PLAN_VARIABLE:
+                raise ActionError("pipeline_variable_reserved_for_plan_identity")
+            if key in seen_keys:
+                raise ActionError("pipeline_variable_key_repeated")
+            seen_keys.add(key)
+            content = file_contents.get(key)
+            if content is None or _content_sha256(content) != expected_sha:
+                raise ActionError("pipeline_file_variable_digest_mismatch")
+            payload_variables.append(
+                {
+                    "key": key,
+                    "value": content,
+                    "variable_type": FILE_VARIABLE_TYPE,
+                }
+            )
+    payload_variables.append(
+        {
+            "key": PIPELINE_PLAN_VARIABLE,
+            "value": plan.digest,
+            "variable_type": ENV_VARIABLE_TYPE,
+        }
+    )
     return {
         "ref": _provider_text(plan.body.get("ref"), "ref"),
-        "variables": [
-            *variables,
-            {
-                "key": PIPELINE_PLAN_VARIABLE,
-                "value": plan.digest,
-                "variable_type": "env_var",
-            },
-        ],
+        "variables": payload_variables,
     }
 
 
-def start_pipeline(state: GitLabState) -> JSONObject:
+def start_pipeline(
+    state: GitLabState,
+    file_contents: Mapping[str, str] = _EMPTY_FILE_CONTENTS,
+) -> JSONObject:
     """Create or reconcile one confirmed pipeline without replaying a POST.
 
     :param state: Confirmed, access-verified pipeline workflow state.
+    :param file_contents: Private in-memory file-variable contents matching
+        the SHA-256 digests bound in ``state.plan.body["file_variables"]``.
     :returns: Verified APPLIED or NO_OP record for the exact confirmed plan.
     :raises ActionError: Inputs, ambiguous matches or provider identities are invalid.
     :raises GitLabAPIError: Provider reads fail or an uncertain create remains unresolved.
     :raises OSError: The shared create guard or pending marker cannot be accessed.
     """  # noqa: DOC503 - shared transport and guard I/O failures propagate.
     service, plan = state.gitlab, state.plan
-    request = _start_request(plan)
+    request = _start_request(plan, file_contents=file_contents)
     state.mutated = False
     with create_guard(
         plan.origin, plan.target_kind, service.target_id, PIPELINE_KIND, plan.digest
@@ -430,6 +602,21 @@ def start_pipeline(state: GitLabState) -> JSONObject:
 class StartPipeline(GitlabCallback[ActionPlan]):
     """Create the live-resolved pipeline and retain mutation evidence."""
 
+    def __init__(
+        self,
+        action: ActionPlan,
+        *,
+        file_contents: Mapping[str, str] = _EMPTY_FILE_CONTENTS,
+    ) -> None:
+        """Bind the planned pipeline action and optional in-memory file contents.
+
+        :param action: Prepared pipeline start action plan.
+        :param file_contents: Optional read-only mapping of file-variable keys
+            to UTF-8 payloads validated against the plan's SHA-256 digests.
+        """
+        super().__init__(action)
+        self._file_contents = file_contents
+
     def collect(self) -> JSONObject:
         """Require the resolver to have populated the current plan.
 
@@ -454,7 +641,7 @@ class StartPipeline(GitlabCallback[ActionPlan]):
         :raises GitLabAPIError: The provider mutation or read-back fails.
         :raises OSError: The shared create guard cannot be acquired or updated.
         """  # noqa: DOC502,DOC503 - delegated operation propagates provider failures.
-        return start_pipeline(self.state)
+        return start_pipeline(self.state, file_contents=self._file_contents)
 
     def update(self) -> JSONObject:
         """Retain the verified operation record in shared state.
@@ -469,6 +656,14 @@ class StartPipeline(GitlabCallback[ActionPlan]):
 
 class PipelineStartWorkflow(GitLabWorkflow):
     """Use the shared GitLab lifecycle for one pipeline start invocation."""
+
+    def __init__(self, state: GitLabState) -> None:
+        """Initialize workflow state and empty private file-variable storage.
+
+        :param state: Shared GitLab workflow state for this invocation.
+        """
+        super().__init__(state)
+        self._file_contents: Mapping[str, str] = _EMPTY_FILE_CONTENTS
 
     def prepare(self) -> None:
         """Validate mode and build the unresolved non-contacting plan.
@@ -501,7 +696,9 @@ class PipelineStartWorkflow(GitLabWorkflow):
             gitlab_selection=GitLabSelection.from_args(args),
         )
         self.target = target
-        self.state.plan = prepare_start_plan(args, target, source)
+        self.state.plan, self._file_contents = prepare_start_inputs(
+            args, target, source
+        )
         if self.mode == ActionMode.OFFLINE:
             self.state.report = _result(
                 self.state.plan,
@@ -536,7 +733,7 @@ class PipelineStartWorkflow(GitLabWorkflow):
             ordered.extend(
                 (
                     ConfirmGitLabOperation(ConfirmGitLabAction(args.confirm_plan)),
-                    StartPipeline(self.state.plan),
+                    StartPipeline(self.state.plan, file_contents=self._file_contents),
                 )
             )
         return Callbacks(ordered)

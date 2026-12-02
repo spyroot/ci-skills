@@ -1,4 +1,9 @@
-"""Create project merge requests and assign milestones with exact IID read-back.
+"""Create project merge requests and update MR milestone or description with exact IID read-back.
+
+Why this module exists:
+    GitLab merge request creation and updates (milestone assignment and
+    description rewrites) share exact-IID read-back verification so agents do
+    not fall back to unverified raw API calls.
 
 Author Mustafa Bayramov
 mbayramo@cisco.com
@@ -14,7 +19,6 @@ from urllib.parse import urlencode
 from lib.python.core.gitlab.gitlab_action import GitLabOperation
 from lib.python.core.gitlab.gitlab_actions import (
     DESCRIPTION_FIELD,
-    DESCRIPTION_FILE,
     ActionError,
     ActionPlan,
     PreparedOperation,
@@ -36,15 +40,17 @@ from lib.python.core.gitlab.gitlab_api import (
 )
 from lib.python.core.gitlab.gitlab_session import BoundGitLabSession
 from lib.python.core.json_types import JSONObject, JSONValue
+from lib.python.sys.status import APPLIED, NO_OP
 
 
 def prepare(args: Namespace) -> PreparedOperation:
-    """Validate MR creation or milestone assignment without provider access.
+    """Validate MR creation or milestone/description update without provider access.
 
     :param args: Action, source and target branches, title, optional description
         file, MR IID, and milestone ID.
     :returns: Creation fields, including the description file text when one is
-        selected, or a milestone-only update with the selected MR IID.
+        selected, or an update payload with milestone and/or description and the
+        selected MR IID.
     :raises ActionError: The action, required values, action-specific fields, or
         description file are invalid.
     """
@@ -55,19 +61,26 @@ def prepare(args: Namespace) -> PreparedOperation:
                 args.source_branch,
                 args.target_branch,
                 args.title,
-                getattr(args, DESCRIPTION_FILE),
             )
         ):
-            raise ActionError("mr_update_accepts_milestone_only")
+            raise ActionError("mr_update_rejects_create_only_fields")
+        body: MutableMapping[str, JSONValue] = {}
+        description = _description(args)
+        if description is not None:
+            body[DESCRIPTION_FIELD] = description
+        if args.milestone_id is not None:
+            body["milestone_id"] = _positive(args.milestone_id, "milestone_id")
+        if not body:
+            raise ActionError("mr_update_requires_milestone_or_description")
         return PreparedOperation(
-            {"milestone_id": _positive(args.milestone_id, "milestone_id")},
+            body,
             resource_id=_positive(args.mr_iid, "mr_iid"),
         )
     if args.action != "create":
         raise ActionError("unsupported_mr_action")
     if args.mr_iid is not None:
         raise ActionError("mr_iid_only_valid_for_update")
-    body: MutableMapping[str, JSONValue] = {
+    body = {
         "source_branch": _required_text(args.source_branch, "source_branch"),
         "target_branch": _required_text(args.target_branch, "target_branch"),
         "title": _required_text(args.title, "title"),
@@ -87,7 +100,7 @@ def apply(
 
     :param api: Existing authenticated GitLab API adapter.
     :param session: Bound GitLab host and credential session.
-    :param plan: Confirmed create or milestone-assignment action.
+    :param plan: Confirmed create or milestone/description update action.
     :param target_id: Access-verified project ID.
     :returns: Applied, no-op, or unverified-write evidence with numeric MR ID and IID.
     :raises ActionError: The operation, selected identity, or read-back is invalid.
@@ -133,6 +146,12 @@ def _read(
     if current["milestone"] is not None:
         milestone = _object(current["milestone"], "mr_milestone", "id")
         _id(milestone["id"], "mr_milestone")
+    if (
+        DESCRIPTION_FIELD in current
+        and current[DESCRIPTION_FIELD] is not None
+        and not isinstance(current[DESCRIPTION_FIELD], str)
+    ):
+        raise ActionError("mr_description_invalid")
     return current
 
 
@@ -213,7 +232,7 @@ def _readback(
 
     :param api: Authenticated GitLab API adapter.
     :param session: Bound GitLab session.
-    :param plan: Expected creation fields or assigned milestone ID.
+    :param plan: Expected creation fields or requested milestone/description update.
     :param target_id: Access-verified target project ID.
     :param identifier: Global MR ID from the creation response or initial read.
     :param iid: Project-local MR IID to read independently.
@@ -232,7 +251,7 @@ def _readback(
         expected.update(state="opened", source_project_id=target_id)
     if observed["id"] != identifier or not _same(observed, expected):
         return unverified_write(target_id, resource, "mr_readback_mismatch")
-    result = dict(_record(observed, "APPLIED"))
+    result = dict(_record(observed, APPLIED))
     if reconciled:
         result["reconciled"] = True
     return result
@@ -273,7 +292,7 @@ class CreateMergeRequest(GitLabOperation):
                 if current["id"] != matches[0]["id"] or not _same(current, expected):
                     raise ActionError("existing_mr_differs_use_update")
                 guard.clear()
-                return _record(current, "NO_OP")
+                return _record(current, NO_OP)
             guard.reconcile_absent()
             guard.mark_pending()
             try:
@@ -307,10 +326,10 @@ class CreateMergeRequest(GitLabOperation):
 
 
 class UpdateMergeRequest(GitLabOperation):
-    """Assign a milestone to one exact MR without changing other MR fields."""
+    """Update one exact MR's milestone and/or description and verify via GET read-back."""
 
     def run(self) -> JSONObject:
-        """Apply a milestone-only update and read back its native milestone ID.
+        """Apply a milestone and/or description update and verify stored fields.
 
         :returns: Applied, no-op, or unverified-write record with MR ID and IID.
         :raises ActionError: The selected MR IID or provider record is invalid.
@@ -321,7 +340,7 @@ class UpdateMergeRequest(GitLabOperation):
         iid = _positive(plan.resource_id, "mr_iid")
         current = _read(api, session, target_id, iid)
         if _same(current, plan.body):
-            return _record(current, "NO_OP")
+            return _record(current, NO_OP)
         reconciled = False
         try:
             api.put_json(

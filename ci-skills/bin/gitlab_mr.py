@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan, create, and verify GitLab merge requests and milestone assignments.
+"""Plan, create, update, and verify GitLab merge requests.
 
 Author Mustafa Bayramov
 mbayramo@cisco.com

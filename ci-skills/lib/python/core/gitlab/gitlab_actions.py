@@ -97,12 +97,16 @@ def runner_control_plan_digest(target: JSONObject, intent: JSONObject) -> str:
     )
 
 
-# Largest description, wiki content or actions file ``_file_text`` reads (1 MiB).
+# Largest description, wiki content, actions, or file-variable input ``_file_text`` reads (1 MiB).
 ACTION_FILE_MAX_BYTES: Final = 1_048_576
 # GitLab issue, milestone and MR field that holds the description text.
 DESCRIPTION_FIELD: Final = "description"
 # Parsed ``--description-file`` argument; also the prefix of its error reasons.
 DESCRIPTION_FILE: Final = "description_file"
+# Canonical kind token for GitLab pipeline operations.
+PIPELINE_KIND: Final[str] = "gitlab_pipeline"
+# Plan and record field carrying nonsecret file-variable summaries (key + SHA-256).
+FILE_VARIABLES_FIELD: Final[str] = "file_variables"
 
 
 class ActionError(ValueError):
@@ -427,6 +431,8 @@ class ActionPlan(SkillAction):
             and self.branch_protection_snapshot is not None
         ):
             result["branch_protection"] = self.branch_protection_snapshot
+        if self.kind == PIPELINE_KIND and self.body.get(FILE_VARIABLES_FIELD):
+            result[FILE_VARIABLES_FIELD] = copy_json(self.body[FILE_VARIABLES_FIELD])
         return result
 
 

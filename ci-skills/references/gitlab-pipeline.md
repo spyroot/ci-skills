@@ -40,7 +40,8 @@ conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
   --project GROUP/PROJECT --ref main --live-plan --json
 ```
 
-Repeat the same inputs and use the live plan's `plan_digest`:
+Repeat the same inputs, **omitting `--live-plan`**, and pass the live plan's `plan_digest` with `--apply --confirm-plan`
+(retaining `--live-plan` alongside `--apply` intentionally blocks with `live_plan_mode_conflict`):
 
 ```bash
 conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
@@ -53,9 +54,10 @@ lowercase commit SHA; `--require-protected-ref` requires the resolved branch to 
 25 seconds and reject `--timeout` values above 300 seconds. Apply creates one pipeline or returns `NO_OP` for the same
 confirmed plan, then independently verifies its ID, project, ref, SHA and plan marker.
 
-Supply a variable with repeatable `--variable KEY=VALUE` arguments on every phase. Variable values are kept in the
-private provider request and plan digest; reports, receipts and logs expose only the selected field names and body
-digest.
+Supply an environment variable with repeatable `--variable KEY=VALUE` arguments or a file-type variable with repeatable
+`--file-variable KEY=PATH` arguments (UTF-8, at most 1 MiB) on every phase. Raw variable and file contents are kept in
+the private provider request only; `--file-variable` sends `variable_type: "file"`, binds only the key and file SHA-256
+into `plan_digest`, verifies both on post-start variable read-back, and reports only keys and SHA-256 digests.
 
 ## Retry or start a new identical build
 
