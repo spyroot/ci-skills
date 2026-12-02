@@ -1,0 +1,202 @@
+{
+  "captured_at": "2026-12-02T22:39:16.003165+00:00",
+  "cleanup": {
+    "status": "NOT_APPLICABLE"
+  },
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_variable",
+  "mutated": true,
+  "operation": "update",
+  "origin": "https://gitlab.dcloud.run",
+  "phase": "APPLY",
+  "plan": {
+    "body_sha256": "7abfbaffb0ea66caf8bc046d22cd11b383479113994bee2ece15f41cf55977d8",
+    "confirmation_ready": true,
+    "fields": [
+      "key",
+      "value_sha256"
+    ],
+    "one_time_sink_required": false,
+    "operation": "update",
+    "plan_digest": "8fc06d5872b5020bd897599736629692adf4d444531ed45ce51e73db1aecd40d",
+    "project_ids": null,
+    "resource_id": "TEST_VAR_MASKED",
+    "target_kind": "project",
+    "target_reference": "hott/test",
+    "variable": {
+      "before": {
+        "description": null,
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "masked": true,
+        "protected": true,
+        "raw": false,
+        "value": null,
+        "value_sha256": "195f6ea1f97be115d2d2cc382723db14b1509cd183b5cdb3fbfefc3a49c16065",
+        "variable_type": "env_var"
+      },
+      "desired": {
+        "description": null,
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "masked": true,
+        "protected": true,
+        "raw": false,
+        "value": null,
+        "value_sha256": "bbe7ede193880627ea08278e6f06415590d2b38dc4c68d6aec3913660030f544",
+        "variable_type": "env_var"
+      },
+      "environment_scope": "*",
+      "key": "TEST_VAR_MASKED",
+      "project_id": 123
+    }
+  },
+  "plan_digest": "8fc06d5872b5020bd897599736629692adf4d444531ed45ce51e73db1aecd40d",
+  "readback": {
+    "action": "APPLIED",
+    "cleanup": {
+      "status": "NOT_APPLICABLE"
+    },
+    "environment_scope": "*",
+    "key": "TEST_VAR_MASKED",
+    "mutated": true,
+    "observed": {
+      "description": null,
+      "environment_scope": "*",
+      "key": "TEST_VAR_MASKED",
+      "masked": true,
+      "protected": true,
+      "raw": false,
+      "value": null,
+      "value_sha256": "bbe7ede193880627ea08278e6f06415590d2b38dc4c68d6aec3913660030f544",
+      "variable_type": "env_var"
+    },
+    "variable": {
+      "before": {
+        "description": null,
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "masked": true,
+        "protected": true,
+        "raw": false,
+        "value": null,
+        "value_sha256": "195f6ea1f97be115d2d2cc382723db14b1509cd183b5cdb3fbfefc3a49c16065",
+        "variable_type": "env_var"
+      },
+      "desired": {
+        "description": null,
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "masked": true,
+        "protected": true,
+        "raw": false,
+        "value": null,
+        "value_sha256": "bbe7ede193880627ea08278e6f06415590d2b38dc4c68d6aec3913660030f544",
+        "variable_type": "env_var"
+      },
+      "environment_scope": "*",
+      "key": "TEST_VAR_MASKED",
+      "project_id": 123
+    },
+    "verified": true
+  },
+  "records": [
+    {
+      "action": "APPLIED",
+      "cleanup": {
+        "status": "NOT_APPLICABLE"
+      },
+      "environment_scope": "*",
+      "key": "TEST_VAR_MASKED",
+      "mutated": true,
+      "observed": {
+        "description": null,
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "masked": true,
+        "protected": true,
+        "raw": false,
+        "value": null,
+        "value_sha256": "bbe7ede193880627ea08278e6f06415590d2b38dc4c68d6aec3913660030f544",
+        "variable_type": "env_var"
+      },
+      "variable": {
+        "before": {
+          "description": null,
+          "environment_scope": "*",
+          "key": "TEST_VAR_MASKED",
+          "masked": true,
+          "protected": true,
+          "raw": false,
+          "value": null,
+          "value_sha256": "195f6ea1f97be115d2d2cc382723db14b1509cd183b5cdb3fbfefc3a49c16065",
+          "variable_type": "env_var"
+        },
+        "desired": {
+          "description": null,
+          "environment_scope": "*",
+          "key": "TEST_VAR_MASKED",
+          "masked": true,
+          "protected": true,
+          "raw": false,
+          "value": null,
+          "value_sha256": "bbe7ede193880627ea08278e6f06415590d2b38dc4c68d6aec3913660030f544",
+          "variable_type": "env_var"
+        },
+        "environment_scope": "*",
+        "key": "TEST_VAR_MASKED",
+        "project_id": 123
+      },
+      "verified": true
+    }
+  ],
+  "result_action": "APPLIED",
+  "routing": {
+    "gitlab": "gitlab",
+    "harbor": null,
+    "kubernetes": null,
+    "selected_by": "legacy"
+  },
+  "schema_version": "1.1",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "11ca450c91a0accc3599b963ce340ab5c9d4f5da38f27e10366bc7b97066586b",
+    "file_count": 344,
+    "functional_digest": "d3838d0f0529834c6519d654bc550c036641a3d7b624bfe412533eca77bd3b5a",
+    "revision": {
+      "source": "installer_record",
+      "value": "f338a9b12010058b2a31ba31a438dca4af17941d",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "summary": {
+    "error_count": 0,
+    "record_count": 1
+  },
+  "target": {
+    "kind": "project",
+    "reference": "hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user;argv:--project",
+  "tested_revision": "f338a9b12010058b2a31ba31a438dca4af17941d",
+  "verified_target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  }
+}

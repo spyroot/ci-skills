@@ -1,0 +1,43 @@
+{
+  "captured_at": "2026-12-02T21:56:34.525413+00:00",
+  "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
+  "credential_source": "file:path:29f247d18d3c",
+  "errors": [],
+  "execution_host": "mac.lan",
+  "identity": {
+    "id": 6,
+    "username": "spyroot",
+    "web_url": "https://gitlab.dcloud.run/spyroot"
+  },
+  "kind": "gitlab_access",
+  "observed_capability": [
+    "identity_read",
+    "target_read"
+  ],
+  "origin": "https://gitlab.dcloud.run",
+  "schema_version": "1.0",
+  "skill": {
+    "algorithm": "sha256-tree-v1",
+    "consuming_project": {
+      "commit": null,
+      "source": null
+    },
+    "digest": "11ca450c91a0accc3599b963ce340ab5c9d4f5da38f27e10366bc7b97066586b",
+    "file_count": 344,
+    "functional_digest": "d3838d0f0529834c6519d654bc550c036641a3d7b624bfe412533eca77bd3b5a",
+    "revision": {
+      "source": "installer_record",
+      "value": "f338a9b12010058b2a31ba31a438dca4af17941d",
+      "verified": true
+    }
+  },
+  "status": "PASS",
+  "target": {
+    "full_path": "hott/test",
+    "id": 123,
+    "kind": "project",
+    "web_url": "https://gitlab.dcloud.run/hott/test"
+  },
+  "target_file": "path:5e5380df1eda",
+  "target_source": "user"
+}
