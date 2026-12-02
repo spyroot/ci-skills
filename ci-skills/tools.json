@@ -919,7 +919,7 @@
         "--title",
         "--yaml"
       ],
-      "purpose": "Create a GitLab merge request or attach it to a milestone.",
+      "purpose": "Create a GitLab merge request or update an existing MR's milestone or description.",
       "read_only": false,
       "report_kind": "gitlab_merge_request",
       "required_options": [],
@@ -930,7 +930,7 @@
         "gitlab"
       ],
       "returns": "A plan or verified MR ID, project-local IID and milestone ID.",
-      "side_effects": "Confirmed apply creates one MR or changes only the selected MR's milestone.",
+      "side_effects": "Confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
       "subcommands": {
         "create": {
           "mutates": true,
@@ -944,15 +944,14 @@
         },
         "update": {
           "mutates": true,
-          "read_back": "Read the selected MR and its assigned milestone ID.",
+          "read_back": "Read the selected MR and verify its requested milestone ID and/or description.",
           "required_options": [
-            "--mr-iid",
-            "--milestone-id"
+            "--mr-iid"
           ],
           "result_schema": "schemas/results/gitlab-action.schema.json"
         }
       },
-      "use_when": "Open an MR for selected branches or assign an existing MR's milestone."
+      "use_when": "Open an MR for selected branches or update an existing MR's milestone or description."
     },
     "gitlab_pipeline.py": {
       "capabilities": [],
@@ -964,6 +963,7 @@
         "--describe",
         "--dry-run",
         "--expected-sha",
+        "--file-variable",
         "--gitlab",
         "--gitlab-profile",
         "--human",

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
+import json
 from collections.abc import Mapping, MutableSequence, Sequence
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Union
@@ -22,6 +25,7 @@ SCRIPT = import_script_module("gitlab_pipeline")
 SCHEMA = import_script_module("lib.python.core.schema")
 WORKFLOW = import_script_module("lib.python.core.gitlab.gitlab_action")
 PROVENANCE = import_script_module("lib.python.core.provenance")
+STATUS = import_script_module("lib.python.sys.status")
 
 if TYPE_CHECKING:
     from lib.python.core.gitlab.callback import GitLabState
@@ -616,3 +620,377 @@ def test_start_reports_satisfy_the_advertised_result_schema(
             assert data["status"] == "PASS"
             assert data["readback"]["id"] == 73
     SCHEMA.validate_specification(data, "results/gitlab-action.schema.json")
+
+
+def test_file_variable_binds_sha256_sends_file_type_and_verifies_readback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Bind file SHA-256 (never content) into plan, execute workflow callbacks, and verify NO_OP."""
+    from lib.python.core.abstract.callbacks import Callbacks
+    from lib.python.core.executor import WorkflowExecutor
+
+    secret_body = "release-lock-token=do-not-print-this-content\nversion=2.1\n"
+    expected_sha = hashlib.sha256(secret_body.encode("utf-8")).hexdigest()
+    lock_file = tmp_path / "release.lock"
+    lock_file.write_text(secret_body, encoding="utf-8")
+
+    args = SCRIPT.build_parser().parse_args(
+        [
+            "start",
+            "--ref",
+            "main",
+            "--variable",
+            "PLAIN_KEY=plain-val",
+            "--file-variable",
+            f"RELEASE_LOCK={lock_file}",
+            "--json",
+        ]
+    )
+    monkeypatch.setattr(
+        START,
+        "resolve_gitlab_target",
+        lambda *_args, **_kwargs: (_target(), "fixture"),
+    )
+    workflow = START.start_workflow(args)
+    workflow.prepare()
+    offline_report = workflow.state.report
+    offline_json = json.dumps(offline_report)
+    assert offline_report["status"] == STATUS.DRY_RUN
+    assert secret_body.splitlines()[0] not in offline_json
+    assert str(lock_file) not in offline_json
+    assert offline_report["plan"][ACTION.FILE_VARIABLES_FIELD] == [
+        {"key": "RELEASE_LOCK", "variable_type": "file", "sha256": expected_sha}
+    ]
+    SCHEMA.validate_specification(offline_report, "results/gitlab-action.schema.json")
+
+    # Editing the file changes plan_digest without touching any path in the digest
+    lock_file.write_text(secret_body + "changed=true\n", encoding="utf-8")
+    edited_workflow = START.start_workflow(args)
+    edited_workflow.prepare()
+    assert edited_workflow.state.plan.digest != workflow.state.plan.digest
+
+    # Restore original content and execute live-plan + apply via PipelineStartWorkflow.callbacks()
+    lock_file.write_text(secret_body, encoding="utf-8")
+    plan_args = SCRIPT.build_parser().parse_args(
+        [
+            "start",
+            "--ref",
+            "main",
+            "--variable",
+            "PLAIN_KEY=plain-val",
+            "--file-variable",
+            f"RELEASE_LOCK={lock_file}",
+            "--live-plan",
+            "--json",
+        ]
+    )
+    live_workflow = START.start_workflow(plan_args)
+    live_workflow.prepare()
+    resolved_body = {
+        **live_workflow.state.plan.body,
+        "ref": "main",
+        "resolved_sha": SHA,
+        "protected_ref": False,
+    }
+    pipeline = {
+        "id": 91,
+        "project_id": 42,
+        "ref": "main",
+        "sha": SHA,
+        "status": "pending",
+    }
+    api = StartAPI(
+        {
+            ("GET", PIPELINE_LIST): [[], [pipeline]],
+            ("POST", "projects/42/pipeline"): [pipeline],
+            ("GET", "projects/42/pipelines/91"): [pipeline, pipeline],
+        }
+    )
+    state = _state(api, resolved_body)
+    state.access = {
+        "status": STATUS.PASS,
+        "identity": {
+            "id": 9,
+            "username": "unit-user",
+            "web_url": "https://gitlab.example.test/unit-user",
+        },
+        "target": {
+            "kind": "project",
+            "id": 42,
+            "full_path": "unit/repo",
+            "web_url": "https://gitlab.example.test/unit/repo",
+        },
+    }
+    live_workflow.state = state
+    live_workflow.finish_plan()
+    planned_report = state.report
+    assert planned_report["status"] == STATUS.PLANNED
+    assert planned_report["plan"][ACTION.FILE_VARIABLES_FIELD] == [
+        {"key": "RELEASE_LOCK", "variable_type": "file", "sha256": expected_sha}
+    ]
+    SCHEMA.validate_specification(planned_report, "results/gitlab-action.schema.json")
+
+    # Apply via PipelineStartWorkflow.callbacks() -> StartPipeline forwarding self._file_contents
+    apply_args = SCRIPT.build_parser().parse_args(
+        [
+            "start",
+            "--ref",
+            "main",
+            "--variable",
+            "PLAIN_KEY=plain-val",
+            "--file-variable",
+            f"RELEASE_LOCK={lock_file}",
+            "--apply",
+            "--confirm-plan",
+            planned_report["plan_digest"],
+            "--json",
+        ]
+    )
+    apply_workflow = START.start_workflow(apply_args)
+    apply_workflow.prepare()
+    start_cb = next(
+        cb for cb in apply_workflow.callbacks() if isinstance(cb, START.StartPipeline)
+    )
+    observed_vars = [
+        _marker(state),
+        {
+            "key": "PLAIN_KEY",
+            "value": "plain-val",
+            "variable_type": START.ENV_VARIABLE_TYPE,
+        },
+        {
+            "key": "RELEASE_LOCK",
+            "value": secret_body,
+            "variable_type": START.FILE_VARIABLE_TYPE,
+        },
+    ]
+    api.responses[("GET", "projects/42/pipelines/91/variables")] = [
+        deepcopy(observed_vars),
+        deepcopy(observed_vars),
+        deepcopy(observed_vars),
+    ]
+    WorkflowExecutor(state, Callbacks([start_cb])).run()
+    record = state.operation_result
+    assert record["action"] == STATUS.APPLIED
+    assert record["verified"] is True
+    assert record[ACTION.FILE_VARIABLES_FIELD] == [
+        {"key": "RELEASE_LOCK", "variable_type": "file", "sha256": expected_sha}
+    ]
+    post_calls = [call for call in api.calls if call[0] == "POST"]
+    assert len(post_calls) == 1
+    assert {
+        "key": "RELEASE_LOCK",
+        "value": secret_body,
+        "variable_type": "file",
+    } in post_calls[0][2]["variables"]
+
+    apply_report = WORKFLOW._operation_report(state)
+    apply_json = json.dumps(apply_report)
+    assert secret_body.splitlines()[0] not in apply_json
+    assert str(lock_file) not in apply_json
+    SCHEMA.validate_specification(apply_report, "results/gitlab-action.schema.json")
+
+    # Idempotent repeat -> NO_OP without issuing a second POST, preserving file_variables
+    WorkflowExecutor(state, Callbacks([start_cb])).run()
+    noop_record = state.operation_result
+    assert noop_record["action"] == STATUS.NO_OP
+    assert noop_record["mutated"] is False
+    assert noop_record[ACTION.FILE_VARIABLES_FIELD] == [
+        {"key": "RELEASE_LOCK", "variable_type": "file", "sha256": expected_sha}
+    ]
+    assert len([call for call in api.calls if call[0] == "POST"]) == 1
+
+    # Negative schema checks: reject leaked value/path, invalid variable_type, and invalid sha256
+    for mutated in (
+        {
+            "key": "RELEASE_LOCK",
+            "variable_type": "file",
+            "sha256": expected_sha,
+            "value": "leak",
+        },
+        {
+            "key": "RELEASE_LOCK",
+            "variable_type": "file",
+            "sha256": expected_sha,
+            "path": "/tmp/x",
+        },
+        {"key": "RELEASE_LOCK", "variable_type": "env_var", "sha256": expected_sha},
+        {"key": "RELEASE_LOCK", "variable_type": "file", "sha256": "not-a-sha"},
+    ):
+        bad_report = deepcopy(apply_report)
+        bad_report["plan"][ACTION.FILE_VARIABLES_FIELD] = [mutated]
+        with pytest.raises(SCHEMA.SpecificationError):
+            SCHEMA.validate_specification(
+                bad_report, "results/gitlab-action.schema.json"
+            )
+
+
+def test_file_variable_rejects_collisions_bad_inputs_and_readback_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Fail closed on duplicate keys, malformed/oversized/non-UTF-8 files, tampered digest, and read-back mismatch."""
+    valid_file = tmp_path / "payload.json"
+    valid_file.write_text('{"ok": true}\n', encoding="utf-8")
+
+    # Duplicate key across --variable and --file-variable
+    args_dup = SCRIPT.build_parser().parse_args(
+        [
+            "start",
+            "--variable",
+            "TARGET_CFG=inline",
+            "--file-variable",
+            f"TARGET_CFG={valid_file}",
+        ]
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_variable_key_repeated"):
+        START.prepare_start_inputs(args_dup, _target(), "fixture")
+
+    # Duplicate key across two --file-variable flags
+    args_dup_file = SCRIPT.build_parser().parse_args(
+        [
+            "start",
+            "--file-variable",
+            f"LOCK={valid_file}",
+            "--file-variable",
+            f"LOCK={valid_file}",
+        ]
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_variable_key_repeated"):
+        START.prepare_start_inputs(args_dup_file, _target(), "fixture")
+
+    # Malformed KEY=PATH
+    for bad_spec in ("NO_EQUALS", "1BAD=file.txt", "KEY="):
+        args_bad = SCRIPT.build_parser().parse_args(
+            ["start", "--file-variable", bad_spec]
+        )
+        with pytest.raises(
+            ACTION.ActionError, match="pipeline_file_variable_must_be_key_path"
+        ):
+            START.prepare_start_inputs(args_bad, _target(), "fixture")
+
+    # Reserved plan marker key
+    args_reserved = SCRIPT.build_parser().parse_args(
+        ["start", "--file-variable", f"{PLAN_VARIABLE}={valid_file}"]
+    )
+    with pytest.raises(
+        ACTION.ActionError, match="pipeline_variable_reserved_for_plan_identity"
+    ):
+        START.prepare_start_inputs(args_reserved, _target(), "fixture")
+
+    # Missing, non-UTF-8, and >1 MiB files
+    args_missing = SCRIPT.build_parser().parse_args(
+        ["start", "--file-variable", f"LOCK={tmp_path / 'absent.txt'}"]
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_file_variable_unreadable"):
+        START.prepare_start_inputs(args_missing, _target(), "fixture")
+
+    bad_utf8 = tmp_path / "binary.bin"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+    args_binary = SCRIPT.build_parser().parse_args(
+        ["start", "--file-variable", f"LOCK={bad_utf8}"]
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_file_variable_unreadable"):
+        START.prepare_start_inputs(args_binary, _target(), "fixture")
+
+    oversized = tmp_path / "huge.txt"
+    oversized.write_bytes(b"a" * (ACTION.ACTION_FILE_MAX_BYTES + 1))
+    args_large = SCRIPT.build_parser().parse_args(
+        ["start", "--file-variable", f"LOCK={oversized}"]
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_file_variable_too_large"):
+        START.prepare_start_inputs(args_large, _target(), "fixture")
+
+    # Rejected on non-start subcommand (get / watch)
+    args_get = SCRIPT.build_parser().parse_args(
+        ["get", "--pipeline-id", "12", "--file-variable", f"LOCK={valid_file}"]
+    )
+    with pytest.raises(
+        ACTION.ActionError, match="pipeline_start_option_requires_start"
+    ):
+        SCRIPT._reject_unrelated(args_get, "get")
+
+    # Programmatic duplicate key collision fails before any POST
+    colliding_state = _state(
+        StartAPI({}),
+        {
+            "ref": "main",
+            "resolved_sha": SHA,
+            "variables": [{"key": "LOCK", "value": "inline"}],
+            ACTION.FILE_VARIABLES_FIELD: [
+                {
+                    "key": "LOCK",
+                    "variable_type": START.FILE_VARIABLE_TYPE,
+                    "sha256": "a" * 64,
+                }
+            ],
+            "protected_ref": False,
+        },
+    )
+    with pytest.raises(ACTION.ActionError, match="pipeline_variable_key_repeated"):
+        START.start_pipeline(colliding_state, file_contents={"LOCK": "x"})
+    assert colliding_state.gitlab.api.calls == []
+
+    # Pre-POST digest tamper / missing file_contents fails before any POST
+    args_ok = SCRIPT.build_parser().parse_args(
+        ["start", "--ref", "main", "--file-variable", f"LOCK={valid_file}"]
+    )
+    plan, contents = START.prepare_start_inputs(args_ok, _target(), "fixture")
+    resolved_body = {
+        **plan.body,
+        "ref": "main",
+        "resolved_sha": SHA,
+        "protected_ref": False,
+    }
+    tamper_state = _state(StartAPI({}), resolved_body)
+    with pytest.raises(
+        ACTION.ActionError, match="pipeline_file_variable_digest_mismatch"
+    ):
+        START.start_pipeline(tamper_state, file_contents={"LOCK": "tampered"})
+    with pytest.raises(
+        ACTION.ActionError, match="pipeline_file_variable_digest_mismatch"
+    ):
+        START.start_pipeline(tamper_state, file_contents={})
+    assert tamper_state.gitlab.api.calls == []
+
+    # Read-back mismatch: (a) wrong variable_type, (b) file type with wrong SHA-256, (c) missing key
+    for idx, observed_vars in enumerate(
+        (
+            [
+                {
+                    "key": "LOCK",
+                    "value": '{"ok": true}\n',
+                    "variable_type": START.ENV_VARIABLE_TYPE,
+                }
+            ],
+            [
+                {
+                    "key": "LOCK",
+                    "value": '{"ok": false}\n',
+                    "variable_type": START.FILE_VARIABLE_TYPE,
+                }
+            ],
+            [],
+        )
+    ):
+        pipeline = {
+            "id": 92 + idx,
+            "project_id": 42,
+            "ref": "main",
+            "sha": SHA,
+            "status": "pending",
+        }
+        api = StartAPI(
+            {
+                ("GET", PIPELINE_LIST): [[]],
+                ("POST", "projects/42/pipeline"): [pipeline],
+                ("GET", f"projects/42/pipelines/{92 + idx}"): [pipeline],
+            }
+        )
+        state = _state(api, {**resolved_body, "run_id": f"mismatch-{idx}"})
+        api.responses[("GET", f"projects/42/pipelines/{92 + idx}/variables")] = [
+            [_marker(state), *observed_vars]
+        ]
+        with pytest.raises(
+            ACTION.ActionError, match="pipeline_readback_identity_mismatch"
+        ):
+            START.start_pipeline(state, file_contents=contents)

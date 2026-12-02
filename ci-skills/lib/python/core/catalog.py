@@ -1149,6 +1149,9 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--variable": (
                 "pipeline variable as KEY=VALUE; CI_SKILLS_PIPELINE_PLAN_DIGEST is managed by start"
             ),
+            "--file-variable": (
+                "file-type pipeline variable as KEY=PATH; binds file SHA-256 into plan_digest and never prints contents"
+            ),
             "--require-protected-ref": (
                 "require the resolved start branch to be protected"
             ),
@@ -1161,9 +1164,9 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--interval": "positive watch polling interval in seconds (default 10)",
             "--timeout": "positive watch deadline or start request timeout in seconds",
             "--live-plan": (
-                "resolve the exact start ref and SHA without creating a pipeline"
+                "resolve the exact start ref and SHA without creating a pipeline; omit this flag when running --apply"
             ),
-            "--apply": "create the pipeline selected by the confirmed live plan",
+            "--apply": "create the pipeline selected by the confirmed live plan (omit --live-plan)",
             "--confirm-plan": "exact SHA-256 digest printed by --live-plan",
             "--receipt-out": "write one portable start or watch result",
         },
@@ -1198,6 +1201,20 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 ),
             },
         },
+        "examples": [
+            {
+                "description": "Live-plan a pipeline start (prints plan_digest)",
+                "command": 'gitlab_pipeline.py start --project "$PROJECT" --ref main --live-plan --json',
+            },
+            {
+                "description": "Apply the confirmed live plan (omit --live-plan)",
+                "command": 'gitlab_pipeline.py start --project "$PROJECT" --ref main --apply --confirm-plan "$PLAN_DIGEST" --json',
+            },
+            {
+                "description": "Start with a file-type variable (omit --live-plan on apply)",
+                "command": 'gitlab_pipeline.py start --project "$PROJECT" --ref main --file-variable RELEASE_LOCK=release.lock --live-plan --json',
+            },
+        ],
         "returns": (
             "Get returns one validated pipeline and bounded jobs. Start returns an "
             "offline or live plan, or a verified new or existing plan identity. Watch returns "
@@ -1437,8 +1454,8 @@ COMMANDS: Mapping[str, CommandDefinition] = {
     },
     "gitlab_mr.py": {
         "kind": "gitlab_merge_request",
-        "purpose": "Create a GitLab merge request or attach it to a milestone.",
-        "use_when": "Open an MR for selected branches or assign an existing MR's milestone.",
+        "purpose": "Create a GitLab merge request or update an existing MR's milestone or description.",
+        "use_when": "Open an MR for selected branches or update an existing MR's milestone or description.",
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": (),
         "mutates": True,
@@ -1449,13 +1466,13 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ),
         "references": ("GitLab merge requests",),
         "required_tools": ("glab",),
-        "side_effects": "Confirmed apply creates one MR or changes only the selected MR's milestone.",
+        "side_effects": "Confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
         "options": {
             "--project": "exact project path or numeric ID",
             "--source-branch": "existing source branch for create",
             "--target-branch": "existing target branch for create",
             "--title": "MR title for create",
-            "--description-file": "file containing the requested MR description for create",
+            "--description-file": "file containing the requested MR description for create or update",
             "--mr-iid": "project-local MR number for update, not its global ID",
             "--milestone-id": "global milestone ID, not its project-local IID",
             "--apply": "perform the confirmed MR change",
@@ -1474,10 +1491,10 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "read_back": "Read the exact MR IID, branches, title, requested description and milestone.",
             },
             "update": {
-                "required_options": ["--mr-iid", "--milestone-id"],
+                "required_options": ["--mr-iid"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
                 "mutates": True,
-                "read_back": "Read the selected MR and its assigned milestone ID.",
+                "read_back": "Read the selected MR and verify its requested milestone ID and/or description.",
             },
         },
         "examples": [
@@ -1488,6 +1505,10 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             {
                 "description": "Plan its milestone assignment",
                 "command": 'gitlab_mr.py update --project "$PROJECT" --mr-iid "$MR_IID" --milestone-id "$MILESTONE_ID"',
+            },
+            {
+                "description": "Plan an MR description update",
+                "command": 'gitlab_mr.py update --project "$PROJECT" --mr-iid "$MR_IID" --description-file description.md',
             },
         ],
         "returns": "A plan or verified MR ID, project-local IID and milestone ID.",

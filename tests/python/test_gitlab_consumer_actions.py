@@ -372,7 +372,7 @@ def test_mr_create_refuses_open_mr_with_another_description_without_post(
     """Refuse to reuse the branches' open MR when its description differs.
 
     This happens when a caller edits the description file and repeats create
-    for branches that already have an open MR; ``update`` sets only milestones.
+    for branches that already have an open MR; use ``update`` to rewrite it.
 
     :param tmp_path: Directory holding the caller's description file.
     """
@@ -397,8 +397,10 @@ def test_mr_create_refuses_open_mr_with_another_description_without_post(
     assert [method for method, _endpoint, _body in api.calls] == ["GET", "GET"]
 
 
-def test_mr_update_rejects_description_file(tmp_path: Path) -> None:
-    """Keep update milestone-only instead of ignoring a selected description file.
+def test_mr_update_accepts_milestone_and_description_and_rejects_invalid_fields(
+    tmp_path: Path,
+) -> None:
+    """Allow update with milestone, description file, or both; reject empty or create-only inputs.
 
     :param tmp_path: Directory holding the caller's description file.
     """
@@ -415,10 +417,133 @@ def test_mr_update_rejects_description_file(tmp_path: Path) -> None:
         ]
     )
 
+    prepared = MERGE_REQUESTS.prepare(args)
+    assert prepared.resource_id == 7
+    assert prepared.body == {"milestone_id": 113, "description": MR_DESCRIPTION}
+
+    desc_only = MR_COMMAND.build_parser().parse_args(
+        ["update", "--mr-iid", "7", "--description-file", str(source)]
+    )
+    prepared_desc = MERGE_REQUESTS.prepare(desc_only)
+    assert prepared_desc.resource_id == 7
+    assert prepared_desc.body == {"description": MR_DESCRIPTION}
+
+    empty_update = MR_COMMAND.build_parser().parse_args(["update", "--mr-iid", "7"])
     with pytest.raises(
-        MERGE_REQUESTS.ActionError, match="mr_update_accepts_milestone_only"
+        MERGE_REQUESTS.ActionError, match="mr_update_requires_milestone_or_description"
     ):
-        MERGE_REQUESTS.prepare(args)
+        MERGE_REQUESTS.prepare(empty_update)
+
+    create_only = MR_COMMAND.build_parser().parse_args(
+        ["update", "--mr-iid", "7", "--title", "Should reject"]
+    )
+    with pytest.raises(
+        MERGE_REQUESTS.ActionError, match="mr_update_rejects_create_only_fields"
+    ):
+        MERGE_REQUESTS.prepare(create_only)
+
+
+def test_mr_update_description_apply_noop_and_readback_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Apply MR description update, detect NO_OP, and reject mismatched read-back.
+
+    :param tmp_path: Temporary directory for the description file.
+    """
+    source = _description_file(tmp_path, MR_DESCRIPTION)
+    args = MR_COMMAND.build_parser().parse_args(
+        ["update", "--mr-iid", "7", "--description-file", str(source)]
+    )
+    prepared = MERGE_REQUESTS.prepare(args)
+    plan = _plan("gitlab_merge_request", "update", prepared.body, resource_id=7)
+    endpoint = "projects/42/merge_requests/7"
+    before = {
+        "id": 81,
+        "iid": 7,
+        "title": "Consumer files",
+        "target_project_id": 42,
+        "milestone": {"id": 113},
+        "description": "Old description",
+    }
+    after = {**before, "description": MR_DESCRIPTION.rstrip("\n")}
+
+    api = FakeAPI(
+        {
+            ("GET", endpoint): [deepcopy(before), deepcopy(after), deepcopy(after)],
+            ("PUT", endpoint): [deepcopy(after)],
+        }
+    )
+    applied = MERGE_REQUESTS.apply(api, object(), plan, MR_TARGET_ID)
+    assert applied["action"] == STATUS.APPLIED
+    assert applied["verified"] is True
+    assert api.calls[1] == ("PUT", endpoint, {"description": MR_DESCRIPTION})
+    SCHEMA.validate_specification(
+        _tag_output(plan, {**applied, "mutated": True}),
+        "results/gitlab-action.schema.json",
+    )
+
+    noop = MERGE_REQUESTS.apply(api, object(), plan, MR_TARGET_ID)
+    assert noop["action"] == STATUS.NO_OP
+    assert noop["verified"] is True
+
+    # Read-back mismatch (GitLab stored different text) -> unverified_write
+    mismatch_api = FakeAPI(
+        {
+            ("GET", endpoint): [
+                deepcopy(before),
+                {**before, "description": "Unexpected text"},
+            ],
+            ("PUT", endpoint): [deepcopy(after)],
+        }
+    )
+    unverified = MERGE_REQUESTS.apply(mismatch_api, object(), plan, MR_TARGET_ID)
+    assert unverified["verified"] is False
+    assert unverified["errors"][0]["reason"] == "mr_readback_mismatch"
+
+    # Malformed non-string provider description -> mr_description_invalid
+    malformed_api = FakeAPI(
+        {("GET", endpoint): [{**before, "description": ["not", "a", "string"]}]}
+    )
+    with pytest.raises(MERGE_REQUESTS.ActionError, match="mr_description_invalid"):
+        MERGE_REQUESTS.apply(malformed_api, object(), plan, MR_TARGET_ID)
+
+
+@pytest.mark.usefixtures("offline_mr_target")
+def test_mr_update_plan_binds_description_without_leaking_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Bind description bytes into update plan digest and reject edits before apply.
+
+    :param tmp_path: Directory holding the caller's description file.
+    :param capsys: Fixture capturing plan and refusal JSON output.
+    """
+    source = _description_file(tmp_path, MR_DESCRIPTION)
+    argv = [
+        "update",
+        "--project",
+        MR_PROJECT,
+        "--mr-iid",
+        "7",
+        "--description-file",
+        str(source),
+    ]
+    code = MR_COMMAND.main([*argv, "--json"])
+    out = capsys.readouterr().out
+    planned = json.loads(out)
+    assert code == STATUS.exit_code(STATUS.DRY_RUN)
+    assert ACTIONS.DESCRIPTION_FIELD in planned["plan"]["fields"]
+    assert all(line not in out for line in MR_DESCRIPTION.splitlines() if line)
+
+    source.write_text(MR_DESCRIPTION + "extra line\n", encoding="utf-8")
+    refused_code = MR_COMMAND.main(
+        [*argv, "--apply", "--confirm-plan", planned["plan_digest"], "--json"]
+    )
+    refused = json.loads(capsys.readouterr().out)
+    assert refused_code == STATUS.exit_code(STATUS.BLOCKED)
+    assert refused["status"] == STATUS.BLOCKED
+    assert [error["reason"] for error in refused["errors"]] == [
+        "confirm_plan_mismatch_rerun_dry_run"
+    ]
 
 
 @pytest.fixture
