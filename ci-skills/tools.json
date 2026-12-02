@@ -1329,6 +1329,76 @@
       },
       "use_when": "A pre-created project or group runner must execute on the exact worker proven ready for Podman."
     },
+    "gitlab_variable.py": {
+      "capabilities": [],
+      "execution_surface": "selected authority API",
+      "options": [
+        "--apply",
+        "--binding",
+        "--confirm-plan",
+        "--describe",
+        "--dry-run",
+        "--environment-scope",
+        "--gitlab",
+        "--gitlab-profile",
+        "--human",
+        "--json",
+        "--key",
+        "--live-plan",
+        "--log-file",
+        "--log-format",
+        "--log-level",
+        "--output-dir",
+        "--project",
+        "--receipt-out",
+        "--revision",
+        "--run-id",
+        "--timeout",
+        "--value",
+        "--value-file",
+        "--yaml"
+      ],
+      "purpose": "Inspect or update an existing GitLab project CI/CD variable and verify the live value.",
+      "read_only": false,
+      "report_kind": "gitlab_variable",
+      "required_options": [],
+      "required_tools": [
+        "glab"
+      ],
+      "requires_authorities": [
+        "gitlab"
+      ],
+      "returns": "Read-only variable metadata (never printing masked values), a live plan with before/desired snapshot, or verified APPLIED/NO_OP read-back.",
+      "side_effects": "get and list are read-only; confirmed update changes only the existing variable's value while keeping type, protected, masked, raw, and environment_scope unchanged.",
+      "subcommands": {
+        "get": {
+          "mutates": false,
+          "purpose": "Read one project CI/CD variable without mutating (masked values are redacted).",
+          "read_back": "Independent GET /projects/:id/variables/:key.",
+          "required_options": [
+            "--key"
+          ],
+          "result_schema": "schemas/results/gitlab-variable.schema.json"
+        },
+        "list": {
+          "mutates": false,
+          "purpose": "List all project CI/CD variables without mutating (masked values are redacted).",
+          "read_back": "Bounded GET /projects/:id/variables.",
+          "required_options": [],
+          "result_schema": "schemas/results/gitlab-variable.schema.json"
+        },
+        "update": {
+          "mutates": true,
+          "purpose": "Update an existing project CI/CD variable's value while preserving its attributes, then verify via independent GET.",
+          "read_back": "Independent GET verifying value SHA-256 and unchanged variable_type, protected, masked, raw, and environment_scope.",
+          "required_options": [
+            "--key"
+          ],
+          "result_schema": "schemas/results/gitlab-variable.schema.json"
+        }
+      },
+      "use_when": "Read project CI/CD variables or update an existing variable's value with plan confirmation and read-back."
+    },
     "gitlab_wiki.py": {
       "capabilities": [],
       "execution_surface": "selected authority API",
@@ -2104,6 +2174,7 @@
     "enable an OLM operator such as the NVIDIA Network Operator": "ocp_operator.py",
     "host Ceph or RBD kernel messages through an existing Pod": "ceph_kernel.py",
     "inspect NVIDIA GPU Operator health or pause and resume reconciliation": "nvidia_gpu_operator.py",
+    "inspect or update a GitLab project CI/CD variable": "gitlab_variable.py",
     "mirror GitLab to GitHub": "gitlab_mirror.py",
     "open a GitLab bug": "gitlab_issue.py",
     "physical uplink MTU consistency across nodes": "k8s_verify_mtu_consistency.py",

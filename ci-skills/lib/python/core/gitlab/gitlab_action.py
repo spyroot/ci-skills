@@ -47,6 +47,12 @@ from lib.python.core.gitlab.gitlab_actions import (
 )
 from lib.python.core.gitlab.gitlab_api import GitLabAPIError, GlabAPIClient
 from lib.python.core.gitlab.gitlab_session import BoundGitLabSession, GitLabService
+from lib.python.core.gitlab.variable_options import (
+    VARIABLE_KIND,
+    VARIABLE_MUTATING_OPERATIONS,
+    VARIABLE_READ_OPERATIONS,
+    VariableOperation,
+)
 from lib.python.core.json_types import JSONObject, JSONValue, copy_json
 from lib.python.core.report import emit_result
 from lib.python.core.runtime import sanitize
@@ -69,11 +75,13 @@ def _is_read_operation(kind: str, operation: str) -> bool:
     """
     if kind == "gitlab_branch_protection":
         return operation in BRANCH_PROTECTION_READ_OPERATIONS
+    if kind == VARIABLE_KIND:
+        return operation in VARIABLE_READ_OPERATIONS
     return kind == "gitlab_runner" and operation in GITLAB_RUNNER_READ_OPERATIONS
 
 
 def _runner_read(plan: ActionPlan) -> bool:
-    """Identify the runner or branch-protection operations that perform reads only.
+    """Identify the runner, branch-protection, or variable operations that read only.
 
     :param plan: Concrete operation selected during planning.
     :returns: Whether the operation performs read-only inspection.
@@ -89,6 +97,8 @@ def _requires_snapshot(plan: ActionPlan) -> bool:
     """
     if plan.kind == "gitlab_branch_protection":
         return plan.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
+    if plan.kind == VARIABLE_KIND:
+        return plan.operation in VARIABLE_MUTATING_OPERATIONS
     return plan.kind == "gitlab_runner" and (
         plan.operation == "delete"
         or plan.operation in RUNNER_CONTROLS
@@ -241,6 +251,21 @@ class GitLabAuth(GitlabCallback[GitLabAuthAction]):
                     service.api, service.session, plan, service.target_id
                 ),
             )
+        if plan.kind == VARIABLE_KIND:
+            from lib.python.core.gitlab.gitlab_variable import (
+                snapshot as variable_snapshot,
+            )
+
+            return replace(
+                plan,
+                variable_snapshot=variable_snapshot(
+                    service.api,
+                    service.session,
+                    plan,
+                    service.target_id,
+                    desired_value=self.state.variable_value,
+                ),
+            )
         if plan.operation == "assign":
             from lib.python.core.gitlab.gitlab_runners import project_ids
 
@@ -359,6 +384,7 @@ class GitLabOperation(GitlabCallback[ActionPlan]):
             project_ids=self.action.project_ids,
             runner_snapshot=self.action.runner_snapshot,
             branch_protection_snapshot=self.action.branch_protection_snapshot,
+            variable_snapshot=self.action.variable_snapshot,
         )
         from lib.python.core.gitlab.gitlab_runners import resolve_runner_identity
 
@@ -496,6 +522,15 @@ def _operation_report(state: GitLabState) -> MutableMapping[str, JSONValue]:
                 records=[_object(item, "protected_branch_rule") for item in records],
                 readback=readback,
             )
+        elif state.plan.kind == VARIABLE_KIND:
+            records = record.get("records")
+            readback = _object(record.get("readback"), "variable_readback", "verified")
+            if not isinstance(records, list):
+                raise ActionError("variable_observation_invalid_shape")
+            fields.update(
+                records=[_object(item, "variable_record") for item in records],
+                readback=readback,
+            )
         else:
             fields.update(_read_fields(record))
     else:
@@ -550,6 +585,10 @@ class GitLabWorkflow:
         :raises KeyError: A describe request names an unregistered command kind.
         """  # noqa: DOC503 - target resolution and command lookup propagate their errors.
         args = self.state.args
+        raw_inline_value: Optional[object] = None
+        if getattr(args, "kind", None) == VARIABLE_KIND and hasattr(args, "value"):
+            raw_inline_value = args.value
+            args.value = None
         if args.describe:
             from lib.python.core.catalog import COMMAND_BY_KIND, describe
 
@@ -558,6 +597,12 @@ class GitLabWorkflow:
             return
         self.mode = _workflow_mode(args)
         self.state.failure_source = "gitlab_action"
+        if (
+            args.kind == VARIABLE_KIND
+            and args.action in VARIABLE_READ_OPERATIONS
+            and raw_inline_value is not None
+        ):
+            raise ActionError(f"{args.action}_rejects_value_options")
         target, source = resolve_gitlab_target(
             args.target,
             args.binding,
@@ -565,7 +610,19 @@ class GitLabWorkflow:
             gitlab_selection=GitLabSelection.from_args(args),
         )
         self.target: GitLabOperationTarget = target
-        self.state.plan = make_plan(args.kind, args, target, source)
+        resolved_variable_value: Optional[str] = None
+        if args.kind == VARIABLE_KIND and args.action in VARIABLE_MUTATING_OPERATIONS:
+            from lib.python.core.gitlab.gitlab_variable import resolve_value
+
+            resolved_variable_value = resolve_value(args, inline_value=raw_inline_value)
+            self.state.variable_value = resolved_variable_value
+        self.state.plan = make_plan(
+            args.kind,
+            args,
+            target,
+            source,
+            resolved_variable_value=resolved_variable_value,
+        )
         plan = self.state.plan
         from lib.python.core.gitlab.gitlab_runners import pending_runner_identity
 
@@ -615,6 +672,8 @@ class GitLabWorkflow:
         snapshot = (
             {"branch_protection": plan.branch_protection_snapshot}
             if plan.kind == "gitlab_branch_protection"
+            else {"variable": plan.variable_snapshot}
+            if plan.kind == VARIABLE_KIND
             else {"runner_snapshot": plan.runner_snapshot}
             if plan.operation == "delete"
             else {"runner_control": plan.runner_snapshot}
@@ -730,6 +789,10 @@ def operation_callback(plan: ActionPlan) -> GitLabOperation:
         RunnerControl,
         SetTag,
     )
+    from lib.python.core.gitlab.gitlab_variable import (
+        ReadProjectVariable,
+        UpdateProjectVariable,
+    )
 
     callbacks: Mapping[str, Mapping[str, type[GitLabOperation]]] = {
         "gitlab_repository": {"commit": GitLabOperation},
@@ -738,6 +801,11 @@ def operation_callback(plan: ActionPlan) -> GitLabOperation:
             "list": ReadBranchProtection,
             "protect": ProtectBranch,
             "unprotect": UnprotectBranch,
+        },
+        VARIABLE_KIND: {
+            VariableOperation.GET.value: ReadProjectVariable,
+            VariableOperation.LIST.value: ReadProjectVariable,
+            VariableOperation.UPDATE.value: UpdateProjectVariable,
         },
         "gitlab_merge_request": {
             "create": CreateMergeRequest,

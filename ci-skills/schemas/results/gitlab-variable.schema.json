@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spyroot/ci-skills/schemas/results/gitlab-variable.schema.json",
+  "title": "GitLab project CI/CD variable result",
+  "description": "Versioned envelope for gitlab_variable.py get, list, and update. Masked values are never emitted; PASS requires independent GitLab GET read-back.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "status", "captured_at", "errors", "summary"],
+  "properties": {
+    "schema_version": {"$ref": "gitlab-runner-tag.schema.json#/properties/schema_version"},
+    "kind": {"const": "gitlab_variable"},
+    "status": {"$ref": "gitlab-runner-delete.schema.json#/properties/status"},
+    "captured_at": {"$ref": "gitlab-runner-tag.schema.json#/properties/captured_at"},
+    "execution_host": {"$ref": "gitlab-runner-tag.schema.json#/properties/execution_host"},
+    "tested_revision": {"$ref": "gitlab-runner-tag.schema.json#/properties/tested_revision"},
+    "origin": {"$ref": "gitlab-runner-tag.schema.json#/properties/origin"},
+    "routing": {"$ref": "gitlab-runner-tag.schema.json#/$defs/routing"},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reference"],
+      "properties": {
+        "kind": {"const": "project"},
+        "reference": {"type": "string", "minLength": 1}
+      }
+    },
+    "target_file": {"$ref": "gitlab-runner-tag.schema.json#/properties/target_file"},
+    "target_source": {"$ref": "gitlab-runner-tag.schema.json#/properties/target_source"},
+    "operation": {"enum": ["get", "list", "update"]},
+    "phase": {"enum": ["OFFLINE_PLAN", "ACCESS", "READ", "LIVE_PLAN", "APPLY"]},
+    "plan_digest": {"$ref": "gitlab-runner-tag.schema.json#/properties/plan_digest"},
+    "plan": {"$ref": "#/$defs/plan"},
+    "mutated": {"$ref": "gitlab-runner-tag.schema.json#/properties/mutated"},
+    "result_action": {"enum": ["APPLIED", "NO_OP", "UNVERIFIED"]},
+    "records": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {"$ref": "#/$defs/variable"},
+          {"$ref": "#/$defs/mutation_record"}
+        ]
+      }
+    },
+    "readback": {
+      "oneOf": [
+        {"$ref": "#/$defs/read_readback"},
+        {"$ref": "#/$defs/planned_readback"},
+        {"$ref": "#/$defs/mutation_record"},
+        {"$ref": "gitlab-runner-tag.schema.json#/$defs/failed_readback"}
+      ]
+    },
+    "identity": {"$ref": "gitlab-runner-tag.schema.json#/$defs/identity"},
+    "verified_target": {"$ref": "gitlab-runner-tag.schema.json#/$defs/verified_target"},
+    "credential_source": {"$ref": "gitlab-runner-tag.schema.json#/properties/credential_source"},
+    "credential_digest": {"$ref": "gitlab-runner-tag.schema.json#/properties/credential_digest"},
+    "skill": {"$ref": "gitlab-runner-tag.schema.json#/$defs/skill"},
+    "cleanup": {"$ref": "gitlab-action.schema.json#/$defs/cleanup"},
+    "report_files": {"$ref": "gitlab-runner-tag.schema.json#/properties/report_files"},
+    "errors": {"$ref": "gitlab-runner-tag.schema.json#/properties/errors"},
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_count", "error_count"],
+      "properties": {
+        "record_count": {"type": "integer", "minimum": 0},
+        "error_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["operation"]},
+      "then": {"required": ["phase", "plan", "plan_digest", "origin", "target", "target_file", "target_source", "records", "mutated"]}
+    },
+    {
+      "if": {"properties": {"status": {"enum": ["PASS", "PARTIAL", "PLANNED"]}}},
+      "then": {"required": ["operation", "readback", "identity", "verified_target", "credential_source", "credential_digest", "skill", "tested_revision"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "DRY_RUN"}}},
+      "then": {
+        "required": ["operation"],
+        "properties": {
+          "phase": {"const": "OFFLINE_PLAN"},
+          "mutated": {"const": false},
+          "records": {"maxItems": 0},
+          "errors": {"maxItems": 0},
+          "summary": {"properties": {"record_count": {"const": 0}, "error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "PLANNED"}}},
+      "then": {
+        "properties": {
+          "operation": {"const": "update"},
+          "phase": {"const": "LIVE_PLAN"},
+          "mutated": {"const": false},
+          "records": {"maxItems": 0},
+          "errors": {"maxItems": 0},
+          "readback": {"$ref": "#/$defs/planned_readback"},
+          "summary": {"properties": {"record_count": {"const": 0}, "error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"enum": ["get", "list"]}, "status": {"const": "PASS"}}},
+      "then": {
+        "properties": {
+          "phase": {"const": "READ"},
+          "mutated": {"const": false},
+          "errors": {"maxItems": 0},
+          "readback": {"$ref": "#/$defs/read_readback"},
+          "records": {"items": {"$ref": "#/$defs/variable"}},
+          "summary": {"properties": {"error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"const": "update"}, "status": {"enum": ["PASS", "PARTIAL"]}}},
+      "then": {
+        "required": ["result_action", "cleanup"],
+        "properties": {
+          "phase": {"const": "APPLY"},
+          "records": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/mutation_record"}},
+          "readback": {"$ref": "#/$defs/mutation_record"},
+          "summary": {"properties": {"record_count": {"const": 1}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"const": "update"}, "status": {"const": "PASS"}}},
+      "then": {
+        "properties": {
+          "result_action": {"enum": ["APPLIED", "NO_OP"]},
+          "errors": {"maxItems": 0},
+          "readback": {"properties": {"verified": {"const": true}}},
+          "summary": {"properties": {"error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "BLOCKED"}}},
+      "then": {
+        "properties": {
+          "errors": {"minItems": 1},
+          "summary": {"properties": {"error_count": {"minimum": 1}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "variable_type", "protected", "masked", "raw", "environment_scope", "value_sha256", "value"],
+      "properties": {
+        "key": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "variable_type": {"enum": ["env_var", "file"]},
+        "protected": {"type": "boolean"},
+        "masked": {"type": "boolean"},
+        "raw": {"type": "boolean"},
+        "environment_scope": {"type": "string", "minLength": 1},
+        "value_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "value": {"type": ["string", "null"]},
+        "description": {"type": ["string", "null"]}
+      },
+      "if": {"properties": {"masked": {"const": true}}},
+      "then": {"properties": {"value": {"type": "null"}}}
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "key", "environment_scope", "before", "desired"],
+      "properties": {
+        "project_id": {"type": "integer", "minimum": 1},
+        "key": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "environment_scope": {"type": "string", "minLength": 1},
+        "before": {"$ref": "#/$defs/variable"},
+        "desired": {"$ref": "#/$defs/variable"}
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "target_kind", "target_reference", "resource_id", "project_ids", "confirmation_ready", "fields", "body_sha256", "plan_digest", "one_time_sink_required"],
+      "properties": {
+        "operation": {"$ref": "#/properties/operation"},
+        "target_kind": {"const": "project"},
+        "target_reference": {"type": "string", "minLength": 1},
+        "resource_id": {"type": ["string", "null"], "minLength": 1},
+        "project_ids": {"type": "null"},
+        "confirmation_ready": {"type": "boolean"},
+        "fields": {"$ref": "gitlab-runner-delete.schema.json#/properties/plan/properties/fields"},
+        "body_sha256": {"$ref": "gitlab-runner-tag.schema.json#/properties/plan/properties/body_sha256"},
+        "plan_digest": {"$ref": "#/properties/plan_digest"},
+        "one_time_sink_required": {"const": false},
+        "variable": {"$ref": "#/$defs/snapshot"}
+      }
+    },
+    "read_readback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "project_id"],
+      "properties": {
+        "verified": {"const": true},
+        "project_id": {"type": "integer", "minimum": 1},
+        "key": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "environment_scope": {"type": "string", "minLength": 1},
+        "present": {"type": "boolean"},
+        "variable": {"anyOf": [{"$ref": "#/$defs/variable"}, {"type": "null"}]},
+        "count": {"type": "integer", "minimum": 0}
+      }
+    },
+    "planned_readback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "variable"],
+      "properties": {
+        "verified": {"const": true},
+        "variable": {"$ref": "#/$defs/snapshot"}
+      }
+    },
+    "mutation_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "verified", "key", "environment_scope", "observed"],
+      "properties": {
+        "action": {"enum": ["APPLIED", "NO_OP", "UNVERIFIED"]},
+        "verified": {"type": "boolean"},
+        "mutated": {"type": ["boolean", "null"]},
+        "key": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "environment_scope": {"type": "string", "minLength": 1},
+        "observed": {"anyOf": [{"$ref": "#/$defs/variable"}, {"type": "null"}]},
+        "variable": {"$ref": "#/$defs/snapshot"},
+        "reconciled": {"type": "boolean"},
+        "cleanup": {"$ref": "gitlab-action.schema.json#/$defs/cleanup"},
+        "errors": {"type": "array", "items": {"$ref": "gitlab-runner-tag.schema.json#/$defs/project_error"}}
+      }
+    }
+  }
+}

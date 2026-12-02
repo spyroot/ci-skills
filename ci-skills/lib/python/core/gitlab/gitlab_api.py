@@ -189,6 +189,37 @@ def runner_update_guard(origin: str, runner_id: int) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def variable_update_guard(
+    origin: str,
+    target_kind: str,
+    target_id: int,
+    key: str,
+    environment_scope: str,
+) -> Iterator[None]:
+    """Serialize local in-place updates to one scoped project CI/CD variable.
+
+    Unlike :func:`create_guard`, in-place ``PUT`` updates cannot create
+    duplicate resources and therefore hold an advisory lock without persisting
+    a crash-sticky ``pending`` marker.
+
+    :param origin: Bound GitLab origin.
+    :param target_kind: Target scope category (``project``).
+    :param target_id: Access-verified numeric GitLab target ID.
+    :param key: Exact CI/CD variable key.
+    :param environment_scope: Exact GitLab ``environment_scope`` selector.
+    :yields: Control after the resource lock is acquired.
+    :ytype: None
+    :raises GitLabAPIError: If the local lock cannot be acquired safely.
+    :raises OSError: Accessing or releasing the resource lock fails.
+    """  # noqa: DOC502 - lock failures propagate from the context manager
+    with locked_resource(
+        _lock_root(),
+        [origin, target_kind, target_id, "project_variable", key, environment_scope],
+    ):
+        yield
+
+
 class GlabAPIClient(CLIAPIClient):
     """Bind the shared CLI transport to GitLab's native API command."""
 

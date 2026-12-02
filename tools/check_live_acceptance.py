@@ -81,6 +81,13 @@ from lib.python.core.gitlab.mirror.evidence import (
     check_mirror_pair,
     check_mirror_receipt,
 )
+from lib.python.core.gitlab.variable_options import (
+    VARIABLE_KIND,
+    VARIABLE_MUTATING_OPERATIONS,
+    VARIABLE_READ_OPERATIONS,
+    VARIABLE_RESULT_SCHEMA,
+    VariableOperation,
+)
 from lib.python.core.harbor.registry_mirror import is_registry_digest
 from lib.python.core.json_types import (
     JSONObject,
@@ -256,6 +263,7 @@ GITLAB_RECEIPT_KINDS: Final = frozenset(
         "gitlab_runner",
         "gitlab_repository",
         "gitlab_merge_request",
+        VARIABLE_KIND,
     }
 )
 # The acceptance window and receipt locations come from the tracked policy file.
@@ -337,10 +345,19 @@ BRANCH_PROTECTION_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset
         for action in (APPLIED, NO_OP)
     }
 )
+VARIABLE_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
+    {(VARIABLE_KIND, operation, None) for operation in VARIABLE_READ_OPERATIONS}
+    | {
+        (VARIABLE_KIND, operation, action)
+        for operation in VARIABLE_MUTATING_OPERATIONS
+        for action in (APPLIED, NO_OP)
+    }
+)
 SUPPORTED_GITLAB_OPERATIONS: Final = (
     REQUIRED_GITLAB_OPERATIONS
     | RUNNER_CONTROL_OPERATIONS
     | BRANCH_PROTECTION_RECEIPT_OPERATIONS
+    | VARIABLE_RECEIPT_OPERATIONS
 )
 SUPPORTED_REQUIRED_OPERATIONS: Final[frozenset[OperationKey]] = (
     SUPPORTED_GITLAB_OPERATIONS
@@ -372,6 +389,7 @@ CAPABILITY_ENTRYPOINTS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         "gitlab_repository": ("bin/gitlab_repository.py",),
         "gitlab_runner": ("bin/gitlab_runner.py",),
         "gitlab_runner_manager": ("bin/gitlab_runner_manager.py",),
+        VARIABLE_KIND: ("bin/gitlab_variable.py",),
         "gitlab_wiki": ("bin/gitlab_wiki.py",),
         "harbor_pull": ("bin/harbor_pull.py",),
         "harbor_push": ("bin/harbor_push.py",),
@@ -1794,10 +1812,34 @@ def _check_gitlab_receipt(
         and isinstance(operation, str)
         and operation in BRANCH_PROTECTION_READ_OPERATIONS
     ):
-        problems.extend(_check_branch_protection_read_receipt(name, receipt, required))
+        problems.extend(
+            _check_scoped_gitlab_read_receipt(
+                name,
+                receipt,
+                required,
+                presence_field="protected",
+                resource_field="rule",
+                prefix="branch_protection",
+            )
+        )
+    elif (
+        kind == VARIABLE_KIND
+        and isinstance(operation, str)
+        and operation in VARIABLE_READ_OPERATIONS
+    ):
+        problems.extend(
+            _check_scoped_gitlab_read_receipt(
+                name,
+                receipt,
+                required,
+                presence_field="present",
+                resource_field="variable",
+                prefix="variable",
+            )
+        )
     elif (
         receipt.get("phase") != "APPLY"
-        or receipt.get("mutated") is not (required.get("result_action") == "APPLIED")
+        or receipt.get("mutated") is not (required.get("result_action") == APPLIED)
         or receipt.get("operation") != operation
         or receipt.get("result_action") != required.get("result_action")
         or not isinstance(readback, dict)
@@ -1809,7 +1851,7 @@ def _check_gitlab_receipt(
     if (
         kind == "gitlab_runner"
         and required.get("operation") == "create"
-        and required.get("result_action") == "APPLIED"
+        and required.get("result_action") == APPLIED
         and not _runner_smoke_cleanup_verified(receipt, required, now, max_age_days)
     ):
         problems.append(f"{name}:runner_smoke_cleanup_unproven")
@@ -1826,6 +1868,12 @@ def _check_gitlab_receipt(
         and not _runner_control_readback_verified(receipt, operation, required)
     ):
         problems.append(f"{name}:runner_control_readback_unproven")
+    if (
+        kind == VARIABLE_KIND
+        and operation == VariableOperation.UPDATE
+        and not _variable_update_readback_verified(receipt, required)
+    ):
+        problems.append(f"{name}:variable_update_readback_unproven")
     return problems
 
 
@@ -1891,15 +1939,87 @@ def _runner_control_readback_verified(
     return True
 
 
-def _check_branch_protection_read_receipt(
-    name: str, receipt: JSONObject, required: JSONObject
+def _variable_update_readback_verified(
+    receipt: JSONObject, required: JSONObject
+) -> bool:
+    """Verify the confirmed variable snapshot, preserved attributes, and SHA transition.
+
+    :param receipt: Project CI/CD variable ``update`` apply or no-op receipt.
+    :param required: Authenticated project context and expected result action.
+    :returns: Whether before, desired, and observed snapshots prove the update.
+    """
+    plan = _mapping(receipt.get("plan"))
+    snap = _mapping(plan.get("variable"))
+    readback = _mapping(receipt.get("readback"))
+    before = _mapping(snap.get("before"))
+    desired = _mapping(snap.get("desired"))
+    observed = _mapping(readback.get("observed"))
+    project_id = snap.get("project_id")
+    key = snap.get("key")
+    scope = snap.get("environment_scope")
+    action = required.get("result_action")
+    preserved_fields = (
+        "key",
+        "variable_type",
+        "protected",
+        "masked",
+        "raw",
+        "environment_scope",
+        "description",
+    )
+    if (
+        type(project_id) is not int
+        or project_id <= 0
+        or project_id != required.get("target_id")
+        or required.get("target_kind") != "project"
+        or plan.get("target_kind") != "project"
+        or plan.get("operation") != VariableOperation.UPDATE
+        or plan.get("confirmation_ready") is not True
+        or plan.get("plan_digest") != receipt.get("plan_digest")
+        or not isinstance(key, str)
+        or not key
+        or plan.get("resource_id") != key
+        or readback.get("key") != key
+        or not isinstance(scope, str)
+        or not scope
+        or readback.get("environment_scope") != scope
+        or receipt.get("records") != [readback]
+        or readback.get("variable") != snap
+        or observed != desired
+        or action not in (APPLIED, NO_OP)
+        or readback.get("mutated") is not (action == APPLIED)
+        or any(before.get(field) != desired.get(field) for field in preserved_fields)
+    ):
+        return False
+    before_sha = before.get("value_sha256")
+    desired_sha = desired.get("value_sha256")
+    if not isinstance(before_sha, str) or not isinstance(desired_sha, str):
+        return False
+    return (
+        (before_sha != desired_sha)
+        if action == APPLIED
+        else (before_sha == desired_sha)
+    )
+
+
+def _check_scoped_gitlab_read_receipt(
+    name: str,
+    receipt: JSONObject,
+    required: JSONObject,
+    *,
+    presence_field: str,
+    resource_field: str,
+    prefix: str,
 ) -> Sequence[str]:
-    """Validate a read-only GitLab branch-protection receipt.
+    """Validate a read-only ``get`` or ``list`` receipt for a scoped GitLab resource.
 
     :param name: Receipt file name used in diagnostics.
-    :param receipt: Parsed ``gitlab_branch_protection`` ``get`` or ``list`` receipt.
+    :param receipt: Parsed ``get`` or ``list`` receipt.
     :param required: Expected operation metadata.
-    :returns: Acceptance problems for this branch-protection read receipt.
+    :param presence_field: Boolean read-back field indicating presence on ``get``.
+    :param resource_field: Read-back field mirroring the single returned resource on ``get``.
+    :param prefix: Diagnostic prefix identifying the capability.
+    :returns: Acceptance problems for this scoped read receipt.
     """
     problems: MutableSequence[str] = []
     records = receipt.get("records")
@@ -1918,16 +2038,19 @@ def _check_branch_protection_read_receipt(
     ):
         problems.append(f"{name}:read_operation_readback_missing")
         return problems
-    if operation == "list" and readback.get("count") != len(records):
-        problems.append(f"{name}:branch_protection_list_count_mismatch")
-    if operation == "get":
-        protected = readback.get("protected")
+    if operation == VariableOperation.LIST and readback.get("count") != len(records):
+        problems.append(f"{name}:{prefix}_list_count_mismatch")
+    if operation == VariableOperation.GET:
+        present = readback.get(presence_field)
+        expected_resource = records[0] if present and len(records) == 1 else None
         if (
-            not isinstance(protected, bool)
-            or (protected and len(records) != 1)
-            or (not protected and records)
+            not isinstance(present, bool)
+            or (present and len(records) != 1)
+            or (not present and records)
+            or readback.get("count") != len(records)
+            or readback.get(resource_field) != expected_resource
         ):
-            problems.append(f"{name}:branch_protection_get_readback_mismatch")
+            problems.append(f"{name}:{prefix}_get_readback_mismatch")
     return problems
 
 
@@ -3163,6 +3286,8 @@ def _check_targeted_receipt(
                 validate_specification(
                     receipt, "results/gitlab-branch-protection.schema.json"
                 )
+            elif kind == VARIABLE_KIND:
+                validate_specification(receipt, VARIABLE_RESULT_SCHEMA)
             elif (
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
