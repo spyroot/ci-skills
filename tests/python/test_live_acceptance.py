@@ -3092,8 +3092,8 @@ def _stamp_receipt(receipt: JSONObject, skill_root: Path, revision: str) -> JSON
 
 
 def test_capability_digest_covers_all_shipped_commands_and_rejects_unknown() -> None:
-    """Resolve all 33 shipped capabilities and fail closed on unknown capabilities."""
-    assert len(ACCEPTANCE.CAPABILITY_ENTRYPOINTS) == 33
+    """Resolve all 34 shipped capabilities and fail closed on unknown capabilities."""
+    assert len(ACCEPTANCE.CAPABILITY_ENTRYPOINTS) == 34
     digests = {
         cap: ACCEPTANCE.capability_digest(SKILL_ROOT, cap)
         for cap in ACCEPTANCE.CAPABILITY_ENTRYPOINTS
@@ -3378,3 +3378,223 @@ def test_carry_forward_allows_distinct_revisions_across_capabilities_but_blocks_
     assert res_conflict["status"] == STATUS.BLOCKED
     assert res_conflict["tested_revision"] is None
     assert "mixed_tested_revisions" in res_conflict["problems"]
+
+
+def test_gitlab_variable_receipts_pass_and_tampered_invariants_block(
+    tmp_path: Path,
+) -> None:
+    """Validate gitlab_variable get, list, and update receipts and reject tampered proof."""
+    _, skill, rev = _copy_skill_git_repo(tmp_path)
+    setup = _access_setup()
+    access_receipt = _stamp_receipt(setup["access.json"], skill, rev)
+    gitlab_access_receipt = _stamp_receipt(setup["gitlab-access.json"], skill, rev)
+    ctx = _context(setup)
+    old_sha = "1" * 64
+    new_sha = "2" * 64
+    before_var = {
+        "key": "CI_SKILLS_VAR",
+        "variable_type": "env_var",
+        "protected": True,
+        "masked": True,
+        "raw": False,
+        "environment_scope": "*",
+        "value_sha256": old_sha,
+        "value": None,
+        "description": None,
+    }
+    desired_var = {**before_var, "value_sha256": new_sha}
+    snap = {
+        "project_id": ctx["target_id"],
+        "key": "CI_SKILLS_VAR",
+        "environment_scope": "*",
+        "before": before_var,
+        "desired": desired_var,
+    }
+    plan_digest = "a" * 64
+    base_envelope = {
+        "schema_version": "1.1",
+        "kind": "gitlab_variable",
+        "status": STATUS.PASS,
+        "captured_at": NOW.isoformat().replace("+00:00", "Z"),
+        "execution_host": ctx["execution_host"],
+        "origin": ctx["origin"],
+        "target": {"kind": "project", "reference": ctx["target_path"]},
+        "target_file": "~/.ci-skills/target.toml",
+        "target_source": "env:CI_SKILLS_TARGET_FILE;argv:--project",
+        "identity": {
+            **setup["gitlab-access.json"]["identity"],
+            "web_url": f"{ctx['origin']}/{ctx['username']}",
+        },
+        "verified_target": {
+            **setup["gitlab-access.json"]["target"],
+            "web_url": f"{ctx['origin']}/{ctx['target_path']}",
+        },
+        "credential_source": ctx["credential_source"],
+        "credential_digest": ctx["credential_digest"],
+        "skill": {
+            "revision": {"source": "git"},
+            "consuming_project": {"commit": None, "source": None},
+        },
+        "errors": [],
+    }
+    get_receipt = _stamp_receipt(
+        {
+            **base_envelope,
+            "operation": "get",
+            "phase": "READ",
+            "mutated": False,
+            "plan_digest": plan_digest,
+            "plan": {
+                "operation": "get",
+                "target_kind": "project",
+                "target_reference": ctx["target_path"],
+                "resource_id": "CI_SKILLS_VAR",
+                "project_ids": None,
+                "confirmation_ready": True,
+                "fields": ["key"],
+                "body_sha256": "b" * 64,
+                "plan_digest": plan_digest,
+                "one_time_sink_required": False,
+            },
+            "records": [before_var],
+            "readback": {
+                "verified": True,
+                "project_id": ctx["target_id"],
+                "key": "CI_SKILLS_VAR",
+                "environment_scope": "*",
+                "present": True,
+                "variable": before_var,
+                "count": 1,
+            },
+            "summary": {"record_count": 1, "error_count": 0},
+        },
+        skill,
+        rev,
+    )
+    list_receipt = _stamp_receipt(
+        {
+            **base_envelope,
+            "operation": "list",
+            "phase": "READ",
+            "mutated": False,
+            "plan_digest": plan_digest,
+            "plan": {
+                "operation": "list",
+                "target_kind": "project",
+                "target_reference": ctx["target_path"],
+                "resource_id": None,
+                "project_ids": None,
+                "confirmation_ready": True,
+                "fields": [],
+                "body_sha256": "b" * 64,
+                "plan_digest": plan_digest,
+                "one_time_sink_required": False,
+            },
+            "records": [before_var],
+            "readback": {
+                "verified": True,
+                "project_id": ctx["target_id"],
+                "count": 1,
+            },
+            "summary": {"record_count": 1, "error_count": 0},
+        },
+        skill,
+        rev,
+    )
+    applied_record = {
+        "action": STATUS.APPLIED,
+        "verified": True,
+        "mutated": True,
+        "key": "CI_SKILLS_VAR",
+        "environment_scope": "*",
+        "observed": desired_var,
+        "variable": snap,
+        "cleanup": {"status": STATUS.CLEANUP_NOT_APPLICABLE},
+    }
+    update_applied = _stamp_receipt(
+        {
+            **base_envelope,
+            "operation": "update",
+            "phase": "APPLY",
+            "mutated": True,
+            "result_action": STATUS.APPLIED,
+            "plan_digest": plan_digest,
+            "plan": {
+                "operation": "update",
+                "target_kind": "project",
+                "target_reference": ctx["target_path"],
+                "resource_id": "CI_SKILLS_VAR",
+                "project_ids": None,
+                "confirmation_ready": True,
+                "fields": ["key", "value_sha256"],
+                "body_sha256": "b" * 64,
+                "plan_digest": plan_digest,
+                "one_time_sink_required": False,
+                "variable": snap,
+            },
+            "records": [applied_record],
+            "readback": applied_record,
+            "cleanup": {"status": STATUS.CLEANUP_NOT_APPLICABLE},
+            "summary": {"record_count": 1, "error_count": 0},
+        },
+        skill,
+        rev,
+    )
+
+    passed = ACCEPTANCE.evaluate(
+        {},
+        {
+            "access.json": access_receipt,
+            "gitlab-access.json": gitlab_access_receipt,
+            "var-get.json": get_receipt,
+            "var-list.json": list_receipt,
+            "var-update.json": update_applied,
+        },
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert passed["status"] == STATUS.PASS, passed["problems"]
+
+    # Tampered update: APPLIED without SHA change -> BLOCKED
+    bad_update = deepcopy(update_applied)
+    bad_update["plan"]["variable"]["desired"]["value_sha256"] = old_sha
+    bad_update["readback"]["variable"]["desired"]["value_sha256"] = old_sha
+    bad_update["readback"]["observed"]["value_sha256"] = old_sha
+    bad_update["records"] = [bad_update["readback"]]
+    blocked_update = ACCEPTANCE.evaluate(
+        {},
+        {
+            "access.json": access_receipt,
+            "gitlab-access.json": gitlab_access_receipt,
+            "var-update.json": bad_update,
+        },
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert blocked_update["status"] == STATUS.BLOCKED
+    assert (
+        "var-update.json:variable_update_readback_unproven"
+        in blocked_update["problems"]
+    )
+
+    # Tampered get: readback.variable does not match records[0] -> BLOCKED
+    bad_get = deepcopy(get_receipt)
+    bad_get["readback"]["variable"] = None
+    blocked_get = ACCEPTANCE.evaluate(
+        {},
+        {
+            "access.json": access_receipt,
+            "gitlab-access.json": gitlab_access_receipt,
+            "var-get.json": bad_get,
+        },
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert blocked_get["status"] == STATUS.BLOCKED
+    assert "var-get.json:variable_get_readback_mismatch" in blocked_get["problems"]

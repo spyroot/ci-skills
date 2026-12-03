@@ -391,6 +391,9 @@ The result's `trace_artifact` points to that file; smoke reports link the artifa
 - [Protect GitLab branches](ci-skills/bin/gitlab_branch_protection.py) (`gitlab_branch_protection.py`: `get`, `list`,
   `protect`, `unprotect`): inspect, enforce, or remove branch push, merge, and force-push rules with live before-state
   confirmation and independent GET read-back.
+- [Manage project CI/CD variables](ci-skills/bin/gitlab_variable.py) (`gitlab_variable.py`: `get`, `list`, `update`):
+  inspect project variables (redacting masked values) or update an existing variable's value while preserving its
+  attributes with live-plan confirmation and independent GET read-back.
 - [Sync GitHub to GitLab mirrors](ci-skills/bin/gitlab_mirror.py) (`gitlab_mirror.py`: `sync`): configure pull
   mirroring with confirmed plan, credential handling, and read-back.
 - [Manage merge requests](ci-skills/bin/gitlab_mr.py) (`gitlab_mr.py`: `create`, `update`): create an MR from selected
@@ -642,6 +645,8 @@ paired JSON and text files; without that option no report file is written.
   file actions. Its confirmed apply returns the commit SHA, branch and independently verified file digests.
 - `gitlab_branch_protection.py get|list|protect|unprotect` reads, protects, or unprotects GitLab project branches
   with live-plan confirmation, rollback restoration on replace failure, and independent GET read-back.
+- `gitlab_variable.py get|list|update` reads project CI/CD variables (never printing masked values) or updates an
+  existing variable's value while preserving its attributes, verified by independent GET read-back.
 - `gitlab_mr.py create|update` accepts selected branches, a title and an optional `--description-file` for creation, or
   an MR IID and milestone ID for assignment. Its confirmed apply returns the verified MR ID, IID and milestone ID.
 - `gitlab_wiki.py create|update` manages one selected page;

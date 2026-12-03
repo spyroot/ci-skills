@@ -41,6 +41,8 @@ class GitLabState(ExecutionContext):
     :param started: Monotonic invocation start for elapsed diagnostics.
     :param operation_result: Last operation mapping, initially empty.
     :param operation_completed: Whether the operation reached its update hook.
+    :param variable_value: Private plaintext value for a variable update, never
+        emitted in logs, plans, or reports.
 
     .. attribute :: plan
         :type: ActionPlan
@@ -101,6 +103,11 @@ class GitLabState(ExecutionContext):
         :type: RunnerReadResult
 
         Typed runner observation retained by ReadRunner for direct library callers.
+
+    .. attribute :: variable_value
+        :type: Optional[str]
+
+        Private plaintext value for a pending ``gitlab_variable`` update.
     """
 
     plan: ActionPlan = field(init=False, repr=False)
@@ -115,6 +122,7 @@ class GitLabState(ExecutionContext):
     operation_result: JSONObject = field(default_factory=dict)
     operation_completed: bool = False
     runner_read: RunnerReadResult = field(init=False, repr=False)
+    variable_value: Optional[str] = field(default=None, repr=False)
 
 
 class GitlabCallback(Callback[GitLabState, ActionT_co]):

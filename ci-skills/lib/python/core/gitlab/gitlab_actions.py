@@ -32,6 +32,11 @@ from lib.python.core.gitlab.branch_protection_options import (
 )
 from lib.python.core.gitlab.gitlab_api import GlabAPIClient
 from lib.python.core.gitlab.gitlab_session import BoundGitLabSession
+from lib.python.core.gitlab.variable_options import (
+    VARIABLE_KIND,
+    VARIABLE_MUTATING_OPERATIONS,
+    VARIABLE_OPERATIONS,
+)
 from lib.python.core.json_types import (
     JSONObject,
     JSONValue,
@@ -167,6 +172,8 @@ class ActionPlan(SkillAction):
         the result then carry no ``routing``.
     :param branch_protection_snapshot: Optional before/desired snapshot bound to
         branch-protection mutations.
+    :param variable_snapshot: Optional before/desired snapshot bound to project
+        CI/CD variable updates.
 
     .. attribute :: kind
         :type: str
@@ -251,6 +258,12 @@ class ActionPlan(SkillAction):
 
         Optional live before/desired branch-protection snapshot bound to
         confirmation for ``protect`` and ``unprotect``.
+
+    .. attribute :: variable_snapshot
+        :type: Optional[JSONObject]
+
+        Optional live before/desired CI/CD variable snapshot bound to
+        confirmation for ``update``.
     """
 
     kind: str
@@ -269,6 +282,7 @@ class ActionPlan(SkillAction):
     routing: Optional[GitLabRoute] = None
     project_name: str | None = None
     branch_protection_snapshot: Optional[JSONObject] = None
+    variable_snapshot: Optional[JSONObject] = None
 
     @property
     def digest(self) -> str:
@@ -323,6 +337,11 @@ class ActionPlan(SkillAction):
             and self.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
         ):
             data["branch_protection"] = self.branch_protection_snapshot
+        if (
+            self.kind == VARIABLE_KIND
+            and self.operation in VARIABLE_MUTATING_OPERATIONS
+        ):
+            data["variable"] = self.variable_snapshot
         if self.routing is not None:
             data[ROUTING_RESULT_KEY] = self.routing.as_dict()
         return plan_digest(data)
@@ -403,6 +422,11 @@ class ActionPlan(SkillAction):
                     and self.operation in BRANCH_PROTECTION_MUTATING_OPERATIONS
                     and self.branch_protection_snapshot is None
                 )
+                or (
+                    self.kind == VARIABLE_KIND
+                    and self.operation in VARIABLE_MUTATING_OPERATIONS
+                    and self.variable_snapshot is None
+                )
             ),
             "fields": sorted(self.body),
             "body_sha256": self.request_digest,
@@ -431,6 +455,8 @@ class ActionPlan(SkillAction):
             and self.branch_protection_snapshot is not None
         ):
             result["branch_protection"] = self.branch_protection_snapshot
+        if self.kind == VARIABLE_KIND and self.variable_snapshot is not None:
+            result["variable"] = self.variable_snapshot
         if self.kind == PIPELINE_KIND and self.body.get(FILE_VARIABLES_FIELD):
             result[FILE_VARIABLES_FIELD] = copy_json(self.body[FILE_VARIABLES_FIELD])
         return result
@@ -541,6 +567,7 @@ def _select_target(
         "gitlab_repository",
         "gitlab_branch_protection",
         "gitlab_merge_request",
+        VARIABLE_KIND,
     }:
         if group:
             raise ActionError("operation_requires_project")
@@ -591,6 +618,8 @@ def make_plan(
     args: argparse.Namespace,
     target: GitLabOperationTarget,
     target_source: str,
+    *,
+    resolved_variable_value: Optional[str] = None,
 ) -> ActionPlan:
     """Validate one action and fingerprint its target and input body.
 
@@ -598,6 +627,8 @@ def make_plan(
     :param args: Parsed command arguments.
     :param target: Selected GitLab target configuration.
     :param target_source: Location that selected the target.
+    :param resolved_variable_value: Optional pre-read value for a project
+        variable update so ``--value-file`` is read once.
     :returns: Confirmable plan bound to the exact requested operation.
     :raises ActionError: If the action or selected target is invalid.
     """
@@ -623,6 +654,10 @@ def make_plan(
         from lib.python.core.gitlab.gitlab_branch_protection import prepare
 
         prepared = prepare(args)
+    elif kind == VARIABLE_KIND:
+        from lib.python.core.gitlab.gitlab_variable import prepare as prepare_variable
+
+        prepared = prepare_variable(args, resolved_value=resolved_variable_value)
     elif kind == "gitlab_merge_request":
         from lib.python.core.gitlab.gitlab_merge_requests import prepare
 
@@ -831,6 +866,10 @@ def apply_plan(
         from lib.python.core.gitlab.gitlab_branch_protection import apply
 
         return apply(api, session, plan, target_id)
+    if plan.kind == VARIABLE_KIND:
+        from lib.python.core.gitlab.gitlab_variable import apply
+
+        return apply(api, session, plan, target_id)
     if plan.kind == "gitlab_merge_request":
         from lib.python.core.gitlab.gitlab_merge_requests import apply
 
@@ -858,6 +897,7 @@ def action_parser(kind: str) -> argparse.ArgumentParser:
         "gitlab_wiki": ("create", "update"),
         "gitlab_repository": ("commit",),
         "gitlab_branch_protection": BRANCH_PROTECTION_OPERATIONS,
+        VARIABLE_KIND: VARIABLE_OPERATIONS,
         "gitlab_merge_request": ("create", "update"),
         "gitlab_runner": (
             "assign",
@@ -969,6 +1009,29 @@ def _resource_arguments(result: argparse.ArgumentParser, kind: str) -> None:
         result.add_argument("--target-branch", help="target branch for MR creation")
         result.add_argument(
             "--mr-iid", type=int, help="project-local MR IID for update"
+        )
+    if kind == VARIABLE_KIND:
+        result.add_argument(
+            "--key",
+            help="exact CI/CD variable key (for example KUBECONFIG_B64)",
+        )
+        result.add_argument(
+            "--environment-scope",
+            help="optional exact GitLab environment_scope filter (for example *)",
+        )
+        result.add_argument(
+            "--value",
+            help="inline UTF-8 value for update (mutually exclusive with --value-file)",
+        )
+        result.add_argument(
+            "--value-file",
+            metavar="PATH",
+            help="UTF-8 file holding the new value (mutually exclusive with --value)",
+        )
+        result.add_argument(
+            "--live-plan",
+            action="store_true",
+            help="read live variable state for an apply-ready plan",
         )
 
 

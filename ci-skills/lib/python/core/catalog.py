@@ -55,6 +55,10 @@ from lib.python.core.endpoints import (
 from lib.python.core.gitlab.branch_protection_options import (
     BRANCH_PROTECTION_READ_OPERATIONS,
 )
+from lib.python.core.gitlab.variable_options import (
+    VARIABLE_KIND,
+    VARIABLE_READ_OPERATIONS,
+)
 from lib.python.core.json_types import (
     JSONValue,
     copy_json_object,
@@ -71,6 +75,7 @@ GITLAB_ACTION_SCHEMA: Final = "schemas/results/gitlab-action.schema.json"
 GITLAB_BRANCH_PROTECTION_SCHEMA: Final = (
     "schemas/results/gitlab-branch-protection.schema.json"
 )
+GITLAB_VARIABLE_SCHEMA: Final = "schemas/results/gitlab-variable.schema.json"
 # Reference names that commands list in `references` and that key PROPOSITION_REFERENCES.
 GITHUB_ARC_REFERENCE: Final = "GitHub Actions Runner Controller"
 GITLAB_RUNNER_HELM_REFERENCE: Final = "GitLab Runner Helm chart"
@@ -1452,6 +1457,73 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ],
         "returns": "Read-only rule state, a live plan with before/desired snapshot, or verified APPLIED/NO_OP read-back.",
     },
+    "gitlab_variable.py": {
+        "kind": VARIABLE_KIND,
+        "purpose": "Inspect or update an existing GitLab project CI/CD variable and verify the live value.",
+        "use_when": "Read project CI/CD variables or update an existing variable's value with plan confirmation and read-back.",
+        "requires": (GITLAB_AUTHORITY,),
+        "capabilities": (),
+        "mutates": True,
+        "related": ("gitlab_pipeline.py", "gitlab_job.py", "gitlab_access.py"),
+        "references": ("GitLab project CI/CD variables",),
+        "required_tools": ("glab",),
+        "side_effects": "get and list are read-only; confirmed update changes only the existing variable's value while keeping type, protected, masked, raw, and environment_scope unchanged.",
+        "options": {
+            "--project": "exact project path or numeric ID",
+            "--key": "exact CI/CD variable key (for example KUBECONFIG_B64)",
+            "--environment-scope": "optional exact GitLab environment_scope filter (for example *)",
+            "--value": "inline UTF-8 value for update (mutually exclusive with --value-file)",
+            "--value-file": "UTF-8 file holding the new value (mutually exclusive with --value)",
+            "--live-plan": "read live variable before-state for an apply-ready plan",
+            "--apply": "perform the confirmed value update on the existing variable",
+            "--confirm-plan": "SHA-256 fingerprint printed by the live plan",
+            "--timeout": "maximum seconds for each external request",
+            **persistence_options(
+                GITLAB_MODE_POLICY,
+                "write the verified variable metadata and read-back evidence (never printing masked values)",
+                read_operations=VARIABLE_READ_OPERATIONS,
+                live_plan=True,
+            ),
+        },
+        "subcommands": {
+            "get": {
+                "purpose": "Read one project CI/CD variable without mutating (masked values are redacted).",
+                "required_options": ["--key"],
+                "result_schema": GITLAB_VARIABLE_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/variables/:key.",
+            },
+            "list": {
+                "purpose": "List all project CI/CD variables without mutating (masked values are redacted).",
+                "required_options": [],
+                "result_schema": GITLAB_VARIABLE_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/variables.",
+            },
+            "update": {
+                "purpose": "Update an existing project CI/CD variable's value while preserving its attributes, then verify via independent GET.",
+                "required_options": ["--key"],
+                "result_schema": GITLAB_VARIABLE_SCHEMA,
+                "mutates": True,
+                "read_back": "Independent GET verifying value SHA-256 and unchanged variable_type, protected, masked, raw, and environment_scope.",
+            },
+        },
+        "examples": [
+            {
+                "description": "Read current metadata for one project CI/CD variable",
+                "command": 'gitlab_variable.py get --project "$PROJECT" --key KUBECONFIG_B64 --json',
+            },
+            {
+                "description": "Capture live before-state and plan_digest for updating an existing variable from a file",
+                "command": 'gitlab_variable.py update --project "$PROJECT" --key KUBECONFIG_B64 --value-file /path/to/value.txt --live-plan --json',
+            },
+            {
+                "description": "Apply the confirmed variable update and verify via GET read-back",
+                "command": 'gitlab_variable.py update --project "$PROJECT" --key KUBECONFIG_B64 --value-file /path/to/value.txt --apply --confirm-plan "$PLAN_DIGEST" --json',
+            },
+        ],
+        "returns": "Read-only variable metadata (never printing masked values), a live plan with before/desired snapshot, or verified APPLIED/NO_OP read-back.",
+    },
     "gitlab_mr.py": {
         "kind": "gitlab_merge_request",
         "purpose": "Create a GitLab merge request or update an existing MR's milestone or description.",
@@ -2139,6 +2211,10 @@ PROPOSITION_REFERENCES: Final = MappingProxyType(
             "summary": "Inspect, protect, and unprotect GitLab branches with live read-back.",
             "pointer": "references/gitlab-branch-protection.md",
         },
+        "GitLab project CI/CD variables": {
+            "summary": "Inspect and update existing GitLab project CI/CD variables with masked redaction.",
+            "pointer": "references/gitlab-variable.md",
+        },
         "GitLab merge requests": {
             "summary": "Source/target branches, MR IID and milestone ID examples.",
             "pointer": "references/gitlab-merge-requests.md",
@@ -2634,6 +2710,7 @@ def manifest() -> MutableMapping[str, JSONValue]:
                 "open a GitLab bug": "gitlab_issue.py",
                 "commit files to a GitLab branch": "gitlab_repository.py",
                 "protect or inspect GitLab branch protection rules": "gitlab_branch_protection.py",
+                "inspect or update a GitLab project CI/CD variable": "gitlab_variable.py",
                 "create a GitLab MR or assign its milestone": "gitlab_mr.py",
                 "create or change a GitLab wiki page": "gitlab_wiki.py",
                 "read or manage a GitLab runner": "gitlab_runner.py",

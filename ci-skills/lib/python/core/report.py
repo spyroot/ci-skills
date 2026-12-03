@@ -26,6 +26,11 @@ from lib.python.core.endpoints import (
     ROUTING_RESULT_KEY,
     ROUTING_SELECTED_BY_KEY,
 )
+from lib.python.core.gitlab.variable_options import (
+    DEFAULT_ENVIRONMENT_SCOPE,
+    VARIABLE_KIND,
+    VARIABLE_READ_OPERATIONS,
+)
 from lib.python.core.json_types import (
     JSONObject,
     JSONValue,
@@ -271,6 +276,80 @@ def _branch_protection_record(item: JSONObject, operation: str) -> Sequence[str]
     ]
 
 
+def _variable_header(data: JSONObject) -> Sequence[str]:
+    """Render project CI/CD variable operation identity and plan digest.
+
+    :param data: Variable report with operation, plan digest, and optional read-back.
+    :returns: Header lines without ever rendering variable values.
+    """
+    lines = [
+        f"Operation: {data.get('operation', 'unknown')}",
+        f"Plan: {data.get('plan_digest', 'unavailable')}",
+    ]
+    readback = data.get("readback")
+    if isinstance(readback, Mapping) and "present" in readback:
+        lines.append(
+            f"Present: {str(readback.get('present')).lower()}"
+            f"  verified={str(readback.get('verified', False)).lower()}"
+        )
+    elif isinstance(readback, Mapping) and isinstance(
+        readback.get("variable"), Mapping
+    ):
+        snap = readback["variable"]
+        before = snap.get("before")
+        desired = snap.get("desired")
+        if isinstance(before, Mapping) and isinstance(desired, Mapping):
+            before_sha = str(before.get("value_sha256", ""))[:12] or "none"
+            desired_sha = str(desired.get("value_sha256", ""))[:12] or "none"
+            lines.append(
+                f"Variable: key={sanitize(str(snap.get('key', 'unknown')), 120)}"
+                f"  scope={sanitize(str(snap.get('environment_scope', DEFAULT_ENVIRONMENT_SCOPE)), 64)}"
+                f"  type={before.get('variable_type', 'unknown')}"
+                f"  masked={str(before.get('masked', False)).lower()}"
+                f"  protected={str(before.get('protected', False)).lower()}"
+                f"  raw={str(before.get('raw', False)).lower()}"
+                f"  sha256={before_sha}->{desired_sha}"
+            )
+    return lines
+
+
+def _variable_record(item: JSONObject, operation: str) -> Sequence[str]:
+    """Render one project CI/CD variable read or mutation record without values.
+
+    :param item: Sanitized variable metadata or mutation read-back record.
+    :param operation: Variable verb (``get``, ``list``, or ``update``).
+    :returns: Human-readable lines showing key, scope, attributes, and SHA-256 prefix.
+    """
+    if operation in VARIABLE_READ_OPERATIONS:
+        digest = str(item.get("value_sha256", ""))[:12] or "none"
+        return [
+            (
+                f"  key={sanitize(str(item.get('key', 'unknown')), 120)}"
+                f"  scope={sanitize(str(item.get('environment_scope', DEFAULT_ENVIRONMENT_SCOPE)), 64)}"
+                f"  type={item.get('variable_type', 'unknown')}"
+                f"  masked={str(item.get('masked', False)).lower()}"
+                f"  protected={str(item.get('protected', False)).lower()}"
+                f"  raw={str(item.get('raw', False)).lower()}"
+                f"  sha256={digest}"
+            )
+        ]
+    observed = item.get("observed")
+    digest = (
+        str(observed.get("value_sha256", ""))[:12]
+        if isinstance(observed, Mapping)
+        else "none"
+    )
+    return [
+        (
+            f"  key={sanitize(str(item.get('key', 'unknown')), 120)}"
+            f"  scope={sanitize(str(item.get('environment_scope', DEFAULT_ENVIRONMENT_SCOPE)), 64)}"
+            f"  action={item.get('action', 'unknown')}"
+            f"  verified={str(item.get('verified', False)).lower()}"
+            f"  sha256={digest or 'none'}"
+        )
+    ]
+
+
 def _job_list_record(item: JSONObject) -> Sequence[str]:
     """Render the selected fields of one listed GitLab job.
 
@@ -404,6 +483,8 @@ def _record_renderer(
         return lambda item: _runner_record(item, operation)
     if kind == "gitlab_branch_protection":
         return lambda item: _branch_protection_record(item, operation)
+    if kind == VARIABLE_KIND:
+        return lambda item: _variable_record(item, operation)
     if kind == "gitlab_job" and operation == "list":
         return _job_list_record
 
@@ -517,6 +598,8 @@ def _diagnostic_lines(data: JSONObject) -> MutableSequence[str]:
         lines.extend(_runner_header(data))
     if data.get("kind") == "gitlab_branch_protection":
         lines.extend(_branch_protection_header(data))
+    if data.get("kind") == VARIABLE_KIND:
+        lines.extend(_variable_header(data))
     render_record = _record_renderer(data)
     for item in records:
         lines.extend(render_record(item))

@@ -435,6 +435,7 @@ def test_help_offers_same_reference_pointers_as_command_proposition(
         "gitlab_milestone.py",
         "gitlab_runner.py",
         "gitlab_branch_protection.py",
+        "gitlab_variable.py",
         "prepare_tool_pod.py",
     ),
 )
@@ -459,7 +460,11 @@ def test_pre_use_help_explains_receipt_modes_before_invocation(
         phrase in receipt.lower()
         for phrase in ("not allowed", "forbidden", "unavailable", "rejected")
     )
-    if script_name in {"gitlab_runner.py", "gitlab_branch_protection.py"}:
+    if script_name in {
+        "gitlab_runner.py",
+        "gitlab_branch_protection.py",
+        "gitlab_variable.py",
+    }:
         assert "get/list" in receipt and "read" in receipt.lower()
     else:
         assert "get/list" not in receipt
