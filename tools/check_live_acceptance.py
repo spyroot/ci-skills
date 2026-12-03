@@ -1983,6 +1983,8 @@ def _variable_update_readback_verified(
         or not isinstance(scope, str)
         or not scope
         or readback.get("environment_scope") != scope
+        or before.get("key") != key
+        or before.get("environment_scope") != scope
         or receipt.get("records") != [readback]
         or readback.get("variable") != snap
         or observed != desired
@@ -2035,6 +2037,7 @@ def _check_scoped_gitlab_read_receipt(
         or not isinstance(records, list)
         or not isinstance(readback, dict)
         or readback.get("verified") is not True
+        or readback.get("project_id") != required.get("target_id")
     ):
         problems.append(f"{name}:read_operation_readback_missing")
         return problems
@@ -2043,12 +2046,27 @@ def _check_scoped_gitlab_read_receipt(
     if operation == VariableOperation.GET:
         present = readback.get(presence_field)
         expected_resource = records[0] if present and len(records) == 1 else None
+        plan = _mapping(receipt.get("plan"))
         if (
             not isinstance(present, bool)
             or (present and len(records) != 1)
             or (not present and records)
             or readback.get("count") != len(records)
             or readback.get(resource_field) != expected_resource
+            or (
+                prefix == "variable"
+                and (
+                    readback.get("key") != plan.get("resource_id")
+                    or (
+                        isinstance(expected_resource, Mapping)
+                        and (
+                            expected_resource.get("key") != readback.get("key")
+                            or expected_resource.get("environment_scope")
+                            != readback.get("environment_scope")
+                        )
+                    )
+                )
+            )
         ):
             problems.append(f"{name}:{prefix}_get_readback_mismatch")
     return problems

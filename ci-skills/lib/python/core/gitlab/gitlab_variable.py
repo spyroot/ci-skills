@@ -31,16 +31,17 @@ from __future__ import annotations
 import hashlib
 from argparse import Namespace
 from collections.abc import Mapping, MutableMapping
+from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Optional
 from urllib.parse import quote, urlencode
 
 from lib.python.core.gitlab.gitlab_action import GitLabOperation
 from lib.python.core.gitlab.gitlab_actions import (
+    ACTION_FILE_MAX_BYTES,
     ActionError,
     ActionPlan,
     PreparedOperation,
-    _file_text,
     _object,
     _pages,
     _required_text,
@@ -129,16 +130,34 @@ def _optional_scope(value: object) -> Optional[str]:
     return _required_text(value, "environment_scope")
 
 
+def _raw_utf8_file_text(value: str, name: str) -> str:
+    """Read UTF-8 variable content verbatim without universal-newline translation.
+
+    :param value: File path supplied via ``--value-file``.
+    :param name: Field name included in bounded-file diagnostics.
+    :returns: Exact decoded UTF-8 text preserving CRLF and CR bytes.
+    :raises ActionError: If the file exceeds ``ACTION_FILE_MAX_BYTES``, is
+        unreadable, or is not valid UTF-8.
+    """
+    path = Path(value).expanduser()
+    try:
+        if path.stat().st_size > ACTION_FILE_MAX_BYTES:
+            raise ActionError(f"{name}_too_large")
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ActionError(f"{name}_unreadable") from exc
+
+
 def resolve_value(args: Namespace, *, inline_value: Optional[object] = None) -> str:
     """Resolve the exact update value from ``--value`` or ``--value-file``.
 
     :param args: Parsed CLI arguments for ``gitlab_variable.py update``.
     :param inline_value: Optional pre-extracted inline ``--value`` captured
         before scrubbing ``args.value`` from the shared ``Namespace``.
-    :returns: Exact UTF-8 variable value without stripping trailing newlines.
+    :returns: Exact UTF-8 variable value preserving original line endings.
     :raises ActionError: If both or neither value source was provided, or if
         ``--value-file`` cannot be read within the size limit.
-    """  # noqa: DOC503 - _file_text propagates ActionError for unreadable/oversized files.
+    """  # noqa: DOC503 - _raw_utf8_file_text propagates ActionError for unreadable/oversized files.
     inline = inline_value if inline_value is not None else getattr(args, "value", None)
     value_file = getattr(args, "value_file", None)
     if inline is not None and value_file is not None:
@@ -146,10 +165,9 @@ def resolve_value(args: Namespace, *, inline_value: Optional[object] = None) -> 
     if inline is None and value_file is None:
         raise ActionError("value_or_value_file_required")
     if value_file is not None:
-        text = _file_text(value_file, "value_file")
-        if text is None:
+        if not isinstance(value_file, str):
             raise ActionError("value_file_unreadable")
-        return text
+        return _raw_utf8_file_text(value_file, "value_file")
     if not isinstance(inline, str):
         raise ActionError("value_invalid")
     return inline
@@ -752,11 +770,16 @@ class UpdateProjectVariable(GitLabOperation):
                     mutated = False
                 else:
                     mutated = True
+                safe_observed: Optional[JSONObject] = observed
+                if observed is not None and before["masked"] is True:
+                    redacted = copy_json_object(observed)
+                    redacted["value"] = None
+                    safe_observed = redacted
                 return _unverified_record(
                     target_id,
                     key,
                     scope,
-                    observed,
+                    safe_observed,
                     snap,
                     "variable_readback_unverified",
                     mutated=mutated,

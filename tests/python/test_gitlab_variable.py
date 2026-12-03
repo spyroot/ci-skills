@@ -1457,3 +1457,120 @@ def test_inline_value_scrubbed_from_state_repr_log_settings_and_debug_logs(
     assert secret not in repr(LOGGING.bound_log_settings())
     assert secret not in log_file.read_text(encoding="utf-8")
     assert OLD_SECRET not in log_file.read_text(encoding="utf-8")
+
+
+def test_value_file_preserves_crlf_and_masked_unverified_redacts_unmasked_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--value-file preserves CRLF bytes, live-plan --human renders snapshot, and unverified masked drift stays redacted."""
+    crlf_value = "line1\r\nline2\r\n"
+    crlf_file = tmp_path / "crlf.txt"
+    crlf_file.write_bytes(crlf_value.encode("utf-8"))
+    before_crlf = _native_variable(
+        DEFAULT_KEY, value=crlf_value, variable_type="file", raw=True
+    )
+    unscoped_ep = f"projects/{PROJECT_ID}/variables/{DEFAULT_KEY}"
+    _patch_live(
+        monkeypatch, tmp_path, FakeAPI({("GET", unscoped_ep): [deepcopy(before_crlf)]})
+    )
+    code, planned, _ = _run_cli(
+        capsys,
+        [
+            "update",
+            "--project",
+            PROJECT_PATH,
+            "--key",
+            DEFAULT_KEY,
+            "--value-file",
+            str(crlf_file),
+            "--live-plan",
+            "--json",
+        ],
+    )
+    assert code == 0
+    assert planned["plan"]["variable"]["desired"]["value"] == crlf_value
+    assert planned["plan"]["variable"]["desired"]["value_sha256"] == VAR.sha256_text(
+        crlf_value
+    )
+
+    # Human live-plan renders snapshot metadata without echoing masked secret
+    before_masked = _native_variable(MASKED_KEY, value=OLD_SECRET, masked=True)
+    masked_ep = f"projects/{PROJECT_ID}/variables/{MASKED_KEY}"
+    masked_star = f"{masked_ep}?{STAR_QUERY}"
+    _patch_live(
+        monkeypatch, tmp_path, FakeAPI({("GET", masked_ep): [deepcopy(before_masked)]})
+    )
+    code = VAR_COMMAND.main(
+        [
+            "update",
+            "--project",
+            PROJECT_PATH,
+            "--key",
+            MASKED_KEY,
+            "--value",
+            NEW_SECRET,
+            "--live-plan",
+            "--human",
+        ]
+    )
+    human_out = capsys.readouterr().out
+    assert code == 0
+    assert f"key={MASKED_KEY}" in human_out
+    assert (
+        f"sha256={VAR.sha256_text(OLD_SECRET)[:12]}->{VAR.sha256_text(NEW_SECRET)[:12]}"
+        in human_out
+    )
+    assert OLD_SECRET not in human_out and NEW_SECRET not in human_out
+
+    # Masked variable flipped to masked=False between PUT and GET must NEVER leak NEW_SECRET
+    _patch_live(
+        monkeypatch, tmp_path, FakeAPI({("GET", masked_ep): [deepcopy(before_masked)]})
+    )
+    code, mplan, _ = _run_cli(
+        capsys,
+        [
+            "update",
+            "--project",
+            PROJECT_PATH,
+            "--key",
+            MASKED_KEY,
+            "--value",
+            NEW_SECRET,
+            "--live-plan",
+            "--json",
+        ],
+    )
+    assert code == 0
+    unmasked_after = deepcopy(before_masked)
+    unmasked_after["masked"] = False
+    unmasked_after["value"] = NEW_SECRET
+    drift_api = FakeAPI(
+        {
+            ("GET", masked_ep): [deepcopy(before_masked)],
+            ("GET", masked_star): [deepcopy(before_masked), unmasked_after],
+            ("PUT", masked_star): [deepcopy(before_masked)],
+        }
+    )
+    _patch_live(monkeypatch, tmp_path, drift_api)
+    code, partial, raw_partial = _run_cli(
+        capsys,
+        [
+            "update",
+            "--project",
+            PROJECT_PATH,
+            "--key",
+            MASKED_KEY,
+            "--value",
+            NEW_SECRET,
+            "--apply",
+            "--confirm-plan",
+            mplan["plan_digest"],
+            "--json",
+        ],
+    )
+    assert code == STATUS.exit_code(STATUS.PARTIAL)
+    SCHEMA.validate_specification(partial, RESULT_SCHEMA)
+    assert partial["readback"]["observed"]["value"] is None
+    assert NEW_SECRET not in raw_partial and OLD_SECRET not in raw_partial

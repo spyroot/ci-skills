@@ -616,13 +616,16 @@ class GitLabWorkflow:
 
             resolved_variable_value = resolve_value(args, inline_value=raw_inline_value)
             self.state.variable_value = resolved_variable_value
-        self.state.plan = make_plan(
-            args.kind,
-            args,
-            target,
-            source,
-            resolved_variable_value=resolved_variable_value,
-        )
+        if args.kind == VARIABLE_KIND and resolved_variable_value is not None:
+            self.state.plan = make_plan(
+                args.kind,
+                args,
+                target,
+                source,
+                resolved_variable_value=resolved_variable_value,
+            )
+        else:
+            self.state.plan = make_plan(args.kind, args, target, source)
         plan = self.state.plan
         from lib.python.core.gitlab.gitlab_runners import pending_runner_identity
 

@@ -292,6 +292,24 @@ def _variable_header(data: JSONObject) -> Sequence[str]:
             f"Present: {str(readback.get('present')).lower()}"
             f"  verified={str(readback.get('verified', False)).lower()}"
         )
+    elif isinstance(readback, Mapping) and isinstance(
+        readback.get("variable"), Mapping
+    ):
+        snap = readback["variable"]
+        before = snap.get("before")
+        desired = snap.get("desired")
+        if isinstance(before, Mapping) and isinstance(desired, Mapping):
+            before_sha = str(before.get("value_sha256", ""))[:12] or "none"
+            desired_sha = str(desired.get("value_sha256", ""))[:12] or "none"
+            lines.append(
+                f"Variable: key={sanitize(str(snap.get('key', 'unknown')), 120)}"
+                f"  scope={sanitize(str(snap.get('environment_scope', DEFAULT_ENVIRONMENT_SCOPE)), 64)}"
+                f"  type={before.get('variable_type', 'unknown')}"
+                f"  masked={str(before.get('masked', False)).lower()}"
+                f"  protected={str(before.get('protected', False)).lower()}"
+                f"  raw={str(before.get('raw', False)).lower()}"
+                f"  sha256={before_sha}->{desired_sha}"
+            )
     return lines
 
 
