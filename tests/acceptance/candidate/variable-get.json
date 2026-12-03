@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-02T22:38:51.968093+00:00",
+  "captured_at": "2026-12-03T00:16:55.946426+00:00",
   "credential_digest": "sha256:b27033322a421fcdbf7c8a2f5347a34715a37b1798c3bda1cf1dd39e781909a3",
   "credential_source": "file:path:29f247d18d3c",
   "errors": [],
@@ -74,12 +74,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "11ca450c91a0accc3599b963ce340ab5c9d4f5da38f27e10366bc7b97066586b",
+    "digest": "36b5413525a4f24242d5999a72f2d85740b300ea955ce935d85087edb56f4d75",
     "file_count": 344,
-    "functional_digest": "d3838d0f0529834c6519d654bc550c036641a3d7b624bfe412533eca77bd3b5a",
+    "functional_digest": "e15db0dd9d065680ef685cf728cd164b63cf85ad62c637404f6517874a7dac60",
     "revision": {
       "source": "installer_record",
-      "value": "f338a9b12010058b2a31ba31a438dca4af17941d",
+      "value": "199bee7fa93cb5ae66ebdececba3fe8be7c0420e",
       "verified": true
     }
   },
@@ -94,7 +94,7 @@
   },
   "target_file": "path:5e5380df1eda",
   "target_source": "user;argv:--project",
-  "tested_revision": "f338a9b12010058b2a31ba31a438dca4af17941d",
+  "tested_revision": "199bee7fa93cb5ae66ebdececba3fe8be7c0420e",
   "verified_target": {
     "full_path": "hott/test",
     "id": 123,
