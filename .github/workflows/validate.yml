@@ -22,19 +22,23 @@ permissions:
   statuses: write
   deployments: write
 
-# One run per source commit: a scheduled or dispatched run must not interleave
-# its ci-skills/required status writes with a push run on the same SHA.
+# Cancel superseded or duplicate PR runs immediately so a PR never burns
+# back-to-back runs. Non-PR runs on main (push, schedule, dispatch) serialize
+# per source SHA without canceling so required status writes never interleave.
 concurrency:
-  group: validate-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: false
+  group: >-
+    ${{ github.event_name == 'pull_request' &&
+        format('validate-pr-{0}', github.event.pull_request.number) ||
+        format('validate-{0}', github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     shell: bash
 
 env:
-  # Miniforge provides conda; every job builds the environment.yml env and
-  # runs Python through it, the same environment operators create locally.
+  # Miniforge provides conda; test and gate jobs use the cached environment.yml
+  # conda env, and required-result restores it (or falls back to pinned pip).
   CI_RUNNER_IMAGE: &ci_runner_image >-
     condaforge/miniforge3:26.9.4-2@sha256:3a0d9b6b5d8b9059aca9b82ee7660b5f558b71fe764b94dea294549e88287bcf
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -66,25 +70,46 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            ${{ format('conda-validate-{0}-{1}-mf26.9.4-2-{2}-pydoclint-0.10.1-yamllint-1.38.0',
+            runner.os, runner.arch, hashFiles('environment.yml')) }}
+      - name: Restore Go CI tools cache
+        id: go_tools_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/ci-tools
+          key: >-
+            ${{ format('ci-go-tools-{0}-{1}-shfmt-3.13.1-actionlint-1.7.12-gitleaks-8.30.1-yq-4.47.2',
+            runner.os, runner.arch) }}
       - name: Install declared validation tools
         id: tools
         run: |
-          mamba env create -f environment.yml
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" != "true" ]]; then
+            mamba env create -f environment.yml
+            /opt/conda/envs/ci-skills/bin/python -m pip install --no-cache-dir \
+              pydoclint==0.10.1 yamllint==1.38.0
+          fi
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
           export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
-          python -m pip install pydoclint==0.10.1 yamllint==1.38.0
-          conda run -n ci-skills python -c "import jsonschema, mutmut, pytest, pytest_cov, yaml"
+          conda run -n ci-skills python -c "import jsonschema, mutmut, pytest, pytest_cov, xdist, yaml"
           apt-get update -qq
           apt-get install -y -qq bats curl jq make shellcheck
           npm install --global markdownlint-cli2@0.23.2
-          mkdir -p "$RUNNER_TEMP/ci-tools"
-          GOBIN="$RUNNER_TEMP/ci-tools" go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
-          GOBIN="$RUNNER_TEMP/ci-tools" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          GOBIN="$RUNNER_TEMP/ci-tools" go install \
-            github.com/zricethezav/gitleaks/v8@v8.30.1
-          GOBIN="$RUNNER_TEMP/ci-tools" go install \
-            github.com/mikefarah/yq/v4@v4.47.2
-          printf '%s\n' "$RUNNER_TEMP/ci-tools" >>"$GITHUB_PATH"
+          mkdir -p /opt/ci-tools
+          if [[ "${{ steps.go_tools_cache.outputs.cache-hit }}" != "true" ]]; then
+            GOBIN=/opt/ci-tools go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
+            GOBIN=/opt/ci-tools go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+            GOBIN=/opt/ci-tools go install \
+              github.com/zricethezav/gitleaks/v8@v8.30.1
+            GOBIN=/opt/ci-tools go install \
+              github.com/mikefarah/yq/v4@v4.47.2
+          fi
+          printf '%s\n' /opt/ci-tools >>"$GITHUB_PATH"
       - &pending_status
         name: Publish and read back pending required status
         env:
@@ -195,7 +220,9 @@ jobs:
             ci-skills/lib/python/core/report.py \
             ci-skills/bin/gitlab_runner.py \
             ci-skills/bin/gitlab_runner_manager.py \
-            tools/check_live_acceptance.py
+            tools/check_live_acceptance.py \
+            tools/mutation_cache.py \
+            tools/skillkit/mutation_cache.py
           pydoclint --style=sphinx --skip-checking-short-docstrings=False \
             --arg-type-hints-in-docstring=False --check-return-types=False \
             --allow-init-docstring=True \
@@ -266,7 +293,7 @@ jobs:
         id: unit
         run: |
           mkdir -p reports/raw
-          python -W error -m pytest -q --junitxml=reports/raw/validate-pytest.xml \
+          python -W error -m pytest -n auto -q --junitxml=reports/raw/validate-pytest.xml \
             --cov --cov-report=term --cov-report=xml:reports/raw/coverage.xml \
             --ignore=tests/python/test_endpoints.py \
             --ignore=tests/python/test_agent_profile.py \
@@ -287,7 +314,7 @@ jobs:
         id: acceptance
         run: |
           mkdir -p reports/raw
-          python -W error -m pytest -q \
+          python -W error -m pytest -n auto -q \
             --junitxml=reports/raw/acceptance-pytest.xml \
             tests/python/test_live_acceptance.py
       - name: Check patch whitespace
@@ -378,6 +405,7 @@ jobs:
         with:
           name: ci-evidence-validate
           path: reports
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}
 
   gate-ci-skills-endpoints:
     name: gate-ci-skills-endpoints
@@ -394,10 +422,19 @@ jobs:
           fetch-depth: 0
           ref: ${{ env.CI_SOURCE_SHA }}
       - *trust_workspace
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            conda-base-${{ runner.os }}-${{ runner.arch }}-mf26.9.4-2-${{ hashFiles('environment.yml') }}
       - name: Install endpoint gate tools
         id: tools
         run: |
-          mamba env create -f environment.yml
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" != "true" ]]; then
+            mamba env create -f environment.yml
+          fi
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
           export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
           conda run -n ci-skills python -c "import jsonschema, pytest, yaml"
@@ -451,6 +488,7 @@ jobs:
         with:
           name: ci-evidence-gate-ci-skills-endpoints
           path: reports
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}
 
   test-install:
     name: test-install
@@ -467,14 +505,24 @@ jobs:
           fetch-depth: 0
           ref: ${{ env.CI_SOURCE_SHA }}
       - *trust_workspace
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            ${{ format('conda-install-{0}-{1}-mf26.9.4-2-{2}-pydoclint-0.10.1',
+            runner.os, runner.arch, hashFiles('environment.yml')) }}
       - name: Install fixture and documentation check tools
         id: tools
         run: |
-          mamba env create -f environment.yml
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" != "true" ]]; then
+            mamba env create -f environment.yml
+            /opt/conda/envs/ci-skills/bin/python -m pip install --no-cache-dir pydoclint==0.10.1
+          fi
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
           export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
-          python -m pip install pydoclint==0.10.1
-          conda run -n ci-skills python -c "import jsonschema, pytest, yaml"
+          conda run -n ci-skills python -c "import jsonschema, pytest, xdist, yaml"
           apt-get update -qq
           apt-get install -y -qq bats curl jq
       - *pending_status
@@ -489,7 +537,7 @@ jobs:
         id: tests
         run: |
           mkdir -p reports/raw
-          python -W error -m pytest -q --junitxml=reports/raw/install-pytest.xml \
+          python -W error -m pytest -n auto -q --junitxml=reports/raw/install-pytest.xml \
             tests/python/test_agent_profile.py \
             tests/python/test_installer.py \
             tests/python/test_installed_package.py
@@ -524,10 +572,11 @@ jobs:
         with:
           name: ci-evidence-test-install
           path: reports
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}
 
   required-result:
     name: required-result
-    if: always()
+    if: ${{ always() && !cancelled() && !contains(needs.*.result, 'cancelled') }}
     needs: [validate, gate-ci-skills-endpoints, test-install]
     runs-on: ubuntu-latest
     container:
@@ -542,15 +591,26 @@ jobs:
           fetch-depth: 0
           ref: ${{ env.CI_SOURCE_SHA }}
       - *trust_workspace
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        if: always()
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            conda-base-${{ runner.os }}-${{ runner.arch }}-mf26.9.4-2-${{ hashFiles('environment.yml') }}
       - name: Install aggregation tools
         if: always()
         run: |
           apt-get update -qq
           apt-get install -y -qq curl jq
-          mamba env create -f environment.yml
-          printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
-          export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
-          conda run -n ci-skills python -c "import jsonschema, yaml"
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" == "true" ]]; then
+            printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
+            export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
+          else
+            python -m pip install --no-cache-dir -q 'jsonschema>=4.25,<5' 'PyYAML>=6,<7'
+          fi
+          python -c "import jsonschema, yaml"
       - uses: actions/download-artifact@v5
         if: always()
         with:
@@ -652,3 +712,4 @@ jobs:
           path: |
             reports/ci/required-result.json
             reports/smoke/required-result.json
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}

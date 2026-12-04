@@ -52,6 +52,7 @@ SKILL_ROOT: Final = Path(__file__).resolve().parents[1] / "ci-skills"
 runpy.run_path(str(SKILL_ROOT / "bin" / "_bootstrap.py"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from lib.python.core import schema as schema_module
 from lib.python.core.catalog import ROUTED_RESULT_SCHEMA_VERSION
 from lib.python.core.catalog import SCHEMA_VERSION as RESULT_SCHEMA_VERSION
 from lib.python.core.cli_api import response_decoder
@@ -120,7 +121,7 @@ from lib.python.core.runner_scope import (
     ScopePurpose,
     ScopeState,
 )
-from lib.python.core.schema import SpecificationError, validate_specification
+from lib.python.core.schema import SpecificationError, specification_validator
 from lib.python.sys.status import (
     APPLIED,
     BLOCKED,
@@ -1567,23 +1568,29 @@ def _check_image_build_readiness_receipt(
     name: str,
     receipt: JSONObject,
     digest: str,
-    now: datetime,
-    max_age_days: int,
+    review: AcceptanceReview,
 ) -> MutableSequence[str]:
     """Validate one installed Podman readiness result and its API read-backs.
 
     :param name: Receipt file name prefixed to each reported problem.
     :param receipt: Parsed image-build readiness result from the installed command.
     :param digest: Expected functional digest of the candidate runtime and schemas.
-    :param now: Reference time used for receipt freshness.
-    :param max_age_days: Maximum accepted receipt age in whole days.
+    :param review: Current review supplying freshness settings and schema validator.
     :returns: Problems proving a schema, runtime, read-back, or cleanup failure.
     :raises RecursionError: If receipt containers exceed recursive validation limits.
     """  # noqa: DOC502 - Shared validators propagate recursion failures.
-    problems = _check_common(name, receipt, digest, now, max_age_days)
+    problems = _check_common(name, receipt, digest, review.now, review.max_age_days)
     try:
-        validate_specification(receipt, IMAGE_BUILD_READINESS_SCHEMA)
-    except (KeyError, OSError, SchemaError, SpecificationError, TypeError, ValueError):
+        review.validate_receipt_schema(receipt, IMAGE_BUILD_READINESS_SCHEMA)
+    except (
+        KeyError,
+        OSError,
+        SchemaError,
+        SpecificationError,
+        TypeError,
+        ValidationError,
+        ValueError,
+    ):
         problems.append(f"{name}:result_schema_invalid")
         return problems
 
@@ -2334,6 +2341,44 @@ def _resource_identity(receipt: JSONObject) -> Optional[tuple[str, JSONValue]]:
     return None
 
 
+SCHEMA_VALIDATOR_CACHE_MAXSIZE: Final[int] = 64
+
+
+def _schema_directory_signature() -> tuple[Path, tuple[tuple[str, int, int], ...]]:
+    """Snapshot installed schema paths, mtimes, and sizes for cache safety.
+
+    :returns: Schema root directory and ordered stat tuples for every schema file.
+    """
+    root = schema_module.SCHEMA_DIRECTORY
+    entries: list[tuple[str, int, int]] = []
+    for path in sorted(root.rglob("*.schema.json")):
+        stat = path.stat()
+        entries.append(
+            (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
+        )
+    return root, tuple(entries)
+
+
+@lru_cache(maxsize=SCHEMA_VALIDATOR_CACHE_MAXSIZE)
+def _cached_specification_validator(
+    schema_root: Path,
+    directory_signature: tuple[tuple[str, int, int], ...],
+    schema: str,
+) -> Draft202012Validator:
+    """Compile and cache one Draft 2020-12 validator bounded by LRU capacity.
+
+    ``schema_root`` and ``directory_signature`` form the cache key so any edit,
+    addition, deletion, or directory redirection invalidates cached validators.
+
+    :param schema_root: Installed schema root directory path.
+    :param directory_signature: Sorted ``(relpath, mtime_ns, size)`` tuples.
+    :param schema: Relative schema path under ``ci-skills/schemas``.
+    :returns: Compiled Draft 2020-12 validator for ``schema``.
+    """
+    del schema_root, directory_signature
+    return specification_validator(schema)
+
+
 class AcceptanceReview:
     """Evaluate setup, operation, and repeated-readback receipts in declared order."""
 
@@ -2381,6 +2426,28 @@ class AcceptanceReview:
             prefix="ci-skills-acceptance-snapshots-"
         )
         weakref.finalize(self, self._snapshot_tmpdir.cleanup)
+
+    def validate_receipt_schema(self, receipt: JSONObject, schema: str) -> None:
+        """Validate one receipt against a bounded cached JSON Schema validator.
+
+        Reuses a compiled validator across receipts and reviews whenever the
+        installed schema directory signature is unchanged, and wraps raw
+        ``ValidationError`` into sanitized ``SpecificationError`` matching
+        ``lib.python.core.schema.validate_specification``.
+
+        :param receipt: Receipt mapping to validate against the schema.
+        :param schema: Relative schema path under ``ci-skills/schemas``.
+        :raises SpecificationError: If the receipt violates the installed schema.
+        """
+        root, signature = _schema_directory_signature()
+        validator = _cached_specification_validator(root, signature, schema)
+        try:
+            validator.validate(receipt)
+        except ValidationError as exc:
+            location = ".".join(str(part) for part in exc.path) or "document"
+            raise SpecificationError(
+                f"invalid_specification:{location}:{exc.validator}"
+            ) from None
 
     def close(self) -> None:
         """Release temporary source snapshot directories allocated during review."""
@@ -3245,13 +3312,16 @@ def _check_targeted_receipt(
             *(f"{name}:{reason}" for reason in _check_source_revision(receipt)),
         ]
     if kind == "image_build_readiness" and operation == "probe":
-        return [*_check_image_build_readiness_receipt(*arguments), *carry_problems]
+        return [
+            *_check_image_build_readiness_receipt(name, receipt, digest, review),
+            *carry_problems,
+        ]
     problems = _check_common(*arguments)
     problems.extend(carry_problems)
     problems.extend(f"{name}:{item}" for item in _check_source_revision(receipt))
     try:
         if kind == "image_build_readiness" and operation == "chain":
-            validate_specification(receipt, IMAGE_BUILD_READINESS_SCHEMA)
+            review.validate_receipt_schema(receipt, IMAGE_BUILD_READINESS_SCHEMA)
             problems.extend(_check_chain_delivery(name, receipt))
             cleanup = _mapping(receipt.get("cleanup"))
             if cleanup.get("status") != PASS or cleanup.get("failures") != []:
@@ -3271,7 +3341,9 @@ def _check_targeted_receipt(
                 f"{name}:{problem}" for problem in check_agent_receipt(receipt)
             )
         elif kind == "ocp_node_onboard" and operation == "verify":
-            validate_specification(receipt, "results/ocp-node-onboard.schema.json")
+            review.validate_receipt_schema(
+                receipt, "results/ocp-node-onboard.schema.json"
+            )
             problems.extend(_check_ocp_verify_readback(name, receipt))
         elif kind in GITLAB_RECEIPT_KINDS:
             context = _gitlab_context(
@@ -3301,16 +3373,18 @@ def _check_targeted_receipt(
             )
             operation_key = _operation_key(receipt)
             if kind == "gitlab_branch_protection":
-                validate_specification(
+                review.validate_receipt_schema(
                     receipt, "results/gitlab-branch-protection.schema.json"
                 )
             elif kind == VARIABLE_KIND:
-                validate_specification(receipt, VARIABLE_RESULT_SCHEMA)
+                review.validate_receipt_schema(receipt, VARIABLE_RESULT_SCHEMA)
             elif (
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
             ):
-                validate_specification(receipt, "results/gitlab-action.schema.json")
+                review.validate_receipt_schema(
+                    receipt, "results/gitlab-action.schema.json"
+                )
             if kind in {"gitlab_repository", "gitlab_merge_request"}:
                 supported = (
                     {"commit"} if kind == "gitlab_repository" else {"create", "update"}
@@ -3323,7 +3397,15 @@ def _check_targeted_receipt(
                 problems.append(f"{name}:setup_context_incomplete")
         else:
             problems.append(f"{name}:receipt_not_declared")
-    except (KeyError, OSError, SchemaError, SpecificationError, TypeError, ValueError):
+    except (
+        KeyError,
+        OSError,
+        SchemaError,
+        SpecificationError,
+        TypeError,
+        ValidationError,
+        ValueError,
+    ):
         problems.append(f"{name}:result_schema_invalid")
     return problems
 
