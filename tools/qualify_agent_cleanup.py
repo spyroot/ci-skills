@@ -62,6 +62,7 @@ from skillkit.installed_copy import (
 OBSERVE: Final = "observe"
 ATTACH: Final = "attach"
 SKILL_OPTION: Final = "--skill"
+SKILL_DISCOVERY_ADD_HELP: Final = False
 BINDING_OPTION: Final = "--binding"
 DEFAULT_TIMEOUT: Final = 300
 STATUS_FIELD: Final = "status"
@@ -161,7 +162,7 @@ def build_parser(
         before a copy is bound, for ``--help``.
     :returns: Parser for ``observe`` and ``attach``.
     """
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     observe = commands.add_parser(OBSERVE, help="read one cleanup stage")
     attach = commands.add_parser(ATTACH, help="attach the record to the repeat receipt")
@@ -201,7 +202,7 @@ def build_parser(
 
 
 def _read(path: str) -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_bytes().decode())
 
 
 def _output_exists_error(path: str) -> AgentCleanupError:
@@ -286,7 +287,10 @@ def observe(
 
 
 def _skill(argv: Sequence[str]) -> Optional[Path]:
-    known = argparse.ArgumentParser(add_help=False)
+    known = argparse.ArgumentParser(
+        # False and None both disable help during skill discovery.
+        add_help=SKILL_DISCOVERY_ADD_HELP,  # pragma: no mutate
+    )
     known.add_argument(SKILL_OPTION)
     value = known.parse_known_args(argv)[0].skill
     return None if value is None else Path(value).resolve()

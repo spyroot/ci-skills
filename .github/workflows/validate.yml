@@ -222,7 +222,8 @@ jobs:
             ci-skills/bin/gitlab_runner_manager.py \
             tools/check_live_acceptance.py \
             tools/mutation_cache.py \
-            tools/skillkit/mutation_cache.py
+            tools/skillkit/mutation_cache.py \
+            tools/skillkit/mutation_scope.py
           pydoclint --style=sphinx --skip-checking-short-docstrings=False \
             --arg-type-hints-in-docstring=False --check-return-types=False \
             --allow-init-docstring=True \
@@ -574,10 +575,179 @@ jobs:
           path: reports
           retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}
 
+  mutation-focused:
+    name: mutation-focused
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: *ci_runner_image
+    steps:
+      - name: Install git for checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ env.CI_SOURCE_SHA }}
+      - *trust_workspace
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            conda-base-${{ runner.os }}-${{ runner.arch }}-mf26.9.4-2-${{ hashFiles('environment.yml') }}
+      - name: Create the declared Conda environment
+        id: tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq jq
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" != "true" ]]; then
+            mamba env create -f environment.yml
+          fi
+          printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
+          export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
+          conda run -n ci-skills python -c "import jsonschema, mutmut, pytest, xdist, yaml"
+          conda run -n ci-skills mutmut --version
+      - name: Restore closure-keyed mutation cache
+        id: mutation_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/mutation
+          key: >-
+            ${{ format('mut-{0}-{1}-{2}-{3}-{4}',
+            runner.os, runner.arch,
+            hashFiles('environment.yml', 'pyproject.toml'),
+            github.run_id, github.run_attempt) }}
+          restore-keys: |
+            mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('environment.yml', 'pyproject.toml') }}-
+      - name: Resolve focused mutation scope and discover mutants
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mkdir -p reports/raw .cache/mutation
+          base_sha="$BASE_SHA"
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+            base_sha="$(git rev-parse HEAD^)"
+          fi
+          [[ "$(git rev-parse HEAD)" == "$CI_SOURCE_SHA" ]]
+          python tools/classify_changed_paths.py --root . --base "$base_sha" \
+            --head "$CI_SOURCE_SHA" --json >reports/raw/mutation-changes.json
+          workspace="$(mktemp -d "$RUNNER_TEMP/focused-mutation.XXXXXX")"
+          git archive "$CI_SOURCE_SHA" | tar -x -C "$workspace"
+          printf 'FOCUSED_WORKSPACE=%s\n' "$workspace" >>"$GITHUB_ENV"
+          python tools/skillkit/mutation_scope.py prepare \
+            --changes reports/raw/mutation-changes.json \
+            --workspace "$workspace" \
+            --cache-dir .cache/mutation \
+            | tee reports/raw/mutation-scope.json
+      - name: Verify the focused baseline
+        id: baseline
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq '{applicable, reason}' reports/raw/mutation-scope.json >reports/raw/mutation-baseline.json
+            exit 0
+          fi
+          jq -er '.baseline_tests[]' reports/raw/mutation-scope.json >reports/raw/mutation-tests.txt
+          mapfile -t tests <reports/raw/mutation-tests.txt
+          python -W error -m pytest -n auto -q \
+            --junitxml=reports/raw/mutation-baseline.xml "${tests[@]}"
+      - name: Run and verify focused mutations
+        id: mutation
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq '{applicable, reason}' reports/raw/mutation-scope.json >reports/raw/mutation-result.json
+            exit 0
+          fi
+          if jq -e '.all_cached == true and (.uncached_targets | length == 0)
+              and (.cached_targets | length > 0)
+              and ((.cached_targets | sort) == (.selected_targets | sort))' \
+              reports/raw/mutation-scope.json >/dev/null; then
+            printf 'All focused mutation targets matched verified closure-keyed cache proofs.\n'
+            jq '{passed: true, all_cached: true, cached_targets,
+                 mutants_by_target: {}, statuses: {cached: (.cached_targets | length)}}' \
+              reports/raw/mutation-scope.json | tee reports/raw/mutation-result.json
+            exit 0
+          fi
+          (
+            cd "$FOCUSED_WORKSPACE"
+            mutmut run >"$GITHUB_WORKSPACE/reports/raw/mutation-run.txt" 2>&1 || {
+              tail -80 "$GITHUB_WORKSPACE/reports/raw/mutation-run.txt"
+              exit 1
+            }
+            mutmut results --all true >"$GITHUB_WORKSPACE/reports/raw/mutation-results.txt"
+          )
+          python tools/skillkit/mutation_scope.py verify \
+            --scope reports/raw/mutation-scope.json \
+            --results reports/raw/mutation-results.txt \
+            --cache-dir .cache/mutation \
+            | tee reports/raw/mutation-result.json
+          if jq -e '(.recorded_targets | length) > 0' reports/raw/mutation-result.json >/dev/null; then
+            printf 'cache_updated=true\n' >>"$GITHUB_OUTPUT"
+          fi
+      - name: Save closure-keyed mutation cache
+        if: steps.mutation.outcome == 'success' && steps.mutation.outputs.cache_updated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/mutation
+          key: >-
+            ${{ format('mut-{0}-{1}-{2}-{3}-{4}',
+            runner.os, runner.arch,
+            hashFiles('environment.yml', 'pyproject.toml'),
+            github.run_id, github.run_attempt) }}
+      - name: Verify focused evidence is complete
+        id: evidence
+        run: |
+          if jq -e '.applicable == false' reports/raw/mutation-scope.json >/dev/null; then
+            jq -e '.applicable == false and (.reason | length > 0)' reports/raw/mutation-baseline.json
+            jq -e '.applicable == false and (.reason | length > 0)' reports/raw/mutation-result.json
+          else
+            test -s reports/raw/mutation-baseline.xml
+            jq -e '.passed == true' reports/raw/mutation-result.json
+          fi
+      - name: Emit focused mutation evidence
+        if: always()
+        env:
+          STEP_RESULTS: >-
+            {"tools":"${{ steps.tools.outcome }}","scope":"${{ steps.scope.outcome }}",
+            "baseline":"${{ steps.baseline.outcome }}","mutation":"${{ steps.mutation.outcome }}",
+            "evidence":"${{ steps.evidence.outcome }}"}
+        run: |
+          runner_digest=${CI_RUNNER_IMAGE##*@}
+          junit=()
+          if [[ -f reports/raw/mutation-baseline.xml ]]; then
+            junit+=(--junit reports/raw/mutation-baseline.xml)
+          fi
+          python tools/ci_required_result.py emit \
+            --inventory inventory/ci/smoke-tests.yaml \
+            --binding standards-binding.yaml \
+            --job mutation-focused \
+            --commit "$CI_SOURCE_SHA" \
+            --pipeline-id "$GITHUB_RUN_ID" \
+            --runner-digest "$runner_digest" \
+            --step-results "$STEP_RESULTS" \
+            "${junit[@]}" \
+            --output-dir reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-evidence-mutation-focused
+          path: reports
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}
+      - uses: actions/upload-artifact@v4
+        if: failure() && env.FOCUSED_WORKSPACE != ''
+        with:
+          name: mutation-focused-diagnostics
+          path: ${{ env.FOCUSED_WORKSPACE }}/mutants
+          if-no-files-found: ignore
+          retention-days: 7
   required-result:
     name: required-result
     if: ${{ always() && !cancelled() && !contains(needs.*.result, 'cancelled') }}
-    needs: [validate, gate-ci-skills-endpoints, test-install]
+    needs: [validate, gate-ci-skills-endpoints, test-install, mutation-focused]
     runs-on: ubuntu-latest
     container:
       image: *ci_runner_image

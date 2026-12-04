@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from enum import IntEnum
+from threading import Barrier
 from types import SimpleNamespace
 from typing import Final
 from unittest.mock import Mock, create_autospec
@@ -13,6 +14,7 @@ import test_gitlab_agent_recovery as RECOVERY_TEST
 from conftest import import_script_module
 
 ABSENCE = import_script_module("lib.python.core.gitlab.cluster_agent.absence")
+API = import_script_module("lib.python.core.cli_api")
 PROVIDER = import_script_module("lib.python.core.gitlab.cluster_agent.provider")
 SELECTION = RECOVERY_TEST.SELECTION
 KUBERNETES = RECOVERY_TEST.KUBERNETES
@@ -45,21 +47,30 @@ def logical_absence(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     kube = create_autospec(KUBERNETES.KubernetesService, instance=True)
     kube.command.return_value = EMPTY
     cluster = Mock(return_value=CLUSTER_UID)
-    monkeypatch.setattr(ABSENCE, "AgentProvider", Mock(return_value=provider))
+    provider_factory = Mock(return_value=provider)
+    monkeypatch.setattr(ABSENCE, "AgentProvider", provider_factory)
     monkeypatch.setattr(ABSENCE, "read_agent_cluster_uid", cluster)
     trace = Mock()
     trace.attach_mock(provider, "provider")
     trace.attach_mock(kube.command, "kubectl")
     trace.attach_mock(cluster, "cluster")
     return SimpleNamespace(
-        gitlab=gitlab, kube=kube, provider=provider, cluster=cluster, trace=trace
+        gitlab=gitlab,
+        kube=kube,
+        provider=provider,
+        provider_factory=provider_factory,
+        cluster=cluster,
+        trace=trace,
     )
 
 
-def _verify(case: SimpleNamespace) -> ABSENCE.LogicalAgentAbsence:
-    """Repeat the same logical selection without relying on an old record."""
+def _verify(
+    case: SimpleNamespace, *, parallel: bool | None = None
+) -> ABSENCE.LogicalAgentAbsence:
+    """Exercise the public sequential default unless a mode is selected."""
+    options = {} if parallel is None else {"parallel": parallel}
     return ABSENCE.verify_agent_logical_absence(
-        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT
+        case.gitlab, case.kube, SELECTED, timeout=TIMEOUT, **options
     )
 
 
@@ -129,15 +140,20 @@ CHART_PRESENT: Final = "agent_absence_chart_markers_present"
 READ_UNCONFIRMED: Final = "agent_absence_kubernetes_read_unconfirmed"
 
 
+@pytest.mark.parametrize("parallel", (False, True))
 def test_logical_absence_checks_all_exact_markers_without_writes(
     logical_absence: SimpleNamespace,
+    parallel: bool,
 ) -> None:
     """Prove the logical names and run selectors with only native metadata reads."""
     case = logical_absence
     case.kube.command.side_effect = NO_MARKERS
 
-    assert _verify(case) == ABSENCE.LogicalAgentAbsence(PROJECT, RELEASE, CLUSTER_UID)
+    assert _verify(case, parallel=parallel) == ABSENCE.LogicalAgentAbsence(
+        PROJECT, RELEASE, CLUSTER_UID
+    )
 
+    case.provider_factory.assert_called_once_with(case.gitlab)
     case.provider.project.assert_called_once_with()
     case.provider.find_agent.assert_called_once_with(SELECTED.agent_name)
     case.cluster.assert_called_once_with(case.kube)
@@ -147,18 +163,19 @@ def test_logical_absence_checks_all_exact_markers_without_writes(
         *(("kubectl",) * len(COMMANDS)),
         "cluster",
     ]
-    for observed, (kinds, flag, selector) in zip(
-        case.kube.command.call_args_list, COMMANDS, strict=True
-    ):
-        assert observed.args == (
-            "get",
-            kinds,
-            ALL_NAMESPACES,
-            flag,
-            selector,
-            "-o",
-            "name",
-        )
+    expected_commands = {
+        ("get", kinds, ALL_NAMESPACES, flag, selector, "-o", "name")
+        for kinds, flag, selector in COMMANDS
+    }
+    observed_commands = [observed.args for observed in case.kube.command.call_args_list]
+    assert len(observed_commands) == len(expected_commands)
+    assert set(observed_commands) == expected_commands
+    if not parallel:
+        assert observed_commands == [
+            ("get", kinds, ALL_NAMESPACES, flag, selector, "-o", "name")
+            for kinds, flag, selector in COMMANDS
+        ]
+    for observed in case.kube.command.call_args_list:
         assert 0 < observed.kwargs["timeout"] <= TIMEOUT
     _assert_read_only(case)
 
@@ -248,4 +265,155 @@ def test_logical_absence_rejects_one_changed_observation_without_writes(
     if probe == Probe.PROJECT:
         case.provider.find_agent.assert_not_called()
     case.cluster.assert_not_called()
+    _assert_read_only(case)
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    (0, -1, float("nan"), float("inf"), float("-inf")),
+    ids=("zero", "negative", "nan", "positive-infinity", "negative-infinity"),
+)
+def test_logical_absence_rejects_invalid_budget_before_native_reads(
+    logical_absence: SimpleNamespace, timeout: float
+) -> None:
+    """An unusable budget cannot start provider or Kubernetes proof."""
+    case = logical_absence
+
+    with pytest.raises(KUBERNETES.KubernetesError, match="^agent_absence_timeout$"):
+        ABSENCE.verify_agent_logical_absence(
+            case.gitlab, case.kube, SELECTED, timeout=timeout
+        )
+
+    assert case.trace.mock_calls == []
+    _assert_read_only(case)
+
+
+@pytest.mark.parametrize("changed", ("release", "target-project"))
+def test_logical_absence_rejects_changed_selection_before_native_reads(
+    logical_absence: SimpleNamespace, changed: str
+) -> None:
+    """Only the selected project and derived release may supply absence proof."""
+    case = logical_absence
+    selection = SELECTED
+    if changed == "release":
+        selection = replace(SELECTED, release="different-release")
+        reason = "agent_absence_release_selector_mismatch"
+    else:
+        case.gitlab.target_id = PROJECT.id + 1
+        reason = PROJECT_MISMATCH
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+        ABSENCE.verify_agent_logical_absence(
+            case.gitlab, case.kube, selection, timeout=TIMEOUT
+        )
+
+    assert case.trace.mock_calls == []
+    _assert_read_only(case)
+
+
+@pytest.mark.parametrize(
+    ("probe", "reason"),
+    (
+        (Probe.RUN, RUN_PRESENT),
+        (Probe.OPERATION, RUN_PRESENT),
+        (Probe.HELM_SELECTOR, RELEASE_PRESENT),
+        (Probe.HELM_NAME, RELEASE_PRESENT),
+        (Probe.CREDENTIAL_NAME, RUN_PRESENT),
+        (Probe.JOURNAL_NAME, RUN_PRESENT),
+        (Probe.CHART_SELECTOR, CHART_PRESENT),
+    ),
+)
+def test_parallel_absence_propagates_each_marker_failure(
+    logical_absence: SimpleNamespace, probe: Probe, reason: str
+) -> None:
+    """A failed worker cannot produce a successful empty-scope proof."""
+    case = logical_absence
+    kinds, flag, selector = COMMANDS[probe]
+    failing = ("get", kinds, ALL_NAMESPACES, flag, selector, "-o", "name")
+
+    def read(*arguments: str, **_kwargs: object) -> RUNTIME.CommandResult:
+        if arguments == failing:
+            return replace(EMPTY, stdout="remaining-object")
+        return EMPTY
+
+    case.kube.command.side_effect = read
+
+    with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
+        _verify(case, parallel=True)
+
+    assert case.kube.command.call_count == len(COMMANDS)
+    case.cluster.assert_not_called()
+    _assert_read_only(case)
+
+
+def test_parallel_absence_overlaps_independent_native_reads(
+    logical_absence: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fresh-connect metadata reads must progress while another read is pending."""
+    case = logical_absence
+    first_batch = set(COMMANDS[:3])
+    ready = Barrier(3, timeout=5)
+    executor = Mock(wraps=ABSENCE.ThreadPoolExecutor)
+    monkeypatch.setattr(ABSENCE, "ThreadPoolExecutor", executor)
+
+    def read(*arguments: str, **_kwargs: object) -> RUNTIME.CommandResult:
+        if (arguments[1], arguments[3], arguments[4]) in first_batch:
+            ready.wait()
+        return EMPTY
+
+    case.kube.command.side_effect = read
+
+    assert _verify(case, parallel=True) == ABSENCE.LogicalAgentAbsence(
+        PROJECT, RELEASE, CLUSTER_UID
+    )
+    executor.assert_called_once_with(max_workers=3)
+    assert case.kube.command.call_count == len(COMMANDS)
+    case.cluster.assert_called_once_with(case.kube)
+    _assert_read_only(case)
+
+
+def test_logical_absence_stops_when_provider_reads_exhaust_the_shared_deadline(
+    logical_absence: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late provider response cannot reset the Kubernetes proof budget."""
+    case = logical_absence
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(ABSENCE.time, "monotonic", lambda: clock.now)
+
+    def project() -> PROVIDER.AgentProject:
+        clock.now = TIMEOUT
+        return PROJECT
+
+    case.provider.project.side_effect = project
+
+    with pytest.raises(API.APIError, match="^request_deadline_exceeded$"):
+        _verify(case)
+
+    case.provider.find_agent.assert_not_called()
+    case.kube.command.assert_not_called()
+    case.cluster.assert_not_called()
+    _assert_read_only(case)
+
+
+def test_absence_accepts_one_second_budget_and_defaults_to_serial_reads(
+    logical_absence: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Honor the positive timeout boundary and use the bound monotonic clock."""
+    case = logical_absence
+    monkeypatch.setattr(ABSENCE.time, "monotonic", lambda: 100.0)
+    factory = Mock(return_value=case.provider)
+    executor = Mock(wraps=ABSENCE.ThreadPoolExecutor)
+    monkeypatch.setattr(ABSENCE, "AgentProvider", factory)
+    monkeypatch.setattr(ABSENCE, "ThreadPoolExecutor", executor)
+
+    assert ABSENCE.verify_agent_logical_absence(
+        case.gitlab, case.kube, SELECTED, timeout=1
+    ) == ABSENCE.LogicalAgentAbsence(PROJECT, RELEASE, CLUSTER_UID)
+
+    factory.assert_called_once_with(case.gitlab)
+    executor.assert_not_called()
+    assert len(case.kube.command.call_args_list) == len(COMMANDS)
+    assert all(item.kwargs["timeout"] == 1 for item in case.kube.command.call_args_list)
+    case.cluster.assert_called_once_with(case.kube)
     _assert_read_only(case)

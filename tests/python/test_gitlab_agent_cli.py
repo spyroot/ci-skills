@@ -8,15 +8,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Final
+from unittest.mock import Mock
 
 import pytest
-from conftest import import_script_module, parse_json_output, run_script
+from conftest import FIXTURE_GITLAB, import_script_module, parse_json_output, run_script
 from jsonschema import Draft202012Validator
 from test_propositions import COMMAND_CONTRACT_SCHEMA
 
 CLI = import_script_module("lib.python.core.gitlab.cluster_agent.cli")
 CATALOG = import_script_module("lib.python.core.catalog")
 MODES = import_script_module("lib.python.core.action_modes")
+ENDPOINTS = import_script_module("lib.python.core.endpoints")
 BINDING = import_script_module("lib.python.core.project_binding")
 IDENTITY = import_script_module("lib.python.core.runner_identity")
 SCHEMA = import_script_module("lib.python.core.schema")
@@ -127,6 +129,18 @@ def test_agent_parser_and_manifest_expose_the_catalog_contract() -> None:
 
     assert options == set(contract["options"]) == set(manifest["options"])
     assert set(action.choices) == set(contract["subcommands"])
+    assert parser.prog == CLI.COMMAND
+    assert parser.description == contract["purpose"]
+    command_options = CATALOG.COMMANDS[CLI.COMMAND]["options"]
+    for flag in set(command_options) - set(CATALOG.UNIVERSAL_OPTIONS):
+        option = next(
+            action for action in parser._actions if flag in action.option_strings
+        )
+        assert option.help == command_options[flag]
+    timeout = next(
+        action for action in parser._actions if TIMEOUT_ARG in action.option_strings
+    )
+    assert timeout.metavar == "SECONDS"
 
 
 @pytest.fixture(scope="module")
@@ -326,12 +340,105 @@ def test_agent_entrypoint_emits_schema_valid_offline_json(
     assert code == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == CLI.DRY_RUN
+    assert result["kind"] == CLI.KIND
+    assert result["schema_version"] == CATALOG.ROUTED_RESULT_SCHEMA_VERSION
+    assert result["target"] == FIXTURE_GITLAB["url"]
+    assert result["operation"] == CONNECT
+    assert result["plan_digest"] is None
     assert result["mutated"] is False
-    assert result["records"] == result["errors"] == result["cleanup"]["failures"] == []
+    assert result["records"] == result["errors"] == []
+    assert result["cleanup"] == {"status": PASS_STATUS, "failures": []}
     assert result["filters"]["project"] == PROJECT
     assert result["filters"]["project_name"] == PROJECT_NAME
+    assert result["routing"] == {
+        ENDPOINTS.GITLAB_AUTHORITY: ENDPOINTS.GITLAB_PRIVATE_TABLE,
+        ENDPOINTS.KUBERNETES_AUTHORITY: ENDPOINTS.KUBERNETES_AUTHORITY,
+        "harbor": None,
+        "selected_by": "default",
+    }
     assert result["target_source"] == f"env:{BINDING.TARGET_ENV}"
     assert str(target_file) not in json.dumps(result)
+
+
+def test_offline_agent_preserves_explicit_target_and_routing(
+    target_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pass explicit project binding and instance selection into offline resolution."""
+    selection = CLI.GitLabSelection(ENDPOINTS.GITLAB_PRIVATE_SELECTOR, None)
+    path = str(target_file)
+    selected = CLI.resolve_agent_target(path, None, PROJECT, selection, dry_run=True)
+    resolver = Mock(return_value=selected)
+    monkeypatch.setattr(CLI, "resolve_agent_target", resolver)
+    args = CLI.build_parser().parse_args(
+        [
+            CONNECT,
+            "--binding",
+            "consumer.toml",
+            PROJECT_ARG,
+            PROJECT,
+            ENDPOINTS.GITLAB_TARGET_OPTION,
+            ENDPOINTS.GITLAB_PRIVATE_SELECTOR,
+        ]
+    )
+    args.target = path
+    result = CLI.offline_result(args)
+
+    resolver.assert_called_once_with(
+        path, "consumer.toml", PROJECT, selection, dry_run=True
+    )
+    assert result["schema_version"] == CLI.ROUTED_RESULT_SCHEMA_VERSION
+    assert selected.target.routing is not None
+    assert result["routing"] == selected.target.routing.as_dict()
+
+
+def test_agent_dry_run_selects_binding_without_executing_credential_source(
+    target_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Carry offline mode through explicit binding and GitLab routing."""
+    monkeypatch.setenv(BINDING.TARGET_ENV, str(target_file.with_name("unused.toml")))
+    executable = target_file.with_name("unit-kubeconfig-source")
+    executable.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    executable.chmod(0o700)
+    binding = target_file.with_name("binding.toml")
+    binding.write_text(
+        'schema_version = "1.0"\n'
+        f"target = {json.dumps(target_file.name)}\n"
+        f"[[{ENDPOINTS.KUBERNETES_AUTHORITY}.sources]]\n"
+        'kind = "command"\n'
+        f"argv = [{json.dumps(str(executable))}]\n",
+        encoding="utf-8",
+    )
+    execute = Mock(
+        side_effect=AssertionError("offline mode executed credential source")
+    )
+    monkeypatch.setattr(BINDING, "run_command_tail", execute)
+
+    code = CLI.main(
+        _argv(
+            CONNECT,
+            {
+                DRY_RUN_ARG: None,
+                JSON_ARG: None,
+                PROJECT_ARG: PROJECT,
+                "--binding": str(binding),
+                ENDPOINTS.GITLAB_TARGET_OPTION: ENDPOINTS.GITLAB_PRIVATE_SELECTOR,
+            },
+        )
+    )
+
+    assert code == 0
+    result = json.loads(capsys.readouterr().out)
+    expected_selector = (
+        f"argv:{ENDPOINTS.GITLAB_TARGET_OPTION}={ENDPOINTS.GITLAB_PRIVATE_SELECTOR}"
+    )
+    assert result["status"] == CLI.DRY_RUN
+    assert result["routing"]["selected_by"] == expected_selector
+    assert result["target_source"] == f"binding;{expected_selector}"
+    assert result["filters"]["project"] == PROJECT
+    execute.assert_not_called()
 
 
 def _help_and_contract(command: str) -> tuple[str, Mapping[str, object]]:
@@ -382,43 +489,155 @@ def test_command_without_catalog_credentials_has_no_credentials_block() -> None:
     assert CREDENTIALS_FIELD not in contract
 
 
-def test_live_verify_hands_the_installed_producers_to_the_workflow(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("invocation", (VERIFY, CONFIRMED))
+def test_live_agent_binds_the_selected_project_and_one_command_deadline(
+    invocation: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify trusts the installed kit, in read mode, for the selected run and job."""
-    observed: dict[str, object] = {}
+    """Carry verified inputs into the selected workflow and emit its result."""
+    operation, arguments, mode = BASELINE[invocation]
+    flags = dict(arguments)
+    flags.pop(RECEIPT_ARG)
+    flags.update(
+        {
+            PROJECT_ARG: PROJECT_SELECTOR,
+            TIMEOUT_ARG: "23",
+            ENDPOINTS.GITLAB_TARGET_OPTION: ENDPOINTS.GITLAB_PRIVATE_SELECTOR,
+            "--binding": "selected.toml",
+            "--revision": "c" * 40,
+            JSON_ARG: None,
+        }
+    )
+    selected = SimpleNamespace(project=PROJECT)
     authorities = object()
     outcome = object()
+    producers = dict(CI_ACCESS.staged_producers())
+    resolve = Mock(return_value=selected)
+    observe = Mock(return_value=authorities)
+    workflow = Mock(return_value=outcome)
+    display = {"kind": CLI.KIND, "status": PASS_STATUS, "operation": operation}
+    render = Mock(return_value=display)
+    stage = Mock(return_value=producers)
 
-    def workflow(*args: object, **kwargs: object) -> object:
-        """Record what the command hands to the shared Agent workflow."""
-        observed.update(args=args, kwargs=kwargs)
-        return outcome
-
-    monkeypatch.setattr(
-        CLI,
-        "resolve_agent_target",
-        lambda *_args, **_kwargs: SimpleNamespace(project=PROJECT),
-    )
-    monkeypatch.setattr(CLI, "observe_authorities", lambda *_a, **_k: authorities)
+    parser = CLI.build_parser()
+    target_override = "fixture-target.toml" if invocation == CONFIRMED else None
+    parser.set_defaults(target=target_override)
+    monkeypatch.setattr(CLI, "build_parser", lambda: parser)
+    monkeypatch.setattr(CLI, "staged_producers", stage)
+    monkeypatch.setattr(CLI, "resolve_agent_target", resolve)
+    monkeypatch.setattr(CLI, "observe_authorities", observe)
     monkeypatch.setattr(CLI, "run_agent_workflow", workflow)
-    monkeypatch.setattr(
-        CLI,
-        "agent_result",
-        lambda *args: {"kind": CLI.KIND, "status": PASS_STATUS, "inputs": len(args)},
-    )
+    monkeypatch.setattr(CLI, "agent_result", render)
 
-    code = CLI.main(
-        _argv(VERIFY, {PROJECT_ARG: PROJECT, RUN_ARG: RUN_ID, JOB_ARG: JOB_URL})
-        + [JSON_ARG]
-    )
+    before = CLI.time.monotonic()
+    code = CLI.main(_argv(operation, flags))
+    after = CLI.time.monotonic()
 
     assert code == 0
-    assert json.loads(capsys.readouterr().out)["status"] == PASS_STATUS
-    assert observed["args"][0] is authorities
-    assert observed["args"][1]["job_url"] == JOB_URL
-    assert observed["args"][2] == MODES.ActionMode.READ
-    assert dict(observed["kwargs"]["producers"]) == dict(CI_ACCESS.staged_producers())
+    assert json.loads(capsys.readouterr().out) == display
+    resolve.assert_called_once_with(
+        target_override,
+        flags["--binding"],
+        PROJECT_SELECTOR,
+        CLI.GitLabSelection(selector=ENDPOINTS.GITLAB_PRIVATE_SELECTOR),
+        dry_run=False,
+    )
+    deadline = observe.call_args.kwargs["deadline"]
+    assert before + 23 <= deadline.expires_at <= after + 23
+    observe.assert_called_once_with(
+        selected, revision=flags["--revision"], deadline=deadline
+    )
+    intent = {
+        "operation": operation,
+        "project": PROJECT,
+        "project_name": PROJECT_NAME if PROJECT_NAME_ARG in flags else None,
+        "agent_name": flags.get(AGENT_NAME_ARG),
+        "namespace": flags.get(NAMESPACE_ARG),
+        "run_id": flags.get(RUN_ARG),
+        "job_url": flags.get(JOB_ARG),
+    }
+    if invocation == VERIFY:
+        stage.assert_called_once_with()
+    else:
+        stage.assert_not_called()
+    workflow.assert_called_once_with(
+        authorities,
+        intent,
+        mode,
+        deadline=deadline,
+        confirmation=flags.get(CONFIRM_ARG),
+        producers=producers if invocation == VERIFY else None,
+    )
+    render.assert_called_once_with(authorities, intent, outcome)
+
+
+def test_agent_describe_works_without_an_operation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Return discovery before binding a project or an operation."""
+    provider = Mock(side_effect=AssertionError("provider target resolved"))
+    monkeypatch.setattr(CLI, "resolve_agent_target", provider)
+
+    assert CLI.main([DESCRIBE_ARG]) == 0
+
+    contract = json.loads(capsys.readouterr().out)
+    Draft202012Validator(COMMAND_CONTRACT_SCHEMA).validate(contract)
+    assert contract == CATALOG.describe(CLI.COMMAND)
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("operation", "limit", "timeout", "expected"),
+    (
+        (None, "420", None, "agent_operation_required"),
+        (CONNECT, "420", None, None),
+        (CONNECT, "1", None, None),
+        (CONNECT, str(2 * MODES.MAX_ACTION_TIMEOUT), None, None),
+        (CONNECT, "420", "421", MODES.TIMEOUT_OUT_OF_RANGE),
+        (
+            CONNECT,
+            "0",
+            "1",
+            "CI_SKILLS_AGENT_TIMEOUT_SECONDS must be a positive integer in seconds",
+        ),
+        (
+            CONNECT,
+            "invalid",
+            "1",
+            "CI_SKILLS_AGENT_TIMEOUT_SECONDS must be a positive integer in seconds",
+        ),
+    ),
+    ids=(
+        "missing-operation",
+        "configured-limit",
+        "minimum-positive-limit",
+        "above-stock-limit",
+        "over-limit",
+        "zero-limit",
+        "invalid-limit",
+    ),
+)
+def test_agent_validates_configured_timeout_before_resolving_the_project(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str | None,
+    limit: str,
+    timeout: str | None,
+    expected: str | None,
+) -> None:
+    """Check the configured default, maximum, and reported refusal reasons."""
+    monkeypatch.setenv(CATALOG.AGENT_TIMEOUT_ENV, limit)
+    invocation = [operation] if operation else []
+    if timeout is not None:
+        invocation.extend((TIMEOUT_ARG, timeout))
+    args = CLI.build_parser().parse_args(invocation)
+
+    if expected is None:
+        assert args.timeout == int(limit)
+        assert CLI.execution_mode(args) is MODES.ActionMode.OFFLINE
+    else:
+        with pytest.raises(ValueError, match=f"^{expected}$"):
+            CLI.execution_mode(args)
 
 
 def test_live_verify_without_the_installed_kit_stops_before_provider_reads(
@@ -445,4 +664,5 @@ def test_live_verify_without_the_installed_kit_stops_before_provider_reads(
     report = json.loads(capsys.readouterr().out)
     assert code == 2
     assert report["status"] == BLOCKED_STATUS
-    assert [error["reason"] for error in report["errors"]] == [UNAVAILABLE_KIT]
+    assert report["kind"] == CLI.KIND
+    assert report["errors"] == [{"source": "operation", "reason": UNAVAILABLE_KIT}]

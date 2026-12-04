@@ -7,8 +7,10 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -31,6 +33,9 @@ if TYPE_CHECKING:
     from lib.python.core.json_types import JSONObject
 
 WORKFLOW: Final = REPO_ROOT / ".github" / "workflows" / "validate.yml"
+SMOKE_INVENTORY: Final = REPO_ROOT / "inventory" / "ci" / "smoke-tests.yaml"
+FOCUSED_JOB: Final = "mutation-focused"
+FOCUSED_STEPS: Final = frozenset({"tools", "scope", "baseline", "mutation", "evidence"})
 ACCEPTANCE: Final = load_module(
     "workflow_policy_check_live_acceptance",
     REPO_ROOT / "tools" / "check_live_acceptance.py",
@@ -79,6 +84,65 @@ def test_validate_workflow_runs_required_static_policy_gates() -> None:
         if "ci_required_result.py emit" in str(item.get("run", ""))
     )
     assert "steps.static.outcome" in evidence["env"]["STEP_RESULTS"]
+
+
+def test_focused_mutation_supplies_required_exact_candidate_evidence() -> None:
+    """Require one automatic focused gate and keep its evidence aggregatable."""
+    workflow = yaml.safe_load(_workflow_text())
+    records = yaml.safe_load(SMOKE_INVENTORY.read_text(encoding="utf-8"))["jobs"]
+    (focused,) = [record for record in records if record["job"] == FOCUSED_JOB]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {record["job"] for record in records}
+    assert "pull_request" in workflow["on"]
+    assert "main" in workflow["on"]["push"]["branches"]
+    assert workflow["env"]["CI_SOURCE_SHA"] == (
+        "${{ github.event.pull_request.head.sha || github.sha }}"
+    )
+    assert focused["releaseBlocking"] is True
+    assert focused["evidencePath"] == f"reports/smoke/{FOCUSED_JOB}.json"
+    assert len(focused["requiredSteps"]) == len(FOCUSED_STEPS)
+    assert set(focused["requiredSteps"]) == FOCUSED_STEPS
+
+    job = jobs[FOCUSED_JOB]
+    assert "if" not in job
+    assert job.get("continue-on-error") in (None, False)
+    assert FOCUSED_JOB in jobs["required-result"]["needs"]
+    steps = job["steps"]
+    required = [step for step in steps if step.get("id") in FOCUSED_STEPS]
+    assert len(required) == len(FOCUSED_STEPS)
+    assert {step["id"] for step in required} == FOCUSED_STEPS
+    assert all(step.get("continue-on-error") in (None, False) for step in required)
+
+    (checkout,) = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkout["with"]["ref"] == "${{ env.CI_SOURCE_SHA }}"
+    (emitter,) = [
+        step
+        for step in steps
+        if "ci_required_result.py emit" in str(step.get("run", ""))
+    ]
+    assert emitter["if"] == "always()"
+    assert json.loads(emitter["env"]["STEP_RESULTS"]) == {
+        name: f"${{{{ steps.{name}.outcome }}}}" for name in FOCUSED_STEPS
+    }
+    arguments = shlex.split(emitter["run"])
+    assert arguments[arguments.index("--job") + 1] == FOCUSED_JOB
+    assert arguments[arguments.index("--commit") + 1] == "$CI_SOURCE_SHA"
+    assert arguments[arguments.index("--output-dir") + 1] == "reports"
+
+    upload, diagnostics = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == f"ci-evidence-{FOCUSED_JOB}"
+    assert upload["with"]["path"] == "reports"
+    assert not diagnostics["with"]["name"].startswith("ci-evidence-")
+    assert diagnostics["with"]["path"] == "${{ env.FOCUSED_WORKSPACE }}/mutants"
 
 
 def test_validate_workflow_runs_installed_package_smoke() -> None:
@@ -199,14 +263,15 @@ def test_workflows_bound_artifact_retention_and_keep_required_result_lightweight
             encoding="utf-8"
         )
     )
-    mut_steps = mutation_wf["jobs"]["mutation"]["steps"]
+    mut_steps = mutation_wf["jobs"]["mutation-broad"]["steps"]
     for step in mut_steps:
         assert "|| true" not in str(step.get("run", "")), (
             f"mutation.yml step {step.get('name')!r} must not use || true"
         )
     mut_step = next(step for step in mut_steps if step.get("id") == "mutmut")
     assert (
-        mut_step["timeout-minutes"] < mutation_wf["jobs"]["mutation"]["timeout-minutes"]
+        mut_step["timeout-minutes"]
+        < mutation_wf["jobs"]["mutation-broad"]["timeout-minutes"]
     )
     record_step = next(
         step
@@ -220,8 +285,55 @@ def test_workflows_bound_artifact_retention_and_keep_required_result_lightweight
         for step in mut_steps
         if str(step.get("uses", "")).startswith("actions/cache/save@")
     )
-    assert save_step.get("if") == "steps.mutmut.outcome == 'success'"
+    assert "steps.mutmut.outcome == 'success'" in str(save_step.get("if", ""))
+    assert "cache_updated == 'true'" in str(save_step.get("if", ""))
     assert "github.run_attempt" in str(save_step["with"]["key"])
+
+    focused_steps = validate_wf["jobs"][FOCUSED_JOB]["steps"]
+    focused_restore = next(
+        step
+        for step in focused_steps
+        if step.get("id") == "mutation_cache"
+        and str(step.get("uses", "")).startswith("actions/cache/restore@")
+    )
+    assert focused_restore["with"]["path"] == ".cache/mutation"
+    # Unified mut- prefix across mutation-focused and mutation-broad
+    broad_restore = next(
+        step
+        for step in mut_steps
+        if step.get("id") == "mutation_cache"
+        and str(step.get("uses", "")).startswith("actions/cache/restore@")
+    )
+    assert (
+        focused_restore["with"]["restore-keys"].strip()
+        == broad_restore["with"]["restore-keys"].strip()
+    )
+    focused_save = next(
+        step
+        for step in focused_steps
+        if str(step.get("uses", "")).startswith("actions/cache/save@")
+    )
+    assert "github.run_attempt" in str(focused_save["with"]["key"])
+    assert "mut-" in str(focused_save["with"]["key"])
+    assert "mut-focused-" not in str(focused_save["with"]["key"])
+    assert "steps.mutation.outcome == 'success'" in str(focused_save.get("if", ""))
+    assert "cache_updated == 'true'" in str(focused_save.get("if", ""))
+    focused_scope = next(step for step in focused_steps if step.get("id") == "scope")
+    assert "--cache-dir .cache/mutation" in str(focused_scope.get("run", ""))
+    focused_mut = next(step for step in focused_steps if step.get("id") == "mutation")
+    assert "--cache-dir .cache/mutation" in str(focused_mut.get("run", ""))
+    assert ".all_cached == true" in str(focused_mut.get("run", ""))
+    assert "(.uncached_targets | length == 0)" in str(focused_mut.get("run", ""))
+    assert "(.cached_targets | sort) == (.selected_targets | sort)" in str(
+        focused_mut.get("run", "")
+    )
+    focused_diag = next(
+        step
+        for step in focused_steps
+        if step.get("with", {}).get("name") == "mutation-focused-diagnostics"
+    )
+    assert "failure()" in str(focused_diag.get("if", ""))
+    assert 1 <= int(focused_diag["with"]["retention-days"]) <= 7
 
 
 LIVE_SHA: Final = "a" * 40
@@ -631,6 +743,7 @@ def test_required_result_download_excludes_its_previous_artifact() -> None:
             step["with"]["name"]
             for step in workflow["jobs"][producer]["steps"]
             if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            and step["with"]["name"].startswith("ci-evidence-")
         ]
         assert uploads == [f"ci-evidence-{producer}"]
 

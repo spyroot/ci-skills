@@ -45,16 +45,23 @@ class ProofError(ValueError):
 
 
 def _required(
-    environ: Mapping[str, str], key: str, pattern: re.Pattern[str], maximum: int
+    environ: Mapping[str, str],
+    key: str,
+    pattern: re.Pattern[str],
+    maximum: int | None = None,
 ) -> str:
-    value = environ.get(key, "")
-    if len(value) > maximum or pattern.fullmatch(value) is None:
+    value = environ.get(key)
+    if (
+        value is None
+        or (maximum is not None and len(value) > maximum)
+        or pattern.fullmatch(value) is None
+    ):
         raise ProofError(f"invalid_{key.lower()}")
     return value
 
 
 def _native_id(environ: Mapping[str, str], key: str) -> int:
-    result = int(_required(environ, key, _ID, 16))
+    result = int(_required(environ, key, _ID))
     if result > _MAX_SAFE_ID:
         raise ProofError(f"invalid_{key.lower()}")
     return result
@@ -108,7 +115,7 @@ def _run_client(
             finally:
                 if process.poll() is None:
                     process.kill()
-        return payload.decode("utf-8")
+        return payload.decode()
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         raise ProofError(failure) from None
 
@@ -123,7 +130,7 @@ def _proxy_url(server: str) -> str:
             and parsed.password is None
             and not parsed.query
             and not parsed.fragment
-            and 0 < len(server) <= 2048
+            and len(server) <= 2048
             and all(char.isprintable() and not char.isspace() for char in server)
         ):
             return server
@@ -142,9 +149,13 @@ class _KubernetesRead:
         :param context: Exact configuration project path and Agent name.
         :raises ProofError: If the kubeconfig or kubectl is unavailable.
         """
-        kubeconfig = environ.get("KUBECONFIG", "")
-        path = Path(kubeconfig)
-        if not path.is_absolute() or os.pathsep in kubeconfig or not path.is_file():
+        kubeconfig = environ.get("KUBECONFIG")
+        if (
+            not kubeconfig
+            or not (path := Path(kubeconfig)).is_absolute()
+            or os.pathsep in kubeconfig
+            or not path.is_file()
+        ):
             raise ProofError("gitlab_kubeconfig_unavailable")
         executable = shutil.which("kubectl", path=environ.get("PATH", os.defpath))
         if executable is None:
@@ -177,14 +188,15 @@ class _KubernetesRead:
             self._environment,
             "namespace_read_failed",
         )
-        observed, _, uid = value.partition("\n")
+        fields = value.split("\n")
         if (
-            observed != name
-            or not 0 < len(uid) <= 128
-            or not all(char.isprintable() and not char.isspace() for char in uid)
+            len(fields) != 2
+            or fields[0] != name
+            or not 0 < len(fields[1]) <= 128
+            or not all(char.isprintable() and not char.isspace() for char in fields[1])
         ):
             raise ProofError("namespace_identity_invalid")
-        return uid
+        return fields[1]
 
 
 def collect_ci_access(
@@ -213,16 +225,16 @@ def collect_ci_access(
     """
     if type(agent_id) is not int or not 0 < agent_id <= _MAX_SAFE_ID:
         raise ProofError("agent_id_invalid")
-    run_id = _required(environ, "CI_AGENT_RUN_ID", _NAMESPACE, 63)
-    agent_name = _required(environ, "CI_AGENT_NAME", _NAMESPACE, 63)
-    namespace = _required(environ, "CI_AGENT_NAMESPACE", _NAMESPACE, 63)
+    run_id = _required(environ, "CI_AGENT_RUN_ID", _NAMESPACE)
+    agent_name = _required(environ, "CI_AGENT_NAME", _NAMESPACE)
+    namespace = _required(environ, "CI_AGENT_NAMESPACE", _NAMESPACE)
     project_path = _required(environ, "CI_PROJECT_PATH", _PROJECT_PATH, 1024)
     expected_context = f"{project_path}:{agent_name}"
     result: dict[str, object] = {
         "schema_version": "1.0",
         "kind": "gitlab_agent_ci_access",
         "status": "BLOCKED",
-        "captured_at": "",
+        "captured_at": None,
         "run_id": run_id,
         "project_id": _native_id(environ, "CI_PROJECT_ID"),
         "agent_id": agent_id,
@@ -230,7 +242,7 @@ def collect_ci_access(
         "kas_proxy_url": None,
         "pipeline_id": _native_id(environ, "CI_PIPELINE_ID"),
         "job_id": _native_id(environ, "CI_JOB_ID"),
-        "consumer_sha": _required(environ, "CI_COMMIT_SHA", _GIT_SHA, 40),
+        "consumer_sha": _required(environ, "CI_COMMIT_SHA", _GIT_SHA),
         "cluster_uid": None,
         "namespace": namespace,
         "namespace_uid": None,
@@ -241,10 +253,10 @@ def collect_ci_access(
         },
         "expected_candidate": {
             "tested_revision": _required(
-                environ, "CI_AGENT_EXPECTED_REVISION", _GIT_SHA, 40
+                environ, "CI_AGENT_EXPECTED_REVISION", _GIT_SHA
             ),
             "functional_digest": _required(
-                environ, "CI_AGENT_EXPECTED_FUNCTIONAL_DIGEST", _SHA256, 64
+                environ, "CI_AGENT_EXPECTED_FUNCTIONAL_DIGEST", _SHA256
             ),
         },
         "kubeconfig_source": "gitlab_ci",

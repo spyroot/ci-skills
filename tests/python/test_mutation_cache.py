@@ -493,3 +493,49 @@ def test_discovery_ignores_excluded_ancestor_directory_names_outside_repo(
         python_version="3.11",
     )
     assert planned.digests["ci-skills/lib/python/core/consumer.py"] == direct
+    assert (
+        CACHE.module_to_selector("tools/ci_required_result.py")
+        == "tools.ci_required_result.*"
+    )
+
+    cap_dir = tmp_path / ".cache-cap"
+    assert CACHE.prune_cache_cap(cap_dir, max_entries=1) == ()
+    cap_dir.mkdir()
+    oldest = cap_dir / "oldest.json"
+    newest = cap_dir / "newest.json"
+    oldest.write_text("{}\n", encoding="utf-8")
+    newest.write_text("{}\n", encoding="utf-8")
+    import os
+
+    os.utime(oldest, (1_000_000_000, 1_000_000_000))
+    os.utime(newest, (2_000_000_000, 2_000_000_000))
+    # Under cap -> nothing removed
+    assert CACHE.prune_cache_cap(cap_dir, max_entries=2) == ()
+    # Over cap -> strictly evicts oldest, retaining newest
+    assert CACHE.prune_cache_cap(cap_dir, max_entries=1) == ("oldest.json",)
+    assert [p.name for p in cap_dir.glob("*.json")] == ["newest.json"]
+    with pytest.raises(CACHE.MutationCacheError, match="invalid_max_entries"):
+        CACHE.prune_cache_cap(cap_dir, max_entries=-1)
+
+    # prune_cache preserves tools__ entries when requested (broad/focused shared cache)
+    shared_dir = tmp_path / ".cache-shared"
+    shared_dir.mkdir()
+    tool_proof = shared_dir / "tools__ci_required_result.py-aaaaaaaaaaaaaaaa.json"
+    stale_lib = shared_dir / "ci-skills__old.py-bbbbbbbbbbbbbbbb.json"
+    tool_proof.write_text("{}\n", encoding="utf-8")
+    stale_lib.write_text("{}\n", encoding="utf-8")
+    assert CACHE.prune_cache(shared_dir, set(), preserve_prefixes=("tools__",)) == (
+        "ci-skills__old.py-bbbbbbbbbbbbbbbb.json",
+    )
+    assert tool_proof.is_file()
+
+    # Optional [tool.mutmut] lists default cleanly when omitted
+    minimal = tmp_path / "minimal-repo"
+    minimal.mkdir()
+    (minimal / "pyproject.toml").write_text(
+        '[tool.mutmut]\nsource_paths = ["ci-skills/lib/python/"]\n', encoding="utf-8"
+    )
+    cfg = CACHE.load_mutmut_config(minimal)
+    assert cfg.source_paths == ("ci-skills/lib/python",)
+    assert cfg.test_paths == ()
+    assert cfg.also_copy == ()

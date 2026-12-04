@@ -116,6 +116,16 @@ Kill the original Agent survivors with behavioral tests. Rejection matrices use 
 immutable valid baseline, change one invariant per row, and assert rejection plus preservation or cleanup. Merge only
 after the focused scope has zero unexplained mutants, then close #163 with the replacement link.
 
+### CP1 recovery checkpoint
+
+A failed exact-candidate Agent connect left a fully journaled `PENDING` installation. The public delete path must plan
+and confirm cleanup of that exact-owned journal through the existing installation-compensation implementation; it must
+continue rejecting changed IDs, UIDs, scope or journal state. A `DELETING` continuation without connected-runtime rows
+must remain resumable. Add the failing routing and confirmation tests first, prove the expected failure in authoritative
+CI, then make the smallest production change in `cluster_agent/delete.py`; its test-owner entry in `pyproject.toml`
+keeps that module in focused mutation. After green CI, use the fixed candidate to clean the recorded run, verify
+absence, and renew the policy-required live receipts before final QA.
+
 ## CP2: exact-candidate live smoke
 
 Live smoke is the short feedback loop for the capability just implemented, not the full release suite. For capability
