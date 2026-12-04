@@ -8,6 +8,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -141,8 +142,75 @@ def test_validate_workflow_schedules_the_declared_freshness_check() -> None:
     )
     assert "inputs.aggregate" in publication["env"]["AGGREGATE_ACCEPTANCE"]
     concurrency = workflow["concurrency"]
-    assert concurrency["cancel-in-progress"] is False
     assert "github.sha" in concurrency["group"]
+    assert "pull_request.number" in concurrency["group"]
+    assert (
+        concurrency["cancel-in-progress"]
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def test_workflows_bound_artifact_retention_and_keep_required_result_lightweight() -> (
+    None
+):
+    """Every artifact upload bounds retention and workflows enforce mutation/agg rules."""
+    for workflow_name in ("validate.yml", "mutation.yml"):
+        workflow = yaml.safe_load(
+            (REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(
+                encoding="utf-8"
+            )
+        )
+        uploads = [
+            step["with"]
+            for job in workflow["jobs"].values()
+            for step in job["steps"]
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        ]
+        assert uploads, f"{workflow_name} must declare artifact uploads"
+        for upload in uploads:
+            assert "retention-days" in upload, (
+                f"{workflow_name}:{upload.get('name')} missing retention-days"
+            )
+            retention = upload["retention-days"]
+            if isinstance(retention, int):
+                assert 1 <= retention <= 30, (
+                    f"{workflow_name}:{upload.get('name')} retention out of bounds: {retention}"
+                )
+            else:
+                numbers = [int(tok) for tok in re.findall(r"\b\d+\b", str(retention))]
+                assert numbers and all(1 <= n <= 30 for n in numbers), (
+                    f"{workflow_name}:{upload.get('name')} expression retention out of bounds: {retention}"
+                )
+
+    validate_wf = yaml.safe_load(_workflow_text())
+    agg_install = next(
+        step
+        for step in validate_wf["jobs"]["required-result"]["steps"]
+        if step.get("name") == "Install aggregation tools"
+    )
+    assert "mamba env create" not in str(agg_install.get("run", ""))
+    assert "PyYAML>=6,<7" in str(agg_install.get("run", ""))
+
+    mutation_wf = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "mutation.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    mut_steps = mutation_wf["jobs"]["mutation"]["steps"]
+    for step in mut_steps:
+        assert "|| true" not in str(step.get("run", "")), (
+            f"mutation.yml step {step.get('name')!r} must not use || true"
+        )
+    mut_step = next(step for step in mut_steps if step.get("id") == "mutmut")
+    assert (
+        mut_step["timeout-minutes"] < mutation_wf["jobs"]["mutation"]["timeout-minutes"]
+    )
+    save_step = next(
+        step
+        for step in mut_steps
+        if str(step.get("uses", "")).startswith("actions/cache/save@")
+    )
+    assert "github.run_attempt" in str(save_step["with"]["key"])
 
 
 LIVE_SHA: Final = "a" * 40

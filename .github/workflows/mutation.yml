@@ -41,34 +41,122 @@ jobs:
           git config --global --replace-all safe.directory "$GITHUB_WORKSPACE"
           [[ $(git config --global --get-all safe.directory) == "$GITHUB_WORKSPACE" ]]
           [[ $(git -C "$GITHUB_WORKSPACE" rev-parse --is-inside-work-tree) == true ]]
+      - name: Restore declared Conda environment cache
+        id: conda_cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/conda/envs/ci-skills
+          key: >-
+            conda-base-${{ runner.os }}-${{ runner.arch }}-mf26.9.4-2-${{ hashFiles('environment.yml') }}
       - name: Create the declared conda environment
         run: |
           apt-get update -qq
           apt-get install -y -qq curl jq
-          mamba env create -f environment.yml
+          if [[ "${{ steps.conda_cache.outputs.cache-hit }}" != "true" ]]; then
+            mamba env create -f environment.yml
+          fi
           printf '%s\n' /opt/conda/envs/ci-skills/bin >>"$GITHUB_PATH"
           export PATH="/opt/conda/envs/ci-skills/bin:$PATH"
           conda run -n ci-skills mutmut --version
-      - name: Run mutation testing against the shipped library
+      - name: Restore closure-keyed mutation cache
+        id: mutation_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/mutation
+          key: >-
+            ${{ format('mut-{0}-{1}-{2}-{3}-{4}',
+            runner.os, runner.arch,
+            hashFiles('environment.yml', 'pyproject.toml'),
+            github.run_id, github.run_attempt) }}
+          restore-keys: |
+            mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('environment.yml', 'pyproject.toml') }}-
+      - name: Plan uncached mutation targets
+        id: cache_plan
+        run: |
+          mkdir -p reports/raw .cache/mutation
+          python tools/mutation_cache.py plan \
+            --root . \
+            --cache-dir .cache/mutation \
+            >reports/raw/mutation-cache-plan.json
+          jq '{cached: (.cached | length), uncached: (.uncached | length)}' \
+            reports/raw/mutation-cache-plan.json
+      - name: Run mutation testing against uncached modules
         id: mutmut
+        timeout-minutes: 330
         run: |
           mkdir -p reports/raw
-          mutmut run 2>&1 | tee reports/raw/mutmut-run.txt
+          cached_count=$(jq -r '.cached | length' reports/raw/mutation-cache-plan.json)
+          mapfile -t selectors < <(jq -r '.uncached_selectors[]' reports/raw/mutation-cache-plan.json)
+          if (( ${#selectors[@]} == 0 )); then
+            printf 'All modules matched verified closure-keyed mutation cache entries; skipping mutmut run.\n' \
+              | tee reports/raw/mutmut-run.txt
+            : >reports/raw/mutation-results.txt
+            exit 0
+          fi
+          if (( cached_count == 0 )); then
+            mutmut run 2>&1 | tee reports/raw/mutmut-run.txt
+          else
+            mutmut run "${selectors[@]}" 2>&1 | tee reports/raw/mutmut-run.txt
+          fi
+      - name: Record verified zero-survivor modules into mutation cache
+        if: always()
+        run: |
+          mkdir -p reports/raw .cache/mutation
+          if [[ -d mutants && -f reports/raw/mutation-cache-plan.json ]]; then
+            mutmut results --all true >reports/raw/mutation-results-all.txt
+            python tools/mutation_cache.py record \
+              --root . \
+              --cache-dir .cache/mutation \
+              --plan reports/raw/mutation-cache-plan.json \
+              --results reports/raw/mutation-results-all.txt \
+              | tee reports/raw/mutation-cache-recorded.json
+          fi
+      - name: Save closure-keyed mutation cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/mutation
+          key: >-
+            ${{ format('mut-{0}-{1}-{2}-{3}-{4}',
+            runner.os, runner.arch,
+            hashFiles('environment.yml', 'pyproject.toml'),
+            github.run_id, github.run_attempt) }}
       - name: Publish mutation score and surviving-mutant evidence
         if: always()
         run: |
           mkdir -p reports/raw
-          mutmut export-cicd-stats
-          cp mutants/mutmut-cicd-stats.json reports/raw/mutation-stats.json
-          mutmut badge --output reports/raw/mutation-score.json
-          mutmut results | tee reports/raw/mutation-results.txt
+          export_status=0
+          badge_status=0
+          if [[ -d mutants ]]; then
+            mutmut export-cicd-stats || export_status=$?
+            if [[ -f mutants/mutmut-cicd-stats.json ]]; then
+              cp mutants/mutmut-cicd-stats.json reports/raw/mutation-stats.json
+              mutmut badge --output reports/raw/mutation-score.json || badge_status=$?
+            fi
+            mutmut results | tee reports/raw/mutation-results.txt
+          fi
           {
-            printf '## Mutation score\n\n```json\n'
-            cat reports/raw/mutation-stats.json
-            printf '\n```\n'
+            printf '## Mutation summary\n\n'
+            if [[ -f reports/raw/mutation-cache-plan.json ]]; then
+              printf '### Cache plan\n\n```json\n'
+              jq '{cached: (.cached | length), uncached: (.uncached | length)}' \
+                reports/raw/mutation-cache-plan.json
+              printf '```\n\n'
+            fi
+            if [[ -f reports/raw/mutation-stats.json ]]; then
+              printf '### Mutation stats\n\n```json\n'
+              cat reports/raw/mutation-stats.json
+              printf '\n```\n'
+            fi
           } >>"$GITHUB_STEP_SUMMARY"
+          if (( export_status != 0 || badge_status != 0 )); then
+            printf 'mutation summary tools failed: export=%d badge=%d\n' \
+              "$export_status" "$badge_status" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutation-evidence
           path: reports
+          retention-days: 14

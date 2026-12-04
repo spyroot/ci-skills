@@ -3598,3 +3598,106 @@ def test_gitlab_variable_receipts_pass_and_tampered_invariants_block(
     )
     assert blocked_get["status"] == STATUS.BLOCKED
     assert "var-get.json:variable_get_readback_mismatch" in blocked_get["problems"]
+
+
+def test_schema_validator_cache_reuses_invalidates_and_sanitizes_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stat-keyed schema cache hits, invalidates on dir edits, and raises SpecificationError."""
+    schemas_dir = tmp_path / "schemas"
+    schemas_dir.mkdir()
+    schema_file = schemas_dir / "sample.schema.json"
+    schema_file.write_text(
+        json.dumps(
+            {
+                "$id": "https://example.test/sample.schema.json",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "required": ["ok"],
+                "properties": {"ok": {"type": "boolean"}},
+                "additionalProperties": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ACCEPTANCE.schema_module, "SCHEMA_DIRECTORY", schemas_dir)
+    ACCEPTANCE._cached_specification_validator.cache_clear()
+
+    skill = REPO_ROOT / "ci-skills"
+    review = ACCEPTANCE.AcceptanceReview({}, {}, skill, NOW, max_age_days=MAX_AGE_DAYS)
+    try:
+        # First call misses cache, second hits cache
+        review.validate_receipt_schema({"ok": True}, "sample.schema.json")
+        info_first = ACCEPTANCE._cached_specification_validator.cache_info()
+        assert info_first.misses == 1
+        assert info_first.hits == 0
+        assert info_first.maxsize == ACCEPTANCE.SCHEMA_VALIDATOR_CACHE_MAXSIZE
+
+        review.validate_receipt_schema({"ok": False}, "sample.schema.json")
+        info_second = ACCEPTANCE._cached_specification_validator.cache_info()
+        assert info_second.misses == 1
+        assert info_second.hits == 1
+
+        # Invalid receipt raises sanitized SpecificationError (not raw ValidationError)
+        with pytest.raises(
+            ACCEPTANCE.SpecificationError, match=r"^invalid_specification:"
+        ):
+            review.validate_receipt_schema(
+                {"secret_field": "raw"}, "sample.schema.json"
+            )
+
+        # Editing schema invalidates cache and enforces new schema immediately
+        schema_file.write_text(
+            json.dumps(
+                {
+                    "$id": "https://example.test/sample.schema.json",
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "required": ["ok", "extra"],
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "extra": {"type": "integer"},
+                    },
+                    "additionalProperties": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ACCEPTANCE.SpecificationError):
+            review.validate_receipt_schema({"ok": True}, "sample.schema.json")
+        assert ACCEPTANCE._cached_specification_validator.cache_info().misses == 2
+
+        # Adding a sibling schema file also invalidates the directory signature
+        extra_schema = schemas_dir / "sibling.schema.json"
+        extra_schema.write_text(
+            json.dumps(
+                {
+                    "$id": "https://example.test/sibling.schema.json",
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                }
+            ),
+            encoding="utf-8",
+        )
+        review.validate_receipt_schema({"ok": True, "extra": 1}, "sample.schema.json")
+        assert ACCEPTANCE._cached_specification_validator.cache_info().misses == 3
+
+        # Removing sibling restores the v2 signature (cache hit) and prevents
+        # loading the removed schema; switching SCHEMA_DIRECTORY causes a miss.
+        extra_schema.unlink()
+        review.validate_receipt_schema({"ok": True, "extra": 1}, "sample.schema.json")
+        assert ACCEPTANCE._cached_specification_validator.cache_info().hits == 3
+        with pytest.raises(FileNotFoundError):
+            review.validate_receipt_schema({}, "sibling.schema.json")
+
+        alt_dir = tmp_path / "schemas-alt"
+        alt_dir.mkdir()
+        (alt_dir / "sample.schema.json").write_text(
+            schema_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        monkeypatch.setattr(ACCEPTANCE.schema_module, "SCHEMA_DIRECTORY", alt_dir)
+        review.validate_receipt_schema({"ok": True, "extra": 1}, "sample.schema.json")
+        assert ACCEPTANCE._cached_specification_validator.cache_info().misses == 5
+    finally:
+        review.close()
+        ACCEPTANCE._cached_specification_validator.cache_clear()
