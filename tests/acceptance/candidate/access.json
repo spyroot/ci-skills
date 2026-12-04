@@ -1,13 +1,13 @@
 {
   "blocking_live_checks": [],
-  "captured_at": "2026-12-03T00:15:06.603024+00:00",
+  "captured_at": "2026-12-04T19:09:48.485251+00:00",
   "consuming_project": {
     "commit": null,
     "source": null
   },
   "credential_sources": {
     "github": "gh-credential-store:github.com",
-    "gitlab": "file:path:29f247d18d3c",
+    "gitlab": "file:/Users/spyroot/.ci-skills/gitlab.dcloud.run.token.env",
     "kubernetes": "target:kubernetes.kubeconfigs"
   },
   "execution_host": "mac.lan",
@@ -22,29 +22,82 @@
       "namespace": "openshift-storage",
       "osd_count": 12,
       "pod_count": 15,
-      "readback_sha256": "1a63c0c334dc1b5a7bbf481af1c39ce1cb4e54694a45e5f77750b9a865c24871",
+      "readback_sha256": "406c9aa5289fb0c53717e44cf14c5a69715246569cbaba349af14c0607c7cd6b",
       "record_count": 15,
       "status": "PASS"
     },
     "cilium_status": {
       "access_proven": true,
       "agent_health": {
-        "passed": 13,
+        "passed": 12,
         "total": 13
       },
       "ciliumnode_count": 13,
-      "error_count": 0,
-      "errors": [],
-      "readback_sha256": "478fb5477c86fa15682eec64d882451acb4c01215cef2a47c91a7f7cb97fd952",
+      "error_count": 13,
+      "errors": [
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-7722l"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-7lrww"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-8p7t4"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-976b7"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-9kvdj"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-crv4v"
+        },
+        {
+          "reason": "agent_not_ready",
+          "source": "cilium-dc8pf"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-p4t6d"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-psg6j"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-qc8g4"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-tz64s"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-z58v9"
+        },
+        {
+          "reason": "component_unhealthy",
+          "source": "cilium-zccqw"
+        }
+      ],
+      "readback_sha256": "2ac34294931614ae41a10805588d3a230c3f21e8b9c05e0dcc3c55937c785b7d",
       "record_count": 13,
-      "status": "PASS"
+      "status": "PARTIAL"
     },
     "event_trace": {
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "d242aded8e468dfb34a631b36d0ab810cf728fdef745cdf1c52f28f6f9801dc0",
-      "record_count": 4447,
+      "readback_sha256": "d88fd086018d118cee40da73edf9e5bfc62226488c723885fe7aa3130380ac5d",
+      "record_count": 2307,
       "status": "PASS"
     },
     "gitlab_job": {
@@ -58,7 +111,7 @@
         "trace_line_count": 59
       },
       "job_url": "https://gitlab.dcloud.run/hott/test/-/jobs/59277",
-      "readback_sha256": "3ccb8d82a3aed9efc802f846320907e95e2993e2d50d449a857a3734415f46d6",
+      "readback_sha256": "8aefd5995377e049e497b26ecc543ea0360139063c0cd8b4be2f97ff5cade601",
       "record_count": 1,
       "status": "PASS"
     },
@@ -66,20 +119,20 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "0fda0f22f2778a563100400da19c4cf57bd6a56de637868a962bc90e12bdf01c",
-      "record_count": 90,
+      "readback_sha256": "b28f9d771711a363429ee73b2a2996cadf69ffd7282b48ed1626eda73040f94d",
+      "record_count": 91,
       "resource_counts": {
         "attachments": 42,
         "csidrivers": 6,
         "csinodes": 13,
         "daemonsets": 45,
-        "deployments": 243,
+        "deployments": 246,
         "nodes": 13,
-        "pods": 945,
-        "pvcs": 83,
-        "pvs": 90,
-        "replicasets": 685,
-        "statefulsets": 16,
+        "pods": 965,
+        "pvcs": 84,
+        "pvs": 91,
+        "replicasets": 691,
+        "statefulsets": 15,
         "storageclasses": 10
       },
       "status": "PASS"
@@ -100,12 +153,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "36b5413525a4f24242d5999a72f2d85740b300ea955ce935d85087edb56f4d75",
+    "digest": "70019992cd62886568fd9eec8d9c93cd5eaf73a55ac8987a78e6a7bd9464e754",
     "file_count": 344,
-    "functional_digest": "e15db0dd9d065680ef685cf728cd164b63cf85ad62c637404f6517874a7dac60",
+    "functional_digest": "474f2fc8493d9626f3c5472658e2ad1d60ae29df30fe081c288d5a498bd150fd",
     "revision": {
       "source": "installer_record",
-      "value": "199bee7fa93cb5ae66ebdececba3fe8be7c0420e",
+      "value": "d143e4ae058d1afaa9226953d3a965f4b08bcdf6",
       "verified": true
     }
   },
@@ -127,7 +180,7 @@
       "target": "github.com/spyroot/ci-skills"
     },
     "gitlab": {
-      "credential_source": "file:path:29f247d18d3c",
+      "credential_source": "file:/Users/spyroot/.ci-skills/gitlab.dcloud.run.token.env",
       "details": null,
       "identity": "spyroot",
       "name": "gitlab",
@@ -153,7 +206,7 @@
         "cilium_health_pod": "cilium-7722l",
         "context": "default/api-ww-cai-cisco-live-dcloud-local:6443/kube:admin",
         "kubeconfig_files": [
-          "path:f73adaea0685"
+          "/Users/spyroot/.kube/config2"
         ],
         "user_entry": "kube:admin/api-ww-cai-cisco-live-dcloud-local:6443"
       },
@@ -178,9 +231,9 @@
       "target": "default/api-ww-cai-cisco-live-dcloud-local:6443/kube:admin -> https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "target_file": "path:5e5380df1eda",
-  "target_selection": "user:path:5e5380df1eda",
-  "target_source": "user",
+  "target_file": "/Users/spyroot/.ci-skills/target.toml",
+  "target_selection": "env:CI_SKILLS_TARGET -> file:/Users/spyroot/.ci-skills/target.toml",
+  "target_source": "env:CI_SKILLS_TARGET",
   "targets": {
     "github": "github.com/spyroot/ci-skills",
     "gitlab": "https://gitlab.dcloud.run",
@@ -189,5 +242,5 @@
       "server": "https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "tested_revision": "199bee7fa93cb5ae66ebdececba3fe8be7c0420e"
+  "tested_revision": "d143e4ae058d1afaa9226953d3a965f4b08bcdf6"
 }

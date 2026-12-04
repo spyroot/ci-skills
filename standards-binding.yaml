@@ -1,6 +1,6 @@
 ---
 # Project repository: https://github.com/spyroot/ci-skills
-apiVersion: standards.spyroot.dev/v1alpha1
+apiVersion: standards.spyroot.dev/v1alpha2
 kind: ProjectStandardsBinding
 metadata:
   name: ci-skills
@@ -8,7 +8,7 @@ spec:
   source:
     localPath: ~/dev/standards
     repository: https://github.com/spyroot/standards
-    revision: 5bd31f103621dcd7e49ec6e6af55583de7056d7d
+    revision: 6cedb69a0ce51daa73f8325fd6aeb39e1f779285
   requiredContracts:
     - ci
     - unit-testing
@@ -27,6 +27,9 @@ spec:
     - python-standards
     - system-architecture
     - js-standards
+    - context7
+    - work-classification
+    - linter-schemas
   providers: []
   projectAdditions:
     - .coordination/pr-coordinator-policy.md
