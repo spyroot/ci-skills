@@ -417,11 +417,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     prepare = commands.add_parser("prepare", help="resolve scope and prepare Mutmut")
     prepare.add_argument("--changes", required=True, type=Path)
     prepare.add_argument("--workspace", required=True, type=Path)
-    prepare.add_argument("--cache-dir", default=None, type=Path)
+    prepare.add_argument("--cache-dir", type=Path)
     verify = commands.add_parser("verify", help="check every selected mutant result")
     verify.add_argument("--scope", required=True, type=Path)
     verify.add_argument("--results", required=True, type=Path)
-    verify.add_argument("--cache-dir", default=None, type=Path)
+    verify.add_argument("--cache-dir", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":

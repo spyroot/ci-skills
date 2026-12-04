@@ -566,3 +566,96 @@ def test_fresh_connect_cannot_claim_compensation_when_recovery_is_unverified(
         compensate.assert_called_once_with(
             case.gitlab, case.kube, SELECTED, record, timeout=budget - proof_seconds
         )
+
+
+def test_fresh_connect_compensates_install_failure_with_exact_recovery_store_args(
+    installation: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-install failure reads the exact recovery store and compensates, or reports unverified."""
+    case = installation
+    budget = SHORT_BUDGET
+    case.clock.side_effect = (CLOCK_START,) * 4
+    record = RECORD.RecoveryRecord(RECORD_UID, "1", case.registered)
+    store = Mock()
+    store.read.return_value = record
+    store_cls = Mock(return_value=store)
+    compensate = Mock()
+    monkeypatch.setattr(
+        CONNECT,
+        "install_fresh_agent",
+        Mock(side_effect=HELM.HelmError("fixture_helm_timeout")),
+    )
+    monkeypatch.setattr(CONNECT, "AgentRecoveryStore", store_cls)
+    monkeypatch.setattr(CONNECT, "compensate_installed_agent", compensate)
+
+    with pytest.raises(HELM.HelmError, match="^fixture_helm_timeout$"):
+        CONNECT.connect_fresh_agent(
+            case.gitlab,
+            case.kube,
+            SELECTED,
+            case.pending,
+            KAS,
+            case.chart,
+            IMAGE,
+            timeout=budget,
+        )
+
+    store_cls.assert_called_once_with(
+        case.kube, SELECTED, case.gitlab.session.origin, *SCOPE_UIDS
+    )
+    store.read.assert_called_once_with()
+    compensate.assert_called_once_with(
+        case.gitlab, case.kube, SELECTED, record, timeout=budget
+    )
+
+    # When install compensation itself fails, raise the exact unverified reason.
+    case.clock.side_effect = (CLOCK_START,) * 4
+    compensate.side_effect = OSError("fixture_install_cleanup_failed")
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match=f"^{COMPENSATION_UNVERIFIED}$"
+    ):
+        CONNECT.connect_fresh_agent(
+            case.gitlab,
+            case.kube,
+            SELECTED,
+            case.pending,
+            KAS,
+            case.chart,
+            IMAGE,
+            timeout=budget,
+        )
+
+
+@pytest.mark.parametrize("missing_field", UID_FIELDS)
+def test_fresh_connect_skips_install_recovery_store_when_either_scope_uid_missing(
+    installation: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_field: str,
+) -> None:
+    """Require both cluster_uid and namespace_uid before constructing AgentRecoveryStore."""
+    case = installation
+    case.pending[missing_field] = ""
+    store_cls = Mock()
+    compensate = Mock()
+    monkeypatch.setattr(
+        CONNECT,
+        "install_fresh_agent",
+        Mock(side_effect=HELM.HelmError("fixture_helm_timeout")),
+    )
+    monkeypatch.setattr(CONNECT, "AgentRecoveryStore", store_cls)
+    monkeypatch.setattr(CONNECT, "compensate_installed_agent", compensate)
+
+    with pytest.raises(HELM.HelmError, match="^fixture_helm_timeout$"):
+        CONNECT.connect_fresh_agent(
+            case.gitlab,
+            case.kube,
+            SELECTED,
+            case.pending,
+            KAS,
+            case.chart,
+            IMAGE,
+            timeout=SHORT_BUDGET,
+        )
+
+    store_cls.assert_not_called()
+    compensate.assert_not_called()

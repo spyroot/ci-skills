@@ -495,7 +495,7 @@ def test_locate_agent_run_rechecks_recorded_native_scope(
         "deadline": RECOVERY.RequestDeadline(30, monotonic=lambda: 0),
     }
     if reason is not None:
-        with pytest.raises(KUBERNETES.KubernetesError, match=reason):
+        with pytest.raises(KUBERNETES.KubernetesError, match=f"^{reason}$"):
             RECOVERY.locate_agent_run(authorities, RUN_ID, **options)
     else:
         result = RECOVERY.locate_agent_run(authorities, RUN_ID, **options)
@@ -510,9 +510,284 @@ def test_locate_agent_run_rechecks_recorded_native_scope(
             kube.read.assert_called_once_with(CONFIG_MAP, RECORD_NAME, NAMESPACE)
             scope.assert_called_once_with(kube, NAMESPACE)
     query = kube.json.call_args.args
-    assert query[:4] == ("get", "configmaps", "--all-namespaces", "--chunk-size=0")
+    assert query[:5] == (
+        "get",
+        "configmaps",
+        "--all-namespaces",
+        "--chunk-size=0",
+        "-l",
+    )
     assert set(query[5].split(",")) == {
         f"{key}={value}" for key, value in LABELS.items()
     }
+    assert query[6:] == ("-o", "json")
+    assert kube.json.call_args.kwargs == {"timeout": 30}
     kube.apply.assert_not_called()
     kube.delete.assert_not_called()
+
+
+def test_agent_recovery_name_passes_lowercase_role_and_origin_strips_trailing_slash() -> (
+    None
+):
+    """Preserve exact role spelling and strip only trailing slashes from origin."""
+    calls: list[tuple[str, str]] = []
+
+    class FakeScope:
+        def name(self, role: str, *, prefix: str) -> str:
+            calls.append((role, prefix))
+            return RECORD_NAME
+
+    fake_selection = SimpleNamespace(
+        scope=FakeScope(),
+        agent_name=AGENT,
+        project=SELECTION_CASE.project,
+        release=RELEASE,
+    )
+    assert RECOVERY.agent_recovery_name(fake_selection) == RECORD_NAME
+    assert calls == [(ROLE, AGENT)]
+
+    service = create_autospec(KUBERNETES.KubernetesService, instance=True)
+    store = RECOVERY.AgentRecoveryStore(
+        service, SELECTION_CASE, f"/{ORIGIN}X//", CLUSTER_UID, NAMESPACE_UID
+    )
+    assert store._identity["origin"] == f"/{ORIGIN}X"
+
+
+def test_journal_document_rejects_binary_data_and_extra_data_keys(
+    recovery_baseline: str,
+) -> None:
+    """Reject ConfigMaps carrying binaryData or extra keys in data."""
+    wire = json.loads(recovery_baseline)
+    with_binary = {**wire[NATIVE_ROW], "binaryData": {"extra": "Zg=="}}
+    with pytest.raises(KUBERNETES.KubernetesError) as err_bin:
+        RECOVERY._journal_document(with_binary)
+    assert str(err_bin.value) == NATIVE_INVALID
+
+    with_extra_key = {
+        **wire[NATIVE_ROW],
+        DATA: {**wire[NATIVE_ROW][DATA], "extra.json": "{}"},
+    }
+    with pytest.raises(KUBERNETES.KubernetesError) as err_key:
+        RECOVERY._journal_document(with_extra_key)
+    assert str(err_key.value) == NATIVE_INVALID
+
+
+def test_verify_scope_rejects_live_namespace_uid_drift(
+    recovery_baseline: str,
+    recovery_service: tuple[RECOVERY.AgentRecoveryStore, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail with exact scope mismatch when live cluster/namespace UIDs drift."""
+    wire = json.loads(recovery_baseline)
+    store, service = recovery_service
+    _observe(service, wire[NATIVE_ROW])
+    monkeypatch.setattr(
+        RECOVERY,
+        "read_agent_cluster_scope",
+        Mock(return_value=(CLUSTER_UID, OTHER_UID)),
+    )
+    with pytest.raises(KUBERNETES.KubernetesError) as err:
+        store.read()
+    assert str(err.value) == SCOPE_MISMATCH
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "state",
+        "record_uid",
+        "native_id",
+        "ownership_record_false",
+        "agent_created_true",
+    ),
+)
+def test_create_pending_rejects_non_initial_document_with_exact_reason(
+    recovery_baseline: str,
+    recovery_service: tuple[RECOVERY.AgentRecoveryStore, Mock],
+    mutation: str,
+) -> None:
+    """Require every initial pending invariant before issuing a create write."""
+    wire = json.loads(recovery_baseline)
+    store, service = recovery_service
+    doc = json.loads(json.dumps(wire[PENDING_ROW]))
+    if mutation == "state":
+        doc["state"] = "DELETING"
+    elif mutation == "record_uid":
+        doc[RECORD_UID_FIELD] = RECORD_UID
+    elif mutation == "native_id":
+        doc["agent_id"] = AGENT_ID
+    elif mutation == "ownership_record_false":
+        doc["created"]["ownership_record"] = False
+    elif mutation == "agent_created_true":
+        doc["created"]["agent"] = True
+    with pytest.raises(KUBERNETES.KubernetesError) as err:
+        store.create_pending(doc)
+    assert str(err.value) == "agent_recovery_pending_invalid"
+    service.command.assert_not_called()
+
+
+def test_create_pending_accepts_false_created_flags_and_enforces_strict_json_utf8(
+    recovery_baseline: str,
+    recovery_service: tuple[RECOVERY.AgentRecoveryStore, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Allow explicit False flags in created and enforce allow_nan=False and utf-8."""
+    wire = json.loads(recovery_baseline)
+    store, service = recovery_service
+    pending = json.loads(json.dumps(wire[PENDING_ROW]))
+    pending["created"]["agent"] = False
+    _observe(service, None)
+    _acknowledge(service, _configmap(pending, CREATE_VERSION))
+
+    real_dumps = json.dumps
+    seen_allow_nan: list[object] = []
+    seen_encodings: list[str] = []
+
+    class TrackingStr(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            seen_encodings.append(encoding)
+            return super().encode(encoding, errors)
+
+    def tracked_dumps(obj: object, *args: object, **kwargs: object) -> str:
+        if "allow_nan" in kwargs or obj == pending:
+            seen_allow_nan.append(kwargs.get("allow_nan", "<omitted>"))
+        rendered = real_dumps(obj, *args, **kwargs)
+        return TrackingStr(rendered)
+
+    monkeypatch.setattr(RECOVERY.json, "dumps", tracked_dumps)
+    created = store.create_pending(pending)
+    assert created.uid == RECORD_UID
+    assert seen_allow_nan == [False]
+    assert seen_encodings == ["utf-8"]
+
+
+@pytest.mark.parametrize("bad", ("empty_uid", "empty_rv", "doc_uid_mismatch"))
+def test_replace_rejects_invalid_precondition_independently(
+    recovery_baseline: str,
+    recovery_service: tuple[RECOVERY.AgentRecoveryStore, Mock],
+    bad: str,
+) -> None:
+    """Each compare-and-swap precondition must independently block replace."""
+    wire = json.loads(recovery_baseline)
+    store, service = recovery_service
+    prev_doc = wire[UPDATED_ROW]
+    next_doc = json.loads(json.dumps(wire[UPDATED_ROW]))
+    if bad == "empty_uid":
+        previous = RECOVERY.RecoveryRecord("", CREATE_VERSION, prev_doc)
+    elif bad == "empty_rv":
+        previous = RECOVERY.RecoveryRecord(RECORD_UID, "", prev_doc)
+    else:
+        previous = RECOVERY.RecoveryRecord(RECORD_UID, CREATE_VERSION, prev_doc)
+        next_doc[RECORD_UID_FIELD] = OTHER_UID
+    with pytest.raises(KUBERNETES.KubernetesError) as err:
+        store.replace(previous, next_doc)
+    assert str(err.value) == UID_MISMATCH
+    service.command.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ("bad_stdout_json", "changed_uid", "same_rv"))
+def test_write_rejects_malformed_response_or_unadvanced_replace_readback(
+    recovery_baseline: str,
+    recovery_service: tuple[RECOVERY.AgentRecoveryStore, Mock],
+    failure: str,
+) -> None:
+    """Reject non-JSON acknowledgements and UID/resourceVersion mismatches on replace."""
+    wire = json.loads(recovery_baseline)
+    store, service = recovery_service
+    _observe(service, wire[CREATED_ROW])
+    previous = RECOVERY.RecoveryRecord(RECORD_UID, CREATE_VERSION, wire[PENDING_ROW])
+    if failure == "bad_stdout_json":
+        service.command.return_value = RUNTIME.CommandResult((), 0, "{not-json", "")
+        with pytest.raises(KUBERNETES.KubernetesError) as err:
+            store.replace(previous, wire[UPDATED_ROW])
+        assert str(err.value) == NATIVE_INVALID
+        return
+
+    response = json.loads(json.dumps(wire[NATIVE_ROW]))
+    if failure == "changed_uid":
+        response[METADATA][UID] = OTHER_UID
+        doc = json.loads(response[DATA][OWNERSHIP_KEY])
+        doc[RECORD_UID_FIELD] = OTHER_UID
+        response[DATA][OWNERSHIP_KEY] = json.dumps(doc)
+    else:
+        response[METADATA][RESOURCE_VERSION] = CREATE_VERSION
+    _acknowledge(service, response)
+    with pytest.raises(KUBERNETES.KubernetesError) as err:
+        store.replace(previous, wire[UPDATED_ROW])
+    assert str(err.value) == READBACK_MISMATCH
+
+
+@pytest.mark.parametrize(
+    ("envelope_override", "expected_reason", "bypass_schema"),
+    (
+        ({"kind": "ConfigMapList"}, None, False),
+        ({"metadata": None}, None, False),
+        ({"apiVersion": "v2"}, "agent_recovery_inventory_unverified", False),
+        ({"kind": "SecretList"}, "agent_recovery_inventory_unverified", False),
+        ("non_dict", "agent_recovery_inventory_unverified", False),
+        ("non_bool_owns_namespace", SCOPE_MISMATCH, True),
+    ),
+)
+def test_locate_agent_run_envelope_and_schema_edge_cases(
+    recovery_baseline: str,
+    monkeypatch: pytest.MonkeyPatch,
+    envelope_override: object,
+    expected_reason: str | None,
+    bypass_schema: bool,
+) -> None:
+    """Accept ConfigMapList and missing metadata; reject invalid envelopes and types."""
+    journal = json.loads(recovery_baseline)[UPDATED_ROW]
+    selected = replace(
+        SELECTION_CASE, release=SELECTION.release_name(SCOPE_CASE, AGENT)
+    )
+    journal["release"] = selected.release
+    if envelope_override == "non_bool_owns_namespace":
+        journal["created"]["namespace"] = 1
+    listed = _configmap(journal, NEXT_VERSION)
+    observed = _configmap(journal, NEXT_VERSION)
+    envelope: object = {
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [listed],
+        "metadata": {},
+    }
+    if envelope_override == "non_dict":
+        envelope = ["not-a-mapping"]
+    elif isinstance(envelope_override, dict):
+        if "metadata" in envelope_override and envelope_override["metadata"] is None:
+            envelope.pop("metadata")
+        else:
+            envelope.update(envelope_override)
+    kube = create_autospec(KUBERNETES.KubernetesService, instance=True)
+    kube.json.return_value = envelope
+    kube.read.return_value = observed
+    monkeypatch.setattr(
+        RECOVERY,
+        "read_agent_cluster_scope",
+        Mock(return_value=(CLUSTER_UID, NAMESPACE_UID)),
+    )
+    if bypass_schema:
+        monkeypatch.setattr(RECOVERY, "_validate_schema", lambda _doc: None)
+    authorities = RECOVERY.AgentAuthorities(
+        SimpleNamespace(session=SimpleNamespace(origin=ORIGIN)),
+        Mock(),
+        kube,
+        selected.project,
+        Mock(),
+        CLUSTER_UID,
+    )
+    deadline = RECOVERY.RequestDeadline(30, monotonic=lambda: 0)
+    if expected_reason is not None:
+        with pytest.raises(KUBERNETES.KubernetesError) as err:
+            RECOVERY.locate_agent_run(
+                authorities, RUN_ID, agent_name=None, namespace=None, deadline=deadline
+            )
+        assert str(err.value) == expected_reason
+    else:
+        result = RECOVERY.locate_agent_run(
+            authorities, RUN_ID, agent_name=None, namespace=None, deadline=deadline
+        )
+        assert result == (
+            selected,
+            RECOVERY.RecoveryRecord(RECORD_UID, NEXT_VERSION, journal),
+        )

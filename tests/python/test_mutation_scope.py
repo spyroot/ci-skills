@@ -1012,7 +1012,8 @@ def test_focused_prepare_and_verify_roundtrip_with_closure_cache(
     assert partial_verified["recorded_targets"] == [ACCESS]
     assert partial_verified["cached_targets"] == [AUTHORITY]
 
-    # 7. Defensive _record_verified_targets guards and prune_cache_cap invocation
+    # 7. Defensive _record_verified_targets guards, continue past invalid digest,
+    #    mutmut_version forwarding, and prune_cache_cap invocation
     assert resolver._record_verified_targets(cache_dir, {}, {ACCESS: 2}) == []
     assert (
         resolver._record_verified_targets(
@@ -1020,6 +1021,43 @@ def test_focused_prepare_and_verify_roundtrip_with_closure_cache(
         )
         == []
     )
+    # First sorted target (ACCESS) has non-string digest, second (AUTHORITY) is valid:
+    # must continue rather than break so AUTHORITY is still recorded.
+    assert sorted((ACCESS, AUTHORITY)) == [AUTHORITY, ACCESS]
+    assert resolver._record_verified_targets(
+        cache_dir,
+        {"cache_digests": {AUTHORITY: 123, ACCESS: "b" * 64}},
+        {AUTHORITY: 2, ACCESS: 2},
+    ) == [ACCESS]
+
+    seen_mutmut_versions: list[object] = []
+    real_plan_cache = resolver._mutation_cache.plan_cache
+
+    def _spy_plan_cache(*args: object, **kwargs: object) -> object:
+        seen_mutmut_versions.append(kwargs.get("mutmut_version", "<missing>"))
+        return real_plan_cache(*args, **kwargs)
+
+    monkeypatch.setattr(resolver._mutation_cache, "plan_cache", _spy_plan_cache)
+    monkeypatch.setattr(resolver, "version", lambda _pkg: "9.9.9-sentinel")
+    assert (
+        resolver.main(
+            [
+                "prepare",
+                "--changes",
+                str(changes),
+                "--workspace",
+                str(ws2),
+                "--cache-dir",
+                str(cache_dir),
+            ]
+        )
+        == 0
+    )
+    sentinel_prepared = json.loads(capsys.readouterr().out)
+    assert sentinel_prepared["mutmut_version"] == "9.9.9-sentinel"
+    assert seen_mutmut_versions == ["9.9.9-sentinel"]
+    assert sentinel_prepared["all_cached"] is False
+
     pruned_dirs: list[Path] = []
     monkeypatch.setattr(
         resolver._mutation_cache,

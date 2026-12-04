@@ -317,13 +317,10 @@ def load_mutmut_config(repo_root: Path) -> MutmutConfig:
 
     source_paths = tuple(item.rstrip("/") for item in raw_sources if item.strip())
     test_paths: list[str] = []
-    skip_next = False
-    for token in raw_tests:
-        if skip_next:
-            skip_next = False
-            continue
+    tokens = iter(raw_tests)
+    for token in tokens:
         if token in ("--deselect", "-k", "-m", "-c", "--ignore"):
-            skip_next = True
+            next(tokens, None)
             continue
         if token.startswith("-"):
             continue
@@ -427,9 +424,7 @@ def _ancestor_package_inits(repo_root: Path, rel_posix: str) -> tuple[str, ...]:
         if not rel_posix.startswith(root_prefix):
             continue
         current_dir = (repo_root / rel_posix).parent
-        while current_dir != repo_root and (
-            current_dir == root_dir or root_dir in current_dir.parents
-        ):
+        while current_dir == root_dir or root_dir in current_dir.parents:
             init_file = current_dir / "__init__.py"
             if init_file.is_file():
                 init_rel = init_file.relative_to(repo_root).as_posix()
@@ -452,13 +447,8 @@ def _package_prefix_for(rel_posix: str) -> Optional[str]:
         root_prefix = f"{root_rel}/"
         if not (rel_posix.startswith(root_prefix) and rel_posix.endswith(".py")):
             continue
-        sub = rel_posix[len(root_prefix) : -3].replace("/", ".")
-        if sub == "__init__":
-            return prefix
-        if sub.endswith(".__init__"):
-            return f"{prefix}.{sub[:-9]}"
-        parent = sub.rpartition(".")[0]
-        return f"{prefix}.{parent}" if parent else prefix
+        parent = rel_posix[len(root_prefix) :].rpartition("/")[0]
+        return f"{prefix}.{parent.replace('/', '.')}" if parent else prefix
     return None
 
 
@@ -483,7 +473,7 @@ def _imported_modules(source_path: Path, rel_posix: str) -> tuple[str, ...]:
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 base_mod = node.module
-            elif node.level > 0 and pkg_prefix is not None:
+            elif pkg_prefix is not None:
                 pkg_parts = pkg_prefix.split(".")
                 up = node.level - 1
                 if up >= len(pkg_parts):

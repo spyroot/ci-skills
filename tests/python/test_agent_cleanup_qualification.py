@@ -1253,6 +1253,7 @@ def test_observe_refuses_existing_out_by_default_and_replaces_with_overwrite(
     assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
     assert reason.startswith("agent_cleanup_output_exists")
     assert "remove the existing receipt first" in reason
+    assert f"({out})" in reason
     assert out.read_text(encoding="utf-8") == "existing-stage"
     assert selected == []
     assert logical == []
@@ -1421,5 +1422,33 @@ def test_attach_refuses_concurrent_out_creation_during_atomic_link_actionably(
     assert (code, status) == (STATUS.exit_code(STATUS.BLOCKED), STATUS.BLOCKED)
     assert reason.startswith("agent_cleanup_output_exists")
     assert "remove the existing receipt first" in reason
+    assert f"({paths['out']})" in reason
     assert paths["out"].read_text(encoding="utf-8") == '{"raced": true}'
     assert not list(tmp_path.glob("*.partial"))
+
+
+def test_build_parser_declares_overwrite_help_and_write_defaults_no_overwrite(
+    tmp_path: Path,
+) -> None:
+    """Both subcommands document --overwrite and _write defaults overwrite=False."""
+    parser = CLI.build_parser()
+    subparsers = next(
+        action
+        for action in parser._actions
+        if hasattr(action, "choices") and isinstance(action.choices, dict)
+    )
+    for command_name in (CLI.OBSERVE, CLI.ATTACH):
+        subparser = subparsers.choices[command_name]
+        overwrite_action = next(
+            action
+            for action in subparser._actions
+            if "--overwrite" in action.option_strings
+        )
+        assert overwrite_action.help == "atomically replace --out if it already exists"
+
+    existing = tmp_path / "existing.json"
+    existing.write_text('{"keep": true}\n', encoding="utf-8")
+    with pytest.raises(CLEANUP.AgentCleanupError) as refused:
+        CLI._write(str(existing), {"new": True})
+    assert f"({existing})" in str(refused.value)
+    assert existing.read_text(encoding="utf-8") == '{"keep": true}\n'

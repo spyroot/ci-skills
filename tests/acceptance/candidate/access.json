@@ -7,7 +7,7 @@
   },
   "credential_sources": {
     "github": "gh-credential-store:github.com",
-    "gitlab": "file:/Users/spyroot/.ci-skills/gitlab.dcloud.run.token.env",
+    "gitlab": "file:path:29f247d18d3c",
     "kubernetes": "target:kubernetes.kubeconfigs"
   },
   "execution_host": "mac.lan",
@@ -180,7 +180,7 @@
       "target": "github.com/spyroot/ci-skills"
     },
     "gitlab": {
-      "credential_source": "file:/Users/spyroot/.ci-skills/gitlab.dcloud.run.token.env",
+      "credential_source": "file:path:29f247d18d3c",
       "details": null,
       "identity": "spyroot",
       "name": "gitlab",
@@ -206,7 +206,7 @@
         "cilium_health_pod": "cilium-7722l",
         "context": "default/api-ww-cai-cisco-live-dcloud-local:6443/kube:admin",
         "kubeconfig_files": [
-          "/Users/spyroot/.kube/config2"
+          "path:f73adaea0685"
         ],
         "user_entry": "kube:admin/api-ww-cai-cisco-live-dcloud-local:6443"
       },
@@ -231,8 +231,8 @@
       "target": "default/api-ww-cai-cisco-live-dcloud-local:6443/kube:admin -> https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "target_file": "/Users/spyroot/.ci-skills/target.toml",
-  "target_selection": "env:CI_SKILLS_TARGET -> file:/Users/spyroot/.ci-skills/target.toml",
+  "target_file": "path:5e5380df1eda",
+  "target_selection": "env:CI_SKILLS_TARGET -> file:path:5e5380df1eda",
   "target_source": "env:CI_SKILLS_TARGET",
   "targets": {
     "github": "github.com/spyroot/ci-skills",
