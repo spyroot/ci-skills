@@ -183,9 +183,12 @@ def test_workflows_bound_artifact_retention_and_keep_required_result_lightweight
                 )
 
     validate_wf = yaml.safe_load(_workflow_text())
+    req_job = validate_wf["jobs"]["required-result"]
+    assert "!cancelled()" in str(req_job.get("if", ""))
+    assert "contains(needs.*.result, 'cancelled')" in str(req_job.get("if", ""))
     agg_install = next(
         step
-        for step in validate_wf["jobs"]["required-result"]["steps"]
+        for step in req_job["steps"]
         if step.get("name") == "Install aggregation tools"
     )
     assert "mamba env create" not in str(agg_install.get("run", ""))
@@ -205,11 +208,19 @@ def test_workflows_bound_artifact_retention_and_keep_required_result_lightweight
     assert (
         mut_step["timeout-minutes"] < mutation_wf["jobs"]["mutation"]["timeout-minutes"]
     )
+    record_step = next(
+        step
+        for step in mut_steps
+        if step.get("name")
+        == "Record verified zero-survivor modules into mutation cache"
+    )
+    assert record_step.get("if") == "steps.mutmut.outcome == 'success'"
     save_step = next(
         step
         for step in mut_steps
         if str(step.get("uses", "")).startswith("actions/cache/save@")
     )
+    assert save_step.get("if") == "steps.mutmut.outcome == 'success'"
     assert "github.run_attempt" in str(save_step["with"]["key"])
 
 

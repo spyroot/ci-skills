@@ -77,6 +77,11 @@ def _seed_mini_repo(tmp_path: Path) -> Path:
     (tests_dir / "test_consumer.py").write_text(
         "def test_ok():\n    assert True\n", encoding="utf-8"
     )
+    fixtures_dir = tmp_path / "tests" / "fixtures"
+    fixtures_dir.mkdir(parents=True)
+    (fixtures_dir / "sample-input.json").write_text(
+        '{"fixture": "v1"}\n', encoding="utf-8"
+    )
     return tmp_path
 
 
@@ -174,6 +179,19 @@ def test_closure_invalidation_on_import_ancestor_init_asset_test_and_version_edi
         python_version="3.11",
     ).uncached == (target,)
     bin_file.write_text("FLAG = True\n", encoding="utf-8")
+
+    # Non-Python test fixture under tests/fixtures/ invalidates cache
+    fixture_file = repo / "tests/fixtures/sample-input.json"
+    fixture_file.write_text('{"fixture": "v2"}\n', encoding="utf-8")
+    assert CACHE.plan_cache(
+        repo,
+        cache_dir,
+        (target,),
+        tests,
+        mutmut_version="3.8.0",
+        python_version="3.11",
+    ).uncached == (target,)
+    fixture_file.write_text('{"fixture": "v1"}\n', encoding="utf-8")
 
     # Owning test edit invalidates cache
     test_file = repo / "tests/python/test_consumer.py"

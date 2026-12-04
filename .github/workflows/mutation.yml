@@ -99,7 +99,7 @@ jobs:
             mutmut run "${selectors[@]}" 2>&1 | tee reports/raw/mutmut-run.txt
           fi
       - name: Record verified zero-survivor modules into mutation cache
-        if: always()
+        if: steps.mutmut.outcome == 'success'
         run: |
           mkdir -p reports/raw .cache/mutation
           if [[ -d mutants && -f reports/raw/mutation-cache-plan.json ]]; then
@@ -112,7 +112,7 @@ jobs:
               | tee reports/raw/mutation-cache-recorded.json
           fi
       - name: Save closure-keyed mutation cache
-        if: always()
+        if: steps.mutmut.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: .cache/mutation

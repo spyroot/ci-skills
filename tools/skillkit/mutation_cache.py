@@ -617,11 +617,15 @@ def discover_default_tests(
 def discover_also_copy_files(
     repo_root: Path, also_copy: Optional[Sequence[str]] = None
 ) -> tuple[str, ...]:
-    """Expand runtime assets listed in ``[tool.mutmut].also_copy`` into sorted files.
+    """Expand ``[tool.mutmut].also_copy`` and auto-copied ``tests/`` data files.
+
+    ``mutmut`` copies the entire ``tests/`` directory into its sandbox in
+    addition to ``also_copy``, so non-Python test fixtures and receipts under
+    ``tests/`` are hashed alongside ``also_copy`` assets.
 
     :param repo_root: Repository root directory.
     :param also_copy: Optional explicit list of asset paths; defaults to
-        ``[tool.mutmut].also_copy`` in ``pyproject.toml``.
+        ``[tool.mutmut].also_copy`` in ``pyproject.toml`` plus ``tests``.
     :returns: Sorted tuple of existing repo-relative POSIX asset file paths.
     :raises MutationCacheError: If ``pyproject.toml`` cannot be loaded when
         ``also_copy`` is omitted.
@@ -629,7 +633,7 @@ def discover_also_copy_files(
     entries = (
         tuple(also_copy)
         if also_copy is not None
-        else load_mutmut_config(repo_root).also_copy
+        else (*load_mutmut_config(repo_root).also_copy, "tests")
     )
     found: set[str] = set()
     for rel in entries:

@@ -576,7 +576,7 @@ jobs:
 
   required-result:
     name: required-result
-    if: always()
+    if: ${{ always() && !cancelled() && !contains(needs.*.result, 'cancelled') }}
     needs: [validate, gate-ci-skills-endpoints, test-install]
     runs-on: ubuntu-latest
     container:
