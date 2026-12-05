@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spyroot/ci-skills/schemas/command-help.schema.json",
+  "title": "Command help",
+  "description": "Offline help for one command or selected verb. Subcommand keys name the verbs in scope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "command", "summary", "description", "examples", "options", "output_modes", "usage", "subcommands"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "command": {"type": "string"},
+    "summary": {"type": "string"},
+    "description": {"type": "string"},
+    "examples": {"type": "array", "items": {"$ref": "#/$defs/example"}},
+    "options": {"$ref": "#/$defs/descriptions"},
+    "output_modes": {"$ref": "#/$defs/descriptions"},
+    "usage": {"type": "string"},
+    "subcommands": {"type": "object", "additionalProperties": {"$ref": "#/$defs/verb"}}
+  },
+  "$defs": {
+    "example": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "command"],
+      "properties": {"description": {"type": "string"}, "command": {"type": "string"}}
+    },
+    "descriptions": {"type": "object", "additionalProperties": {"type": "string"}},
+    "option_names": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "verb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose", "usage", "example", "required_options", "optional_options", "mutates"],
+      "properties": {
+        "purpose": {"type": "string"},
+        "usage": {"type": "string"},
+        "example": {"$ref": "#/$defs/example"},
+        "required_options": {"$ref": "#/$defs/option_names"},
+        "optional_options": {"$ref": "#/$defs/option_names"},
+        "mutates": {"type": "boolean"}
+      }
+    }
+  }
+}

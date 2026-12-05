@@ -21,6 +21,7 @@ import argparse
 import json
 import subprocess
 import sys
+import textwrap
 from collections.abc import MutableSet
 from dataclasses import replace
 from pathlib import Path
@@ -30,6 +31,7 @@ from conftest import REPO_ROOT, SCRIPT_ROOT, import_script_module, load_module
 
 CATALOG = import_script_module("lib.python.core.catalog")
 CLI = import_script_module("lib.python.core.cli")
+HELP = import_script_module("lib.python.core.help")
 MODES = import_script_module("lib.python.core.action_modes")
 PROJECT_BINDING = import_script_module("lib.python.core.project_binding")
 ENDPOINTS = import_script_module("lib.python.core.endpoints")
@@ -771,3 +773,562 @@ def test_offline_catalog_expands_its_declared_reference(
     contract = CATALOG.describe(script)
     assert contract["output_modes"] == output_modes
     assert contract["usage"] == usage
+
+
+def test_command_help_formatter_preserves_tokens_and_indentation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wrap prose cleanly without splitting option flags or long tokens."""
+    formatter = HELP.CommandHelpFormatter("tool.py")
+    wrap_calls: list[dict[str, object]] = []
+    fill_calls: list[dict[str, object]] = []
+    real_wrap = textwrap.wrap
+    real_fill = textwrap.fill
+
+    def spy_wrap(text: str, width: int = 70, **kwargs: object) -> list[str]:
+        wrap_calls.append({"width": width, **kwargs})
+        return real_wrap(text, width, **kwargs)
+
+    def spy_fill(text: str, width: int = 70, **kwargs: object) -> str:
+        fill_calls.append({"width": width, **kwargs})
+        return real_fill(text, width, **kwargs)
+
+    monkeypatch.setattr(HELP.textwrap, "wrap", spy_wrap)
+    monkeypatch.setattr(HELP.textwrap, "fill", spy_fill)
+
+    sample = "  use   --long-option   superlongunbreakabletoken  "
+    assert formatter._split_lines(sample, 16) == [
+        "use",
+        "--long-option",
+        "superlongunbreakabletoken",
+    ]
+    assert wrap_calls == [
+        {"width": 16, "break_long_words": False, "break_on_hyphens": False}
+    ]
+
+    assert formatter._fill_text(sample, 16, "  ") == (
+        "  use\n  --long-option\n  superlongunbreakabletoken"
+    )
+    assert fill_calls == [
+        {
+            "width": 16,
+            "initial_indent": "  ",
+            "subsequent_indent": "  ",
+            "break_long_words": False,
+            "break_on_hyphens": False,
+        }
+    ]
+
+
+def test_command_help_readers_validate_text_labels_and_examples() -> None:
+    """Validate optional text, label maps, and example sequences in CommandHelp."""
+    empty = HELP.CommandHelp({})
+    assert empty.text("missing") == ""
+    assert empty.text("missing", "fallback") == "fallback"
+    assert HELP.CommandHelp({"purpose": "ok"}).text("purpose", "fallback") == "ok"
+    with pytest.raises(TypeError, match=r"^catalogue field purpose must be text$"):
+        HELP.CommandHelp({"purpose": 42}).text("purpose")
+
+    assert empty.labels("options") == {}
+    assert HELP.CommandHelp({"options": {"--json": "Emit JSON"}}).labels("options") == {
+        "--json": "Emit JSON"
+    }
+    for bad_labels in (["not-a-map"], {1: "value"}, {"--flag": 2}):
+        with pytest.raises(
+            TypeError, match=r"^catalogue field options must map text to text$"
+        ):
+            HELP.CommandHelp({"options": bad_labels}).labels("options")
+
+    assert empty.examples("tool.py") == ["Inspect the command: tool.py --describe"]
+    assert HELP.CommandHelp({"examples": []}).examples("tool.py") == []
+    assert HELP.CommandHelp(
+        {"examples": [{"description": "Check state", "command": "tool.py --json"}]}
+    ).examples("tool.py") == ["Check state: tool.py --json"]
+    for bad_examples in (123, "bad", b"bad"):
+        with pytest.raises(TypeError, match=r"^catalogue examples must be a sequence$"):
+            HELP.CommandHelp({"examples": bad_examples}).examples("tool.py")
+    with pytest.raises(TypeError, match=r"^catalogue example must be a mapping$"):
+        HELP.CommandHelp({"examples": ["bad"]}).examples("tool.py")
+    for bad_row in (
+        {"description": 1, "command": "tool.py"},
+        {"description": "Run", "command": 2},
+    ):
+        with pytest.raises(TypeError, match=r"^catalogue example fields must be text$"):
+            HELP.CommandHelp({"examples": [bad_row]}).examples("tool.py")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    (
+        (["get"], "get"),
+        (["--json", "list"], "list"),
+        (["--project", "list"], None),
+        (["--project=list", "get"], "get"),
+        (["--one", "list"], None),
+        (["--project"], None),
+        (["unknown"], None),
+    ),
+)
+def test_command_help_selected_verb_skips_option_values_and_dangling_flags(
+    arguments: list[str], expected: str | None
+) -> None:
+    """Resolve the explicit verb without mistaking option values for subcommands."""
+    parser = argparse.ArgumentParser(prog="tool.py", add_help=False)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--project")
+    parser.add_argument("--one", nargs=1)
+    helper = HELP.CommandHelp({"subcommands": {"get": {}, "list": {}}})
+
+    assert helper.selected_verb(parser, arguments) == expected
+
+
+def test_command_help_discovery_projects_command_and_verb_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project command-level and verb-level discovery records with all fallbacks."""
+    from types import MappingProxyType
+
+    command = "dir/sub/sample.py"
+    monkeypatch.setattr(
+        HELP,
+        "HELP_VERB_OPTIONS",
+        MappingProxyType(
+            {
+                **HELP.HELP_VERB_OPTIONS,
+                command: MappingProxyType(
+                    {"get": ("--filter",), "create": ("--title",), "delete": ()}
+                ),
+            }
+        ),
+    )
+    parser = argparse.ArgumentParser(prog="sample.py", add_help=False)
+    parser.add_argument("--json", action="store_true", help="parser json")
+    parser.add_argument("--yaml", action="store_true", help="parser yaml")
+    parser.add_argument("--human", action="store_true", help="parser human")
+    parser.add_argument("--binding", help="parser binding")
+    parser.add_argument("--bare")
+    parser.add_argument("--secret", help=argparse.SUPPRESS)
+    parser.add_argument("--job-url", help="job url")
+    parser.add_argument("--filter", help="filter text")
+    parser.add_argument("--title", help="title text")
+
+    document = {
+        "command": command,
+        "purpose": "Root purpose.",
+        "use_when": "Root use_when.",
+        "options": {
+            "--json": "Catalog JSON",
+            "--yaml": "Catalog YAML",
+            "--human": "Catalog Human",
+        },
+        "examples": [
+            {
+                "description": "Declared get example",
+                "command": "sample.py get --filter ok --json",
+            },
+            {
+                "description": "Secondary get example",
+                "command": "sample.py get --filter other --json",
+            },
+        ],
+        "subcommands": {
+            "get": {"purpose": "Verb get purpose.", "mutates": False},
+            "create": {"required_options": ["--job-url"], "mutates": True},
+            "delete": {"purpose": "Delete item."},
+        },
+    }
+    helper = HELP.CommandHelp(document)
+
+    full = helper.discovery(parser, None)
+    assert full == {
+        "schema_version": "1.0",
+        "command": command,
+        "summary": "Root purpose.",
+        "description": "Root use_when.",
+        "examples": [
+            {
+                "description": "Declared get example",
+                "command": "sample.py get --filter ok --json",
+            },
+            {
+                "description": "Root purpose.",
+                "command": 'sample.py create --job-url "$JOB_URL" --dry-run --json',
+            },
+            {
+                "description": "Delete item.",
+                "command": "sample.py delete --json",
+            },
+        ],
+        "options": {
+            "--json": "Catalog JSON",
+            "--yaml": "Catalog YAML",
+            "--human": "Catalog Human",
+            "--binding": "parser binding",
+            "--bare": "",
+            "--job-url": "job url",
+            "--filter": "filter text",
+            "--title": "title text",
+        },
+        "output_modes": {
+            "json": "Catalog JSON",
+            "yaml": "Catalog YAML",
+            "human": "Catalog Human",
+        },
+        "usage": "sample.py {get,create,delete} [options]",
+        "subcommands": {
+            "get": {
+                "purpose": "Verb get purpose.",
+                "usage": "sample.py get [options]",
+                "example": {
+                    "description": "Declared get example",
+                    "command": "sample.py get --filter ok --json",
+                },
+                "required_options": [],
+                "optional_options": [
+                    "--json",
+                    "--yaml",
+                    "--human",
+                    "--binding",
+                    "--bare",
+                    "--filter",
+                ],
+                "mutates": False,
+            },
+            "create": {
+                "purpose": "Root purpose.",
+                "usage": 'sample.py create --job-url "$JOB_URL" [options]',
+                "example": {
+                    "description": "Root purpose.",
+                    "command": 'sample.py create --job-url "$JOB_URL" --dry-run --json',
+                },
+                "required_options": ["--job-url"],
+                "optional_options": [
+                    "--json",
+                    "--yaml",
+                    "--human",
+                    "--binding",
+                    "--bare",
+                    "--title",
+                ],
+                "mutates": True,
+            },
+            "delete": {
+                "purpose": "Delete item.",
+                "usage": "sample.py delete [options]",
+                "example": {
+                    "description": "Delete item.",
+                    "command": "sample.py delete --json",
+                },
+                "required_options": [],
+                "optional_options": [
+                    "--json",
+                    "--yaml",
+                    "--human",
+                    "--binding",
+                    "--bare",
+                ],
+                "mutates": False,
+            },
+        },
+    }
+    assert full["subcommands"]["delete"]["mutates"] is False
+
+    scoped = helper.discovery(parser, "create")
+    assert scoped == {
+        "schema_version": "1.0",
+        "command": command,
+        "summary": "Root purpose.",
+        "description": "Root use_when.",
+        "examples": [
+            {
+                "description": "Root purpose.",
+                "command": 'sample.py create --job-url "$JOB_URL" --dry-run --json',
+            }
+        ],
+        "options": {
+            "--json": "Catalog JSON",
+            "--yaml": "Catalog YAML",
+            "--human": "Catalog Human",
+            "--binding": "parser binding",
+            "--bare": "",
+            "--job-url": "job url",
+            "--title": "title text",
+        },
+        "output_modes": {
+            "json": "Catalog JSON",
+            "yaml": "Catalog YAML",
+            "human": "Catalog Human",
+        },
+        "usage": 'sample.py create --job-url "$JOB_URL" [options]',
+        "subcommands": {"create": full["subcommands"]["create"]},
+    }
+
+    overrides = HELP.CommandHelp(
+        {
+            "command": command,
+            "summary": "Explicit summary.",
+            "purpose": "Unused purpose.",
+            "description": "Explicit description.",
+            "use_when": "Unused use_when.",
+            "usage": "sample.py custom",
+            "output_modes": {"ndjson": "Line-delimited JSON"},
+            "subcommands": {"delete": {"purpose": "Delete item."}},
+        }
+    ).discovery(parser, None)
+    assert overrides["summary"] == "Explicit summary."
+    assert overrides["description"] == "Explicit description."
+    assert overrides["usage"] == "sample.py custom"
+    assert overrides["output_modes"] == {"ndjson": "Line-delimited JSON"}
+
+
+def test_command_help_render_covers_all_sections_and_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Render all ordered help sections, verb filtering, defaults, and references."""
+    refs = {
+        "with_refs.py": {
+            "reference": [
+                {
+                    "name": "Binding Guide",
+                    "summary": "Explains target binding.",
+                    "pointer": "get binding-guide",
+                }
+            ]
+        },
+        "no_refs.py": {"reference": []},
+    }
+    monkeypatch.setattr(HELP, "proposition", lambda name: refs[name])
+
+    def make_parser(prog: str) -> argparse.ArgumentParser:
+        result = argparse.ArgumentParser(
+            prog=prog, add_help=False, formatter_class=HELP.CommandHelpFormatter
+        )
+        result.add_argument("-j", "--json", action="store_true", help="raw json")
+        result.add_argument("--yaml", action="store_true", help="raw yaml")
+        result.add_argument("--human", action="store_true", help="raw human")
+        result.add_argument("--extra", help="extra parser flag")
+        return result
+
+    parser_a = make_parser("tool-a.py")
+    full_text = HELP.CommandHelp(
+        {
+            "command": "with_refs.py",
+            "summary": "Explicit summary.",
+            "purpose": "Fallback purpose.",
+            "description": "Explicit description.",
+            "use_when": "Fallback use_when.",
+            "requires_authorities": ["gitlab", "kubernetes"],
+            "required_options": ["--req-a", "--req-b"],
+            "side_effects": "Writes state.",
+            "returns": "Structured report.",
+            "credentials": ["GITLAB_TOKEN: API token", "KUBECONFIG: Cluster file"],
+            "examples": [{"description": "Run tool", "command": "tool-a.py --json"}],
+            "options": {"--json": "Catalog JSON label"},
+            "output_modes": {"compact": "One line"},
+            "usage": "tool-a.py --run",
+            "exit_codes": {"0": "OK", "2": "Blocked"},
+        }
+    ).render(parser_a)
+
+    headings = [
+        "Summary:\n",
+        "Description:\n",
+        "Examples:\n",
+        "Options:\n",
+        "Output modes:\n",
+        "Usage:\n",
+        "References:\n",
+    ]
+    positions = [full_text.index(heading) for heading in headings]
+    assert positions == sorted(positions)
+    summary_section = full_text[positions[0] : positions[1]]
+    description_section = " ".join(full_text[positions[1] : positions[2]].split())
+    examples_section = " ".join(full_text[positions[2] : positions[3]].split())
+    options_section = full_text[positions[3] : positions[4]]
+    modes_section = full_text[positions[4] : positions[5]]
+    usage_section = full_text[positions[5] : positions[6]]
+    refs_section = " ".join(full_text[positions[6] :].split())
+
+    assert "Explicit summary." in summary_section
+    assert "Providers:" not in summary_section
+    assert "Explicit description." in description_section
+    assert (
+        "Providers: gitlab, kubernetes. Configure access for "
+        "those required by the selected operation."
+    ) in description_section
+    assert "Requires: --req-a, --req-b." in description_section
+    assert "Side effects: Writes state." in description_section
+    assert "Returns: Structured report." in description_section
+    assert "\n  Credentials:\n" in full_text
+    assert "GITLAB_TOKEN: API token" in description_section
+    assert "KUBECONFIG: Cluster file" in description_section
+    assert "Run tool: tool-a.py --json" in examples_section
+    assert "Catalog JSON label" in options_section
+    assert "--extra" in options_section
+    assert "compact: One line" in modes_section
+    assert "tool-a.py --run" in usage_section
+    assert "Exit 0: OK." in usage_section
+    assert "Exit 2: Blocked." in usage_section
+    assert "Binding Guide: Explains target binding." in refs_section
+    assert "reference.py get binding-guide" in refs_section
+
+    parser_b = make_parser("tool-b.py")
+    expected_usage = parser_b.format_usage().strip()
+    fallback_text = HELP.CommandHelp(
+        {
+            "command": "no_refs.py",
+            "purpose": "Fallback purpose.",
+            "use_when": "Fallback use_when.",
+            "required_options": ["--root-only"],
+            "subcommands": {
+                "create": {"required_options": ["--a", "--b"]},
+                "list": {},
+            },
+            "options": {
+                "--json": "Emit JSON",
+                "--yaml": "Emit YAML",
+                "--human": "Emit Human",
+            },
+        }
+    ).render(parser_b, verb="create")
+
+    assert "Fallback purpose." in fallback_text
+    assert "Fallback use_when." in fallback_text
+    assert "Providers:" not in fallback_text
+    assert "Requires:" not in fallback_text
+    assert "create requires: --a, --b." in " ".join(fallback_text.split())
+    assert "list requires:" not in fallback_text
+    assert "Side effects:" not in fallback_text
+    assert "Returns:" not in fallback_text
+    assert "Credentials:" not in fallback_text
+    assert "Inspect the command: tool-b.py --describe" in fallback_text
+    options_b = fallback_text[
+        fallback_text.index("Options:\n") : fallback_text.index("Output modes:\n")
+    ]
+    assert "--json" in options_b
+    assert "Emit JSON" in options_b
+    assert "--extra" not in options_b
+    modes_b = fallback_text[
+        fallback_text.index("Output modes:\n") : fallback_text.index("Usage:\n")
+    ]
+    assert [line.strip() for line in modes_b.splitlines() if line.strip()] == [
+        "Output modes:",
+        "json: Emit JSON",
+        "yaml: Emit YAML",
+        "human: Emit Human",
+    ]
+    usage_b = " ".join(fallback_text[fallback_text.index("Usage:\n") :].split())
+    assert expected_usage in usage_b
+    assert "References:" not in fallback_text
+
+    minimal_text = HELP.CommandHelp(
+        {"command": "no_refs.py", "purpose": "Minimal.", "use_when": "Minimal use."}
+    ).render(make_parser("tool-c.py"))
+    assert "Requires:" not in minimal_text
+
+
+def test_command_help_schema_immutability_and_independent_verb_contracts() -> None:
+    """Validate command-help schema, HELP_VERB_OPTIONS immutability, and all 4 commands."""
+    from copy import deepcopy
+
+    from jsonschema import Draft202012Validator, ValidationError
+
+    # 1. HELP_VERB_OPTIONS and its inner per-command verb mappings are immutable.
+    with pytest.raises(TypeError):
+        CATALOG.HELP_VERB_OPTIONS["injected.py"] = {}  # type: ignore[index]
+    for verb_map in CATALOG.HELP_VERB_OPTIONS.values():
+        with pytest.raises(TypeError):
+            verb_map["injected"] = ()  # type: ignore[index]
+
+    # 2. Metaschema check and negative fixture checks on schemas/command-help.schema.json.
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "command-help.schema.json").read_text(encoding="utf-8")
+    )
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+
+    # 3. Validate all 4 real commands + every verb in-memory AND via -h --json / --json -h.
+    skill_bin = REPO_ROOT / "ci-skills" / "bin"
+    command_parsers = {
+        "bin/ci-api": import_script_module("lib.python.core.read_cli").build_api_parser,
+        "gitlab_mr.py": load_module(
+            "gitlab_mr_help_test", skill_bin / "gitlab_mr.py"
+        ).build_parser,
+        "gitlab_pipeline.py": load_module(
+            "gitlab_pipeline_help_test", skill_bin / "gitlab_pipeline.py"
+        ).build_parser,
+        "gitlab_job.py": load_module(
+            "gitlab_job_help_test", skill_bin / "gitlab_job.py"
+        ).build_parser,
+    }
+    assert set(command_parsers) == set(CATALOG.HELP_VERB_OPTIONS)
+
+    sample_valid: dict[str, object] | None = None
+    for command_name, builder in command_parsers.items():
+        contract = CATALOG.describe(command_name)
+        helper = HELP.CommandHelp(contract)
+        for verb in (None, *CATALOG.HELP_VERB_OPTIONS[command_name]):
+            cli = builder()
+            if cli.help_contract is None:
+                cli.prog = Path(command_name).name
+            # In-memory discovery document must validate directly against schema.
+            record = helper.discovery(cli, verb)
+            validator.validate(record)
+            if sample_valid is None:
+                sample_valid = deepcopy(record)
+
+            # Both flag orders (-h --json and --json -h) emit identical single-line JSON.
+            prefix = (verb,) if verb else ()
+            cli.requested = (*prefix, "-h", "--json")
+            out_a = cli.format_help()
+            cli.requested = (*prefix, "--json", "-h")
+            out_b = cli.format_help()
+            assert out_a == out_b
+            assert "\n" not in out_a.strip()
+            validator.validate(json.loads(out_a))
+
+    # 4. Independent option membership & primary example assertions.
+    mr_update = HELP.CommandHelp(CATALOG.describe("gitlab_mr.py")).discovery(
+        command_parsers["gitlab_mr.py"](), "update"
+    )
+    assert "--mr-iid" in mr_update["subcommands"]["update"]["required_options"]
+    assert "--description-file" in mr_update["options"]
+    assert "--milestone-id" in mr_update["options"]
+    assert (
+        "--description-file" in mr_update["subcommands"]["update"]["optional_options"]
+    )
+    assert "--milestone-id" in mr_update["subcommands"]["update"]["optional_options"]
+    for create_only in ("--source-branch", "--target-branch", "--title"):
+        assert create_only not in mr_update["options"]
+    assert "--milestone-id" in mr_update["subcommands"]["update"]["example"]["command"]
+
+    pipe_help = HELP.CommandHelp(CATALOG.describe("gitlab_pipeline.py"))
+    pipe_start = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "start")
+    pipe_get = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "get")
+    pipe_watch = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "watch")
+    assert "--file-variable" in pipe_start["options"]
+    assert "--file-variable" in pipe_start["subcommands"]["start"]["optional_options"]
+    assert "--file-variable" not in pipe_get["options"]
+    assert "--file-variable" not in pipe_watch["options"]
+    assert "--live-plan" in pipe_start["subcommands"]["start"]["example"]["command"]
+
+    # 5. Negative schema fixtures: missing required field, unknown property, wrong type, dupes.
+    assert sample_valid is not None
+    missing_usage = deepcopy(sample_valid)
+    del missing_usage["usage"]
+    with pytest.raises(ValidationError):
+        validator.validate(missing_usage)
+
+    unknown_prop = {**sample_valid, "unexpected_field": True}
+    with pytest.raises(ValidationError):
+        validator.validate(unknown_prop)
+
+    wrong_type = {**sample_valid, "command": 123}
+    with pytest.raises(ValidationError):
+        validator.validate(wrong_type)
+
+    dup_options = deepcopy(sample_valid)
+    first_verb = next(iter(dup_options["subcommands"]))  # type: ignore[arg-type]
+    dup_options["subcommands"][first_verb]["required_options"] = ["--x", "--x"]  # type: ignore[index]
+    with pytest.raises(ValidationError):
+        validator.validate(dup_options)
