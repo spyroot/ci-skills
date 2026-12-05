@@ -30,6 +30,183 @@ exclude_also = [
     "if __name__ == .__main__.:",
 ]
 
+[tool.ci-skills.focused-mutation]
+# CP1 retains the reusable modules selected by the original Agent mutation job.
+targets = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/authority.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_probe.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_proof.py",
+    "tools/ci_required_result.py",
+    "tools/qualify_agent_cleanup.py",
+    "tools/skillkit/agent_cleanup.py",
+    "tools/skillkit/installed_copy.py",
+]
+shared_paths = [
+    ".github/workflows/mutation.yml",
+    ".github/workflows/validate.yml",
+    "environment.yml",
+    "inventory/ci/smoke-tests.yaml",
+    "pyproject.toml",
+    "tests/python/test_validate_workflow_policy.py",
+    "tests/python/conftest.py",
+    "tools/classify_changed_paths.py",
+    "tools/mutation_cache.py",
+    "tools/skillkit/mutation_cache.py",
+    "tools/skillkit/mutation_scope.py",
+]
+
+[tool.ci-skills.focused-mutation.test_owners]
+"tests/python/test_catalog.py" = [
+    "ci-skills/lib/python/core/catalog.py",
+]
+"tests/python/test_propositions.py" = ["ci-skills/lib/python/core/catalog.py"]
+"tests/python/test_gitlab_agent_absence.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/absence.py",
+]
+"tests/python/test_gitlab_agent_cli.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/cli.py",
+]
+"tests/python/test_gitlab_agent_connect.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connect.py",
+]
+"tests/python/test_gitlab_agent_connection.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connect.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/connection.py",
+]
+"tests/python/test_gitlab_agent_plan.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/plan.py",
+]
+"tests/python/test_ci_required_result.py" = ["tools/ci_required_result.py"]
+"tests/python/test_gitlab_agent_authority.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/authority.py",
+]
+"tests/python/test_gitlab_agent_delete.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/delete.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/terms.py",
+]
+"tests/python/test_gitlab_agent_recovery.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/recovery.py",
+]
+"tests/python/test_gitlab_agent_ci_access.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_probe.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/ci_access_proof.py",
+]
+"tests/python/test_agent_cleanup_qualification.py" = [
+    "tools/qualify_agent_cleanup.py",
+    "tools/skillkit/agent_cleanup.py",
+    "tools/skillkit/installed_copy.py",
+]
+"tests/python/test_mirror_qualification.py" = ["tools/skillkit/installed_copy.py"]
+"tests/python/test_gitlab_pipeline.py" = [
+    "ci-skills/lib/python/core/gitlab/gitlab_pipelines.py",
+]
+"tests/python/test_gitlab_branch_protection.py" = [
+    "ci-skills/lib/python/core/gitlab/branch_protection_options.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_branch_protection.py",
+]
+"tests/python/test_gitlab_variable.py" = [
+    "ci-skills/lib/python/core/gitlab/variable_options.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_variable.py",
+]
+"tests/python/test_mutation_cache.py" = ["tools/skillkit/mutation_cache.py"]
+"tests/python/test_mutation_scope.py" = ["tools/skillkit/mutation_scope.py"]
+# Registered contract, CLI, fixture, and legacy test suites without dedicated
+# focused-mutation targets yet (editing their source modules still mutates
+# those sources directly).
+"tests/python/test_access_core.py" = []
+"tests/python/test_access_publication_cli.py" = []
+"tests/python/test_action_modes.py" = []
+"tests/python/test_agent_namespace_cleanup.py" = []
+"tests/python/test_agent_profile.py" = []
+"tests/python/test_artifact_storage.py" = []
+"tests/python/test_boundary_contracts.py" = []
+"tests/python/test_callback_interface.py" = []
+"tests/python/test_callbacks.py" = []
+"tests/python/test_ceph_cluster.py" = []
+"tests/python/test_changed_paths.py" = []
+"tests/python/test_ci15_contracts.py" = []
+"tests/python/test_ci15_project_name.py" = []
+"tests/python/test_cilium_core.py" = []
+"tests/python/test_cli_contract.py" = []
+"tests/python/test_collectors.py" = []
+"tests/python/test_command_authorities.py" = []
+"tests/python/test_endpoints.py" = []
+"tests/python/test_event_trace_benchmark.py" = []
+"tests/python/test_gitlab_access.py" = []
+"tests/python/test_gitlab_actions.py" = []
+"tests/python/test_gitlab_agent.py" = []
+"tests/python/test_gitlab_agent_compensation.py" = []
+"tests/python/test_gitlab_agent_credentials.py" = []
+"tests/python/test_gitlab_agent_evidence.py" = []
+"tests/python/test_gitlab_agent_existing.py" = []
+"tests/python/test_gitlab_agent_fresh.py" = []
+"tests/python/test_gitlab_agent_installation.py" = []
+"tests/python/test_gitlab_agent_pod.py" = []
+"tests/python/test_gitlab_agent_receipt.py" = []
+"tests/python/test_gitlab_agent_registration.py" = []
+"tests/python/test_gitlab_agent_secret.py" = []
+"tests/python/test_gitlab_agent_workflow.py" = []
+"tests/python/test_gitlab_binding_cli.py" = []
+"tests/python/test_gitlab_consumer_actions.py" = []
+"tests/python/test_gitlab_create_concurrency.py" = []
+"tests/python/test_gitlab_job_cli.py" = []
+"tests/python/test_gitlab_jobs.py" = []
+"tests/python/test_gitlab_mirror.py" = []
+"tests/python/test_gitlab_pipeline_start.py" = []
+"tests/python/test_gitlab_pipeline_watch.py" = []
+"tests/python/test_gitlab_runner_lifecycle.py" = []
+"tests/python/test_gitlab_runner_manager.py" = []
+"tests/python/test_gitlab_runner_manager_chart.py" = []
+"tests/python/test_gitlab_runner_manager_helm_deploy.py" = []
+"tests/python/test_gitlab_runner_manager_helm_values.py" = []
+"tests/python/test_gitlab_runner_recovery.py" = []
+"tests/python/test_gitlab_transport_retry.py" = []
+"tests/python/test_helm_native.py" = []
+"tests/python/test_http.py" = []
+"tests/python/test_image_build_chain.py" = []
+"tests/python/test_image_build_chain_command.py" = []
+"tests/python/test_installed_package.py" = []
+"tests/python/test_installer.py" = []
+"tests/python/test_kubeconfig_pin.py" = []
+"tests/python/test_live_acceptance.py" = []
+"tests/python/test_live_gate.py" = []
+"tests/python/test_live_smoke.py" = []
+"tests/python/test_mtu_consistency.py" = []
+"tests/python/test_neutrality.py" = []
+"tests/python/test_node_local_cli.py" = []
+"tests/python/test_node_local_collectors.py" = []
+"tests/python/test_node_pod.py" = []
+"tests/python/test_nvidia_gpu_operator.py" = []
+"tests/python/test_oci.py" = []
+"tests/python/test_ocp_artifact_lifecycle.py" = []
+"tests/python/test_ocp_csr.py" = []
+"tests/python/test_ocp_join.py" = []
+"tests/python/test_ocp_native_input.py" = []
+"tests/python/test_ocp_node_onboard.py" = []
+"tests/python/test_olm_operator.py" = []
+"tests/python/test_pod_file_script.py" = []
+"tests/python/test_podman_readiness.py" = []
+"tests/python/test_portability_gate.py" = []
+"tests/python/test_portable_receipt.py" = []
+"tests/python/test_portable_sources.py" = []
+"tests/python/test_project_binding.py" = []
+"tests/python/test_provenance.py" = []
+"tests/python/test_redaction.py" = []
+"tests/python/test_render_manifest.py" = []
+"tests/python/test_report_human.py" = []
+"tests/python/test_runner_scope_lifecycle.py" = []
+"tests/python/test_runtime_stdin.py" = []
+"tests/python/test_skill_package.py" = []
+"tests/python/test_status_cli.py" = []
+"tests/python/test_target_profiles.py" = []
+"tests/python/test_target_resolution.py" = []
+"tests/python/test_target_runtime.py" = []
+"tests/python/test_tool_pod.py" = []
+"tests/python/test_toolbox_workflows.py" = []
+"tests/python/test_tooling.py" = []
+
 [tool.mutmut]
 source_paths = ["ci-skills/lib/python/"]
 # Sandbox profile: mutmut runs the suite inside its untracked mutants/ copy,

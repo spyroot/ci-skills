@@ -111,7 +111,11 @@ def prepare_fresh_connect(
     scope = selection.scope
     namespace_uid = _namespace_uid(authorities, selection, deadline)
     absence = verify_agent_logical_absence(
-        authorities.gitlab, kubernetes, selection, timeout=deadline.remaining()
+        authorities.gitlab,
+        kubernetes,
+        selection,
+        timeout=deadline.remaining(),
+        parallel=True,
     )
     if absence.cluster_uid != authorities.cluster_uid:
         raise KubernetesError("agent_plan_cluster_changed")

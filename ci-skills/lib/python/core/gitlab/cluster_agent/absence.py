@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final
 
@@ -35,6 +36,7 @@ _CHART_KINDS: Final = (
 )
 _RUN_KINDS: Final = ("namespaces", "pods", "configmaps", "secrets", *_CHART_KINDS[1:])
 _RUN_PRESENT: Final = "agent_absence_run_markers_present"
+_DEPLOYED_STATUS: Final = "deployed"
 _RELEASE_PRESENT: Final = "agent_absence_release_present"
 _CHART_PRESENT: Final = "agent_absence_chart_markers_present"
 
@@ -97,13 +99,15 @@ def verify_agent_logical_absence(
     selection: ConnectSelection,
     *,
     timeout: float,
+    parallel: bool = False,
 ) -> LogicalAgentAbsence:
-    """Verify a repeat delete's exact logical selector without any mutation.
+    """Verify the selected Agent's logical scope is empty before connect or after delete.
 
     :param gitlab: Credential-bound GitLab service for the selected project.
     :param kubernetes: Credential-bound Kubernetes service for the selected cluster.
     :param selection: Exact caller project, Agent, run and derived release.
     :param timeout: Maximum remaining verification time, in seconds.
+    :param parallel: Overlap independent metadata reads during a fresh connect.
     :returns: Current project, logical release, and cluster identity.
     :raises KubernetesError: The logical scope still exists or cannot be verified.
     :raises GitLabAPIError: The selected native GitLab scope cannot be read.
@@ -126,7 +130,7 @@ def verify_agent_logical_absence(
 
     release = selection.release
     storage = helm_storage_name(
-        HelmRelease(release, selection.scope.namespace, 1, "deployed")
+        HelmRelease(release, selection.scope.namespace, 1, _DEPLOYED_STATUS)
     )
     run_kinds = ",".join(_RUN_KINDS)
     run_id = selection.scope.run_id
@@ -154,7 +158,15 @@ def verify_agent_logical_absence(
             _CHART_PRESENT,
         ),
     )
-    for kinds, flag, selector, present in probes:
-        _empty(kubernetes, deadline, kinds, flag, selector, present)
+    if parallel:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            reads = [
+                pool.submit(_empty, kubernetes, deadline, *probe) for probe in probes
+            ]
+            for read in reads:
+                read.result()
+    else:
+        for probe in probes:
+            _empty(kubernetes, deadline, *probe)
     cluster_uid = deadline.call(read_agent_cluster_uid, kubernetes)
     return LogicalAgentAbsence(project, release, cluster_uid)

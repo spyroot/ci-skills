@@ -291,7 +291,7 @@ def _read_artifact(service: GitLabService, endpoint: str) -> tuple[JSONObject, s
         or datetime.fromisoformat(timestamp).utcoffset() is None
     ):
         raise CiAccessError("agent_ci_artifact_timestamp_invalid")
-    return proof, hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return proof, hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _verify_blobs(
