@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-04T16:51:11.956541+00:00",
+  "captured_at": "2026-12-05T23:09:59.817505+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "3c7e44ff9c6dc227daa6ae5fb60087cd31ea4717bc8724354fdf06cfad9d9bc4",
+  "plan_digest": "4441701a24e46890ae1beb43d9b009706585089c7c4391d01495094d2d81b2e3",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1483767936,
+        "id": 1485198013,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 77,
+        "id": 79,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-04T16:50:33.446Z",
+        "last_successful_update_at": "2026-12-05T23:09:25.580Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "70019992cd62886568fd9eec8d9c93cd5eaf73a55ac8987a78e6a7bd9464e754",
-    "file_count": 344,
-    "functional_digest": "474f2fc8493d9626f3c5472658e2ad1d60ae29df30fe081c288d5a498bd150fd",
+    "digest": "2cf03f161cdcab08014332e59a028f6f212ffe9131efb56eb77979f57c13b31a",
+    "file_count": 345,
+    "functional_digest": "2f0154d0400bfe0232dc8a0e7f6f77c22e0b7f8409eca931a734a7191f5a0cde",
     "revision": {
       "source": "installer_record",
-      "value": "d143e4ae058d1afaa9226953d3a965f4b08bcdf6",
+      "value": "67d5928063f7570b5f1c7001b149676ee2ec3879",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "d143e4ae058d1afaa9226953d3a965f4b08bcdf6"
+  "tested_revision": "67d5928063f7570b5f1c7001b149676ee2ec3879"
 }

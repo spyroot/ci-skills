@@ -965,3 +965,64 @@ def test_cluster_policy_version_wins_when_driver_crd_disabled() -> None:
     assert node["matched_driver_crs"] == ["pool-leftover"]
     assert node["desired_driver_version"] == "570.158.01"
     assert node["driver_drift"] is False
+
+
+def test_cli_accepts_first_explicit_node_and_namespace_overriding_defaults(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Issue #202: SingleValue must allow overriding non-None defaults while rejecting conflicts."""
+    from uuid import uuid4
+
+    from lib.python.core.runner_options import SINGULAR_CONFLICT
+
+    cli = build_parser()
+    node_a = f"gpu-node-{uuid4().hex[:8]}"
+    node_b = f"gpu-node-{uuid4().hex[:8]}"
+    ns_a = f"gpu-ns-{uuid4().hex[:8]}"
+    ns_b = f"gpu-ns-{uuid4().hex[:8]}"
+
+    # 1. Defaults apply when options are omitted.
+    defaults = cli.parse_args(["health-check"])
+    assert defaults.node == "*"
+    assert defaults.namespace == DEFAULT_GPU_NAMESPACE
+
+    # 2. First explicit --node and non-default --namespace succeed without polluting vars(args).
+    explicit = cli.parse_args(["health-check", "--node", node_a, "--namespace", ns_a])
+    assert explicit.node == node_a
+    assert explicit.namespace == ns_a
+    assert set(vars(explicit)) == set(vars(defaults))
+
+    # 3. Equal repeats are accepted.
+    repeated = cli.parse_args(
+        [
+            "health-check",
+            "--node",
+            node_a,
+            "--node",
+            node_a,
+            "--namespace",
+            ns_a,
+            "--namespace",
+            ns_a,
+        ]
+    )
+    assert repeated.node == node_a
+    assert repeated.namespace == ns_a
+
+    # 4. Conflicting explicit values still fail with SINGULAR_CONFLICT.
+    with pytest.raises(SystemExit) as conflict:
+        cli.parse_args(["health-check", "--node", node_a, "--node", node_b])
+    assert conflict.value.code == 2
+    assert f"{SINGULAR_CONFLICT}--node" in capsys.readouterr().err
+
+    # 5. Explicit default followed by a different value still conflicts.
+    with pytest.raises(SystemExit) as default_then_other:
+        cli.parse_args(["health-check", "--node", "*", "--node", node_a])
+    assert default_then_other.value.code == 2
+    assert f"{SINGULAR_CONFLICT}--node" in capsys.readouterr().err
+
+    # 6. Conflicting non-default --namespace values fail with SINGULAR_CONFLICT.
+    with pytest.raises(SystemExit) as ns_conflict:
+        cli.parse_args(["health-check", "--namespace", ns_a, "--namespace", ns_b])
+    assert ns_conflict.value.code == 2
+    assert f"{SINGULAR_CONFLICT}--namespace" in capsys.readouterr().err
