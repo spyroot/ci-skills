@@ -684,9 +684,11 @@ jobs:
               awk -F': ' '$2 == "timeout" || $2 == "suspicious" { gsub(/^[[:space:]]+/, "", $1); print $1 }' \
                 "$GITHUB_WORKSPACE/reports/raw/mutation-results.txt"
             )
-            if (( ${#retry_mutants[@]} > 0 && ${#retry_mutants[@]} <= 50 )); then
-              printf 'Retrying %d transient timeout/suspicious mutants serially...\n' "${#retry_mutants[@]}"
-              mutmut run --max-children 1 "${retry_mutants[@]}" >>"$GITHUB_WORKSPACE/reports/raw/mutation-run.txt" 2>&1 || {
+            if (( ${#retry_mutants[@]} > 0 && ${#retry_mutants[@]} <= 150 )); then
+              printf 'Retrying %d transient timeout/suspicious mutants serially...\n' \
+                "${#retry_mutants[@]}"
+              mutmut run --max-children 1 "${retry_mutants[@]}" \
+                >>"$GITHUB_WORKSPACE/reports/raw/mutation-run.txt" 2>&1 || {
                 tail -80 "$GITHUB_WORKSPACE/reports/raw/mutation-run.txt"
                 exit 1
               }
