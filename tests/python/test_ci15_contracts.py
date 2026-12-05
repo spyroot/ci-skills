@@ -1197,3 +1197,112 @@ def test_workflow_results_enforce_the_shared_scope_record(
     del scope[FIELD_UID]
     with pytest.raises(SCHEMA.SpecificationError):
         SCHEMA.validate_specification(report, schema)
+
+
+def test_runner_options_error_contracts_and_single_value_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repository_inputs: Namespace,
+) -> None:
+    """Verify runner_options errors, alias defaults, GC eviction, and slotted safety."""
+    import argparse
+    import gc
+    from dataclasses import dataclass
+    from unittest.mock import MagicMock
+
+    selected = repository_inputs
+
+    with pytest.raises(ValueError) as err_exec:
+        OPTIONS.parse_executor(f"unsupported-{selected.name}")
+    assert str(err_exec.value) == OPTIONS.EXECUTOR_INVALID
+
+    with pytest.raises(ValueError) as err_prot:
+        OPTIONS.parse_protected(f"invalid-{selected.name}")
+    assert str(err_prot.value) == OPTIONS.PROTECTION_INVALID
+
+    for bad_tags, expected_reason in (
+        ([""], OPTIONS.TAG_EMPTY),
+        ([f"{selected.name},{selected.override}"], OPTIONS.TAG_COMMA),
+        ([selected.name, selected.name], OPTIONS.TAG_DUPLICATE),
+    ):
+        with pytest.raises(ValueError) as err_tag:
+            OPTIONS.validate_runner_tags(bad_tags)
+        assert str(err_tag.value) == expected_reason
+
+    bad_name = IDENTITY.ResolvedName(
+        value="a" * (OPTIONS.RUNNER_NAME_LIMIT + 1),
+        source=IDENTITY.NameSource.EXPLICIT,
+    )
+    with pytest.raises(ValueError) as err_name:
+        OPTIONS.kubernetes_runner_name(bad_name)
+    assert str(err_name.value) == OPTIONS.RUNNER_NAME_INVALID
+
+    resolve_spy = MagicMock(wraps=OPTIONS.resolve_name)
+    monkeypatch.setattr(OPTIONS, "resolve_name", resolve_spy)
+    repo = IDENTITY.RepositoryIdentity(
+        reference=selected.repository,
+        source=IDENTITY.RepositorySource.PROVIDER,
+    )
+    assert OPTIONS.runner_tags((), repo) == (selected.name,)
+    assert resolve_spy.call_args.kwargs["argument"] == TAG_ARGUMENT
+
+    # SingleValue with aliases and non-None default: overrides cleanly, rejects cross-alias
+    # conflict, sets finalizer.atexit = False, evicts via real GC, and guards identity.
+    cli = argparse.ArgumentParser(prog="single-value-test")
+    cli.add_argument(
+        "--description",
+        "--runner-description",
+        dest="description",
+        action=OPTIONS.SingleValue,
+        default="default-desc",
+    )
+    real_finalize = OPTIONS.weakref.finalize
+    atexit_assignments: list[object] = []
+
+    class _TrackedFinalize(real_finalize):
+        @property
+        def atexit(self) -> bool:
+            return super().atexit
+
+        @atexit.setter
+        def atexit(self, value: bool) -> None:
+            atexit_assignments.append(value)
+            real_finalize.atexit.fset(self, value)
+
+    monkeypatch.setattr(OPTIONS.weakref, "finalize", _TrackedFinalize)
+    parsed = cli.parse_args(["--runner-description", selected.override])
+    assert parsed.description == selected.override
+    assert set(vars(parsed)) == {"description"}
+    assert atexit_assignments == [False]
+    assert atexit_assignments[0] is False
+    ns_id = id(parsed)
+    tracked_set = OPTIONS._SINGLE_VALUE_SEEN[ns_id]
+
+    # Identity-guarded eviction must NOT pop an unrelated replacement set at the same id.
+    OPTIONS._evict_single_value_seen(ns_id, set())
+    assert OPTIONS._SINGLE_VALUE_SEEN.get(ns_id) is tracked_set
+    # Real GC cleanup removes the tracked entry automatically.
+    del parsed, tracked_set
+    gc.collect()
+    assert ns_id not in OPTIONS._SINGLE_VALUE_SEEN
+    # Re-calling eviction after removal is a safe no-op.
+    OPTIONS._evict_single_value_seen(ns_id, set())
+
+    # Cross-alias conflict on non-None default option fails with canonical SINGULAR_CONFLICT.
+    with pytest.raises(SystemExit) as alias_conflict:
+        cli.parse_args(
+            ["--description", selected.override, "--runner-description", selected.name]
+        )
+    assert alias_conflict.value.code == USAGE_ERROR
+    assert f"{OPTIONS.SINGULAR_CONFLICT}--description" in capsys.readouterr().err
+
+    # Non-weakrefable slotted namespace raises TypeError WITHOUT leaking into _SINGLE_VALUE_SEEN.
+    @dataclass(slots=True)
+    class SlottedNamespace:
+        description: str = "default-desc"
+
+    slotted = SlottedNamespace()
+    slotted_id = id(slotted)
+    with pytest.raises(TypeError):
+        cli.parse_args(["--description", selected.override], namespace=slotted)
+    assert slotted_id not in OPTIONS._SINGLE_VALUE_SEEN
