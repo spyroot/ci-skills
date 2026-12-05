@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 from collections.abc import MutableSet
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,10 +30,16 @@ from conftest import REPO_ROOT, SCRIPT_ROOT, import_script_module, load_module
 
 CATALOG = import_script_module("lib.python.core.catalog")
 CLI = import_script_module("lib.python.core.cli")
+MODES = import_script_module("lib.python.core.action_modes")
 PROJECT_BINDING = import_script_module("lib.python.core.project_binding")
 ENDPOINTS = import_script_module("lib.python.core.endpoints")
 RENDER = load_module("render_manifest", REPO_ROOT / "tools" / "render_manifest.py")
 MANIFEST_PATH = SCRIPT_ROOT.parent / "tools.json"
+REQUIRED_CONTRACT_FIELDS = set(
+    json.loads((REPO_ROOT / "schemas" / "command-contract.schema.json").read_text())[
+        "required"
+    ]
+)
 PYTHON_COMMANDS = tuple(
     sorted(
         {
@@ -143,18 +150,23 @@ def test_every_python_command_parser_and_manifest_match_its_catalog_contract(
 
     :returns: None; assertions in the body validate the regression.
     """
-    if script in CATALOG.COMMANDS:
-        contract = CATALOG.describe(script)
-    elif script in CATALOG.NODE_LOCAL_COMMANDS:
+    if script in CATALOG.NODE_LOCAL_COMMANDS:
         contract = CATALOG.describe_node(script)
     else:
         contract = CATALOG.describe(script)
     declared = set(contract["options"])
     actual = _actual_options(script)
+    manifest_entry = CATALOG.manifest()["commands"][script]
 
+    assert REQUIRED_CONTRACT_FIELDS <= contract.keys()
+    assert contract["command"] == script
+    assert contract["kind"] == "command_contract"
+    assert contract["skill"] == "ci-skills"
+    for field in ("report_kind", "purpose", "use_when", "returns", "required_tools"):
+        assert contract[field] == manifest_entry[field], (script, field)
     assert sorted(declared - actual) == [], f"{script} declares options it lacks"
     assert sorted(actual - declared) == [], f"{script} accepts undeclared options"
-    assert set(CATALOG.manifest()["commands"][script]["options"]) == declared
+    assert set(manifest_entry["options"]) == declared
 
 
 @pytest.mark.parametrize("script", sorted(CATALOG.COMMANDS))
@@ -315,25 +327,26 @@ def test_node_local_commands_publish_their_distinct_interface(script: Path) -> N
 
     :returns: None; assertions in the body validate the regression.
     """
-    node_cli = import_script_module("lib.python.core.kubernetes.node_local_cli")
-    kind = script.removesuffix(".py")
-    actual = {
-        option
-        for action in node_cli.parser(kind)._actions
-        for option in action.option_strings
-        if option.startswith("--")
-    } - {"--help"}
     contract = CATALOG.describe_node(script)
-    declared = set(contract["options"])
 
-    assert actual == declared
-    assert "--target" not in actual
+    assert contract["kind"] == "command_contract"
+    assert "--target" not in contract["options"]
     assert contract["requires_authorities"] == [ENDPOINTS.KUBERNETES_AUTHORITY]
-    assert set(contract["access_protocol"]) == {ENDPOINTS.KUBERNETES_AUTHORITY}
+    assert contract["access_protocol"] == {
+        ENDPOINTS.KUBERNETES_AUTHORITY: CATALOG.ACCESS_PROTOCOL[
+            ENDPOINTS.KUBERNETES_AUTHORITY
+        ],
+    }
     assert contract["execution_surface"] == (
         "Kubernetes API and one existing Pod on the selected node"
     )
-    assert set(contract["options"]) == declared
+    assert contract["target_protocol"] == CATALOG.TARGET_PROTOCOL
+    assert contract["required_options"] == contract["capabilities"] == []
+    assert contract["default_output"] == (
+        "json when stdout is not a terminal, human when it is"
+    )
+    assert contract["status_values"] == CATALOG.STATUS_MEANING
+    assert contract["exit_codes"] == CATALOG.EXIT_CODES
 
 
 def test_each_command_declares_the_authorities_it_needs_and_their_protocol() -> None:
@@ -353,7 +366,102 @@ def test_each_command_declares_the_authorities_it_needs_and_their_protocol() -> 
             )
         contract = CATALOG.describe(script)
         assert contract["requires_authorities"] == list(entry["requires"])
-        assert set(contract["access_protocol"]) == set(authorities)
+        assert contract["access_protocol"] == {
+            authority: CATALOG.ACCESS_PROTOCOL[authority] for authority in authorities
+        }
+        assert contract["target_protocol"] == CATALOG.TARGET_PROTOCOL
+        assert contract["default_output"] == (
+            "json when stdout is not a terminal, human when it is"
+        )
+        assert contract["status_values"] == CATALOG.STATUS_MEANING
+        assert contract["exit_codes"] == CATALOG.EXIT_CODES
+        for field in ("capabilities", "required_options", "credentials"):
+            if field != "credentials" or field in entry:
+                assert contract[field] == list(entry.get(field, ())), (script, field)
+            else:
+                assert field not in contract
+        assert contract["mutates"] is entry.get("mutates", False)
+        assert contract["subcommands"] == json.loads(
+            json.dumps(entry.get("subcommands", {}))
+        )
+        assert contract["side_effects"] == entry.get("side_effects", "none")
+        for field in ("description", "examples"):
+            if field in entry:
+                assert contract[field] == json.loads(json.dumps(entry[field])), (
+                    script,
+                    field,
+                )
+        assert contract["execution_surface"] == entry.get(
+            "execution_surface", "selected authority API"
+        )
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "access", "target_protocol"),
+    (
+        (
+            "bin/ci-api",
+            "json",
+            (ENDPOINTS.GITHUB_AUTHORITY, ENDPOINTS.GITLAB_AUTHORITY),
+            CATALOG.TARGET_PROTOCOL,
+        ),
+        ("bin/ci-binary-build", "json", (), []),
+        ("reference.py", "json for legacy nodes; human for next/get", (), []),
+    ),
+)
+def test_catalog_describes_read_and_discovery_commands(
+    command: str,
+    output: str,
+    access: tuple[str, ...],
+    target_protocol: list[dict[str, str]],
+) -> None:
+    """Publish each read or discovery command's distinct standalone contract."""
+    read = command in CATALOG.READ_COMMANDS
+    registry = CATALOG.READ_COMMANDS if read else CATALOG.DISCOVERY_COMMANDS
+    entry = registry[command]
+    contract = CATALOG.describe(command)
+
+    assert REQUIRED_CONTRACT_FIELDS <= contract.keys()
+    assert contract["command"] == command
+    assert contract["kind"] == "command_contract"
+    assert contract["schema_version"] == "1.0"
+    assert contract["summary"] == entry["purpose"]
+    for field in (
+        "report_kind",
+        "purpose",
+        "use_when",
+        "requires_authorities",
+        "required_tools",
+        "required_options",
+        "description",
+        "examples",
+        "output_modes",
+        "usage",
+        "returns",
+        "side_effects",
+        "execution_surface",
+    ):
+        assert contract[field] == entry[field], (command, field)
+    assert contract["subcommands"] == entry.get("subcommands", {})
+    assert contract["mutates"] is False
+    assert contract["capabilities"] == []
+    assert "credentials" not in contract
+    assert contract["default_output"] == output
+    assert contract["status_values"] == CATALOG.STATUS_MEANING
+    assert contract["exit_codes"] == (
+        CATALOG.READ_EXIT_CODES if read else CATALOG.EXIT_CODES
+    )
+    assert contract["target_protocol"] == target_protocol
+    assert contract["access_protocol"] == {
+        name: CATALOG.ACCESS_PROTOCOL[name] for name in access
+    }
+    if read:
+        assert contract["options"] == entry["options"]
+    else:
+        assert contract["options"] == {
+            name: {**CATALOG.UNIVERSAL_OPTIONS, **CATALOG.NAV_OPTIONS}[name]
+            for name in entry["options"]
+        }
 
 
 def test_the_kubernetes_chain_declares_ambient_fallback_after_selected_sources() -> (
@@ -481,15 +589,185 @@ def test_the_declared_target_protocol_is_the_chain_the_code_searches() -> None:
     ]
 
 
-def test_a_declared_required_option_is_enforced_before_any_authority() -> None:
-    """`required_options` is published, so it has to be what actually blocks.
-    :returns: None; assertions in the body validate the regression.
-    """
-    import argparse
+@pytest.mark.parametrize(
+    ("script", "values", "missing"),
+    (
+        ("gitlab_job.py", {}, ["--job-url"]),
+        ("gitlab_job.py", {"action": "get", "job_url": ""}, ["--job-url"]),
+        ("gitlab_job.py", {"action": "list"}, []),
+        ("gitlab_job.py", {"action": "unregistered"}, ["--job-url"]),
+        ("storage_report.py", {}, []),
+        ("storage_report.py", {"action": "get"}, []),
+        ("gitlab_agent.py", {"action": "delete"}, ["--run-id", "--agent-name"]),
+        (
+            "gitlab_agent.py",
+            {"action": "delete", "run_id": "test-run"},
+            ["--agent-name"],
+        ),
+        (
+            "gitlab_job.py",
+            {"action": "get", "job_url": "https://gitlab.example.test/g/p/-/jobs/1"},
+            [],
+        ),
+    ),
+)
+def test_a_declared_required_option_is_enforced_before_any_authority(
+    script: str, values: dict[str, str], missing: list[str]
+) -> None:
+    """Use the selected verb's fields, including an explicitly empty requirement."""
+    assert (
+        CATALOG.missing_required_options(script, argparse.Namespace(**values))
+        == missing
+    )
 
-    args = argparse.Namespace(job_url=None)
 
-    assert CATALOG.missing_required_options("gitlab_job.py", args) == ["--job-url"]
-    assert CATALOG.missing_required_options("storage_report.py", args) == []
-    args.job_url = "https://gitlab.example.test/g/p/-/jobs/1"
-    assert CATALOG.missing_required_options("gitlab_job.py", args) == []
+@pytest.mark.parametrize(
+    ("policy", "reads", "live_plan", "receipt_modes", "report_modes"),
+    (
+        (
+            MODES.GITLAB_MODE_POLICY,
+            ("verify",),
+            True,
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (verify without mode flags)"
+            ),
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "live-plan (--live-plan); read (verify without mode flags). "
+                "Not allowed in offline mode (the default for changes)."
+            ),
+        ),
+        (
+            MODES.TOOL_POD_MODE_POLICY,
+            (),
+            True,
+            "confirmed apply (--apply --confirm-plan SHA256)",
+            (
+                "offline (--dry-run); confirmed apply (--apply --confirm-plan SHA256); "
+                "live-plan (--live-plan)."
+            ),
+        ),
+        (
+            MODES.GITLAB_MODE_POLICY,
+            ("get", "list"),
+            True,
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (get/list without mode flags)"
+            ),
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "live-plan (--live-plan); read (get/list without mode flags). "
+                "Not allowed in offline mode (the default for changes)."
+            ),
+        ),
+        (
+            MODES.GITLAB_MODE_POLICY,
+            (),
+            False,
+            "confirmed apply (--apply --confirm-plan SHA256)",
+            (
+                "confirmed apply (--apply --confirm-plan SHA256). "
+                "Not allowed in offline mode (the default for changes)."
+            ),
+        ),
+        (
+            replace(MODES.GITLAB_MODE_POLICY, default_mode=MODES.ActionMode.READ),
+            ("get",),
+            None,
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (get without mode flags)"
+            ),
+            (
+                "confirmed apply (--apply --confirm-plan SHA256); "
+                "read (get without mode flags). Not allowed in offline mode."
+            ),
+        ),
+    ),
+    ids=("agent", "tool-pod", "runner", "gitlab-write", "read-default"),
+)
+def test_discovery_distinguishes_receipts_from_other_persisted_outputs(
+    policy: MODES.ActionModePolicy,
+    reads: tuple[str, ...],
+    live_plan: bool | None,
+    receipt_modes: str,
+    report_modes: str,
+) -> None:
+    """Describe persistence for the distinct mode sets used by shipped commands."""
+    mode_flags = {"live_plan": live_plan} if live_plan is not None else {}
+    options = CATALOG.persistence_options(
+        policy,
+        "write the operation receipt",
+        read_operations=reads,
+        **mode_flags,
+    )
+
+    assert options == {
+        "--receipt-out": f"write the operation receipt. Allowed in {receipt_modes}. "
+        "Not allowed in offline or live-plan mode.",
+        "--output-dir": f"{CATALOG.UNIVERSAL_OPTIONS['--output-dir']}. "
+        f"Allowed in {report_modes}",
+        "--log-file": f"{CATALOG.UNIVERSAL_OPTIONS['--log-file']}. "
+        f"Allowed in {report_modes}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "slug"),
+    (
+        ("Toolbox v2_Ready!", "toolbox-v2_ready"),
+        ("API v2_Examples / OCI", "api-v2_examples--oci"),
+        ("?!", "reference"),
+    ),
+)
+def test_reference_slug_normalizes_a_display_name(name: str, slug: str) -> None:
+    """Keep emitted reference pointers compatible with the documented alphabet."""
+    assert CATALOG.reference_slug(name) == slug
+
+
+def test_unknown_proposition_reports_the_lookup_reason() -> None:
+    """Return the catalog lookup reason used by the installed reference command."""
+    with pytest.raises(ValueError, match="^path_unknown$"):
+        CATALOG.proposition("missing-unit-command")
+
+
+def test_offline_catalog_expands_its_declared_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expand optional help and task references for a selected offline tool."""
+    script = "inspect_inputs.py"
+    name = "project binding"
+    output_modes = {"json": "Validated input values"}
+    usage = "inspect_inputs.py --json"
+    command = {
+        "kind": "inspect_inputs",
+        "purpose": "Inspect declared input files.",
+        "use_when": "Read inputs before choosing a provider.",
+        "requires": (),
+        "capabilities": (),
+        "options": {},
+        "references": (name,),
+        "returns": "An input summary.",
+        "output_modes": output_modes,
+        "usage": usage,
+    }
+    monkeypatch.setattr(CATALOG, "COMMANDS", {script: command})
+
+    assert CATALOG.manifest()["read_only"] is True
+    offline = CATALOG.proposition()["offline"]
+    assert script in offline["tools"]
+    assert offline["reference"] == []
+    selected = CATALOG.proposition("offline")
+    assert selected["tools"] == offline["tools"]
+    assert selected["reference"] == [
+        {
+            "name": name,
+            "summary": "Project target and credential binding.",
+            "pointer": "get project-binding",
+        },
+    ]
+    contract = CATALOG.describe(script)
+    assert contract["output_modes"] == output_modes
+    assert contract["usage"] == usage

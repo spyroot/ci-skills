@@ -24,8 +24,8 @@ env:
     condaforge/miniforge3:26.9.4-2@sha256:3a0d9b6b5d8b9059aca9b82ee7660b5f558b71fe764b94dea294549e88287bcf
 
 jobs:
-  mutation:
-    name: mutation
+  mutation-broad:
+    name: mutation-broad
     runs-on: ubuntu-latest
     timeout-minutes: 350
     container:
@@ -99,6 +99,7 @@ jobs:
             mutmut run "${selectors[@]}" 2>&1 | tee reports/raw/mutmut-run.txt
           fi
       - name: Record verified zero-survivor modules into mutation cache
+        id: record_cache
         if: steps.mutmut.outcome == 'success'
         run: |
           mkdir -p reports/raw .cache/mutation
@@ -110,9 +111,13 @@ jobs:
               --plan reports/raw/mutation-cache-plan.json \
               --results reports/raw/mutation-results-all.txt \
               | tee reports/raw/mutation-cache-recorded.json
+            if jq -e '((.recorded | length) + (.pruned | length)) > 0' \
+                reports/raw/mutation-cache-recorded.json >/dev/null; then
+              printf 'cache_updated=true\n' >>"$GITHUB_OUTPUT"
+            fi
           fi
       - name: Save closure-keyed mutation cache
-        if: steps.mutmut.outcome == 'success'
+        if: steps.mutmut.outcome == 'success' && steps.record_cache.outputs.cache_updated == 'true'
         uses: actions/cache/save@v4
         with:
           path: .cache/mutation

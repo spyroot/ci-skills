@@ -43,9 +43,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             probe=probe,
             library=probe.with_name(CI_ACCESS_LIBRARY),
         )
-        with Path(CI_ACCESS_ARTIFACT).open("x", encoding="utf-8") as output:
-            json.dump(result, output, indent=2)
-            output.write("\n")
+        with Path(CI_ACCESS_ARTIFACT).open("xb") as output:
+            output.write((json.dumps(result, indent=2) + "\n").encode())
     except ProofError as exc:
         print(f"Agent CI proof unavailable: {exc}", file=sys.stderr)
         return 1

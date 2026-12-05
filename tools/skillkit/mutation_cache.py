@@ -54,6 +54,7 @@ LOCAL_IMPORT_ROOTS: Final[tuple[tuple[str, str], ...]] = (
     ("lib", "ci-skills/lib"),
     ("skillkit", "tools/skillkit"),
 )
+MUTMUT_SOURCE_ROOT: Final[Path] = Path("src")
 _EXCLUDED_ASSET_PARTS: Final[frozenset[str]] = frozenset(
     {"__pycache__", ".git", ".cache", "mutants", "reports"}
 )
@@ -301,9 +302,9 @@ def load_mutmut_config(repo_root: Path) -> MutmutConfig:
     if not isinstance(mutmut_table, Mapping):
         raise MutationCacheError("mutmut_config_missing")
 
-    raw_sources = mutmut_table.get("source_paths", ())
-    raw_tests = mutmut_table.get("pytest_add_cli_args_test_selection", ())
-    raw_copy = mutmut_table.get("also_copy", ())
+    raw_sources = mutmut_table.get("source_paths", [])
+    raw_tests = mutmut_table.get("pytest_add_cli_args_test_selection", [])
+    raw_copy = mutmut_table.get("also_copy", [])
     if (
         not isinstance(raw_sources, list)
         or not all(isinstance(item, str) for item in raw_sources)
@@ -316,13 +317,10 @@ def load_mutmut_config(repo_root: Path) -> MutmutConfig:
 
     source_paths = tuple(item.rstrip("/") for item in raw_sources if item.strip())
     test_paths: list[str] = []
-    skip_next = False
-    for token in raw_tests:
-        if skip_next:
-            skip_next = False
-            continue
+    tokens = iter(raw_tests)
+    for token in tokens:
         if token in ("--deselect", "-k", "-m", "-c", "--ignore"):
-            skip_next = True
+            next(tokens, None)
             continue
         if token.startswith("-"):
             continue
@@ -426,9 +424,7 @@ def _ancestor_package_inits(repo_root: Path, rel_posix: str) -> tuple[str, ...]:
         if not rel_posix.startswith(root_prefix):
             continue
         current_dir = (repo_root / rel_posix).parent
-        while current_dir != repo_root and (
-            current_dir == root_dir or root_dir in current_dir.parents
-        ):
+        while current_dir == root_dir or root_dir in current_dir.parents:
             init_file = current_dir / "__init__.py"
             if init_file.is_file():
                 init_rel = init_file.relative_to(repo_root).as_posix()
@@ -451,13 +447,8 @@ def _package_prefix_for(rel_posix: str) -> Optional[str]:
         root_prefix = f"{root_rel}/"
         if not (rel_posix.startswith(root_prefix) and rel_posix.endswith(".py")):
             continue
-        sub = rel_posix[len(root_prefix) : -3].replace("/", ".")
-        if sub == "__init__":
-            return prefix
-        if sub.endswith(".__init__"):
-            return f"{prefix}.{sub[:-9]}"
-        parent = sub.rpartition(".")[0]
-        return f"{prefix}.{parent}" if parent else prefix
+        parent = rel_posix[len(root_prefix) :].rpartition("/")[0]
+        return f"{prefix}.{parent.replace('/', '.')}" if parent else prefix
     return None
 
 
@@ -482,7 +473,7 @@ def _imported_modules(source_path: Path, rel_posix: str) -> tuple[str, ...]:
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 base_mod = node.module
-            elif node.level > 0 and pkg_prefix is not None:
+            elif pkg_prefix is not None:
                 pkg_parts = pkg_prefix.split(".")
                 up = node.level - 1
                 if up >= len(pkg_parts):
@@ -834,10 +825,12 @@ def module_to_selector(module_rel: str) -> str:
     :raises MutationCacheError: If the path does not sit under a known import root.
     """
     posix = Path(module_rel).as_posix()
-    for _prefix, root_rel in LOCAL_IMPORT_ROOTS:
+    valid_roots = (*(root_rel for _prefix, root_rel in LOCAL_IMPORT_ROOTS), "tools")
+    source_prefix = f"{MUTMUT_SOURCE_ROOT.as_posix()}."
+    for root_rel in valid_roots:
         root_prefix = f"{root_rel}/"
         if posix.startswith(root_prefix) and posix.endswith(".py"):
-            dotted = posix[:-3].replace("/", ".").removeprefix("src.")
+            dotted = posix[:-3].replace("/", ".").removeprefix(source_prefix)
             if dotted.endswith(".__init__"):
                 return f"{dotted[:-9]}.x*"
             return f"{dotted}.*"
@@ -1010,17 +1003,40 @@ def record_result(
     return entry_path
 
 
+def _evict_over_cap(entries: Sequence[Path], max_entries: int) -> list[str]:
+    """Unlink oldest entries above ``max_entries`` ordered by mtime then filename.
+
+    :param entries: Existing cache entry paths currently retained on disk.
+    :param max_entries: Maximum total entries permitted; must be non-negative.
+    :returns: Unlinked filenames in eviction order.
+    :raises MutationCacheError: If ``max_entries`` is negative.
+    """
+    if max_entries < 0:
+        raise MutationCacheError("invalid_max_entries")
+    if len(entries) <= max_entries:
+        return []
+    by_age = sorted(entries, key=lambda path: (path.stat().st_mtime_ns, path.name))
+    removed: list[str] = []
+    for extra in by_age[: len(entries) - max_entries]:
+        extra.unlink(missing_ok=True)
+        removed.append(extra.name)
+    return removed
+
+
 def prune_cache(
     cache_dir: Path,
     active_entries: set[Path],
     *,
     max_entries: int = DEFAULT_MAX_CACHE_ENTRIES,
+    preserve_prefixes: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """Remove obsolete cache files and enforce bounded cache directory capacity.
 
     :param cache_dir: Directory storing per-module JSON cache proofs.
     :param active_entries: Exact file paths referenced by the active cache plan.
     :param max_entries: Maximum total ``.json`` cache entries permitted on disk.
+    :param preserve_prefixes: Filename prefixes (such as ``tools__``) preserved
+        even when absent from ``active_entries``, still subject to ``max_entries``.
     :returns: Sorted filenames removed from ``cache_dir``.
     :raises MutationCacheError: If ``max_entries`` is negative.
     """
@@ -1031,18 +1047,39 @@ def prune_cache(
     removed: list[str] = []
     retained: list[Path] = []
     active_names = {path.name for path in active_entries}
+    prefixes = tuple(preserve_prefixes)
     for entry in sorted(cache_dir.glob("*.json")):
-        if entry.name not in active_names:
+        if entry.name in active_names or (prefixes and entry.name.startswith(prefixes)):
+            retained.append(entry)
+        else:
             entry.unlink(missing_ok=True)
             removed.append(entry.name)
-        else:
-            retained.append(entry)
-    if len(retained) > max_entries:
-        by_age = sorted(retained, key=lambda path: (path.stat().st_mtime_ns, path.name))
-        for extra in by_age[: len(retained) - max_entries]:
-            extra.unlink(missing_ok=True)
-            removed.append(extra.name)
+    removed.extend(_evict_over_cap(retained, max_entries))
     return tuple(sorted(removed))
+
+
+def prune_cache_cap(
+    cache_dir: Path,
+    *,
+    max_entries: int = DEFAULT_MAX_CACHE_ENTRIES,
+) -> tuple[str, ...]:
+    """Enforce bounded capacity on ``cache_dir`` without removing other modules' proofs.
+
+    Used by focused PR mutation jobs whose plan covers only a subset of
+    repository modules, so previously cached proofs for untouched modules are
+    retained until ``max_entries`` is exceeded.
+
+    :param cache_dir: Directory storing per-module JSON cache proofs.
+    :param max_entries: Maximum total ``.json`` cache entries permitted on disk.
+    :returns: Sorted filenames evicted from ``cache_dir``.
+    :raises MutationCacheError: If ``max_entries`` is negative.
+    """
+    if max_entries < 0:
+        raise MutationCacheError("invalid_max_entries")
+    if not cache_dir.is_dir():
+        return ()
+    entries = sorted(cache_dir.glob("*.json"))
+    return tuple(sorted(_evict_over_cap(entries, max_entries)))
 
 
 def _parse_plan_document(plan_path: Path) -> tuple[dict[str, str], set[str]]:
@@ -1116,7 +1153,12 @@ def record_from_plan(
         cache_entry_path(cache_dir, module, digest)
         for module, digest in digests.items()
     }
-    pruned = prune_cache(cache_dir, active_entries, max_entries=max_entries)
+    pruned = prune_cache(
+        cache_dir,
+        active_entries,
+        max_entries=max_entries,
+        preserve_prefixes=("tools__",),
+    )
     return RecordSummary(
         schema_version=CACHE_SCHEMA_VERSION,
         recorded=tuple(recorded),

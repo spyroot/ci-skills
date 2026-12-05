@@ -1,4 +1,4 @@
-"""Delete only the original native identities recorded for a connected Agent."""
+"""Delete only original native identities recorded for an owned Agent run."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from lib.python.core.gitlab.cluster_agent.terms import (
     AGENT_RUNTIME_KINDS,
     DELETE,
     PRESENT,
+    InstallationRecoveryState,
 )
 from lib.python.core.gitlab.gitlab_session import GitLabService
 from lib.python.core.helm.native import HelmClient, HelmRelease
@@ -205,6 +206,25 @@ def _original_resources(
     return tuple(collected)
 
 
+def _installation_recovery(record: RecoveryRecord, namespace: str) -> bool:
+    """Select installation-only cleanup for a pending journal or its continuation.
+
+    :param record: Exact recovery journal selected by run identity.
+    :param namespace: Namespace independently derived from that run identity.
+    :returns: Whether public delete must use installation-only resource bounds.
+    """
+    state = record.document.get("state")
+    if InstallationRecoveryState.PENDING.matches(state):
+        return True
+    if not InstallationRecoveryState.DELETING.matches(state):
+        return False
+    try:
+        _original_resources(record.document, namespace, installation_only=True)
+    except KubernetesError:
+        return False
+    return True
+
+
 def _native_present(
     kubernetes: KubernetesService,
     resource: _Resource,
@@ -267,16 +287,16 @@ def _provider_state(
 
 
 def _delete_resource(
-    kubernetes: KubernetesService, deadline: RequestDeadline, resource: _Resource
+    kubernetes: KubernetesService,
+    deadline: RequestDeadline,
+    kind: str,
+    name: str,
+    namespace: str,
+    *,
+    uid: str,
 ) -> None:
     with execution_trace(None):
-        deadline.call(
-            kubernetes.delete,
-            resource.kind,
-            resource.name,
-            resource.namespace,
-            expected_uid=resource.uid,
-        )
+        deadline.call(kubernetes.delete, kind, name, namespace, expected_uid=uid)
 
 
 def _unrecorded_lease(
@@ -318,15 +338,10 @@ def _unrecorded_lease(
     _delete_resource(
         kubernetes,
         deadline,
-        _Resource(
-            {},
-            LEASE_KIND,
-            agent_lease_name(agent.id),
-            namespace,
-            lease.uid,
-            COORDINATION_API_VERSION,
-            True,
-        ),
+        LEASE_KIND,
+        agent_lease_name(agent.id),
+        namespace,
+        uid=lease.uid,
     )
     return frozenset((lease.uid,))
 
@@ -397,7 +412,7 @@ def plan_tracked_delete(
         selection,
         record,
         deadline=_delete_deadline(timeout),
-        installation_only=False,
+        installation_only=_installation_recovery(record, selection.scope.namespace),
     )
     return _delete_digest(gitlab, before, record)
 
@@ -411,7 +426,7 @@ def delete_tracked_agent(
     timeout: float,
     confirmation: str | None = None,
 ) -> AgentCleanup:
-    """Remove an independently selected, confirmed Agent by original IDs and UIDs.
+    """Remove an independently selected Agent run by original IDs and UIDs.
 
     :param gitlab: Credential-bound exact configuration project.
     :param kubernetes: Selected credential-bound cluster service.
@@ -431,7 +446,7 @@ def delete_tracked_agent(
         selection,
         record,
         timeout=timeout,
-        installation_only=False,
+        installation_only=_installation_recovery(record, selection.scope.namespace),
         confirmation=confirmation,
     )
 
@@ -471,11 +486,11 @@ def _read_delete(
     document = record.document
     scope = selection.scope
     state = document.get("state")
-    resume = state == "DELETING"
+    resume = InstallationRecoveryState.DELETING.matches(state)
     allowed = (
-        ("PENDING", "DELETING")
+        (InstallationRecoveryState.PENDING, InstallationRecoveryState.DELETING)
         if installation_only
-        else ("CONNECTED", "VERIFIED", "DELETING")
+        else ("CONNECTED", "VERIFIED", InstallationRecoveryState.DELETING)
     )
     if state not in allowed:
         raise KubernetesError(_RECORD_MISMATCH)
@@ -629,7 +644,11 @@ def _delete_tracked(
         if deadline.call(store.read) != record:
             raise KubernetesError("agent_delete_journal_changed")
     else:
-        deadline.call(store.replace, record, {**record.document, "state": "DELETING"})
+        deadline.call(
+            store.replace,
+            record,
+            {**record.document, "state": InstallationRecoveryState.DELETING.value},
+        )
 
     if before.token_present:
         deadline.call(provider.delete_token, agent.id, token)
@@ -638,7 +657,14 @@ def _delete_tracked(
     for kind in _DELETE_ORDER:
         for item in resources:
             if item.kind == kind and item.uid in present:
-                _delete_resource(kubernetes, deadline, item)
+                _delete_resource(
+                    kubernetes,
+                    deadline,
+                    item.kind,
+                    item.name,
+                    item.namespace,
+                    uid=item.uid,
+                )
 
     if scope.owns_namespace:
         verify_agent_namespace_cleanup(
@@ -657,10 +683,24 @@ def _delete_tracked(
             timeout=deadline.remaining(),
         )
         namespace = next(item for item in resources if item.kind == "Namespace")
-        _delete_resource(kubernetes, deadline, namespace)
+        _delete_resource(
+            kubernetes,
+            deadline,
+            namespace.kind,
+            namespace.name,
+            namespace.namespace,
+            uid=namespace.uid,
+        )
     else:
         journal = next(item for item in resources if item.kind == "ConfigMap")
-        _delete_resource(kubernetes, deadline, journal)
+        _delete_resource(
+            kubernetes,
+            deadline,
+            journal.kind,
+            journal.name,
+            journal.namespace,
+            uid=journal.uid,
+        )
 
     if (
         deadline.call(provider.read_agent, agent.id) is not None

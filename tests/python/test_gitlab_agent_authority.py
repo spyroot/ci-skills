@@ -16,6 +16,7 @@ PROVIDER = import_script_module("lib.python.core.gitlab.cluster_agent.provider")
 BINDING = import_script_module("lib.python.core.project_binding")
 ENDPOINTS = import_script_module("lib.python.core.endpoints")
 TARGET = import_script_module("lib.python.core.target")
+CLI_API = import_script_module("lib.python.core.cli_api")
 
 PROJECT = "consumer/project"
 PROJECT_ID = 41
@@ -36,6 +37,20 @@ KAS = PROVIDER.KASMetadata(
     "https://kas.example.test/k8s-proxy",
 )
 UNRESOLVED: Final = "agent_target_unresolved"
+REVISION: Final = SKILL["revision"]["value"]
+READ_BUDGET: Final = 30
+READ_ORDER: Final = (
+    "bind_gitlab",
+    "gitlab_client",
+    "check_access",
+    "agent_provider",
+    "project",
+    "kas",
+    "bind_kubernetes",
+    "kubernetes_service",
+    "verify_kubernetes",
+    "read_cluster_uid",
+)
 # Source kinds project_binding.resolve_target_file reports for each route.
 ARGV_TARGET_SOURCE: Final = "argv:--target"
 ENV_TARGET_SOURCE: Final = f"env:{BINDING.TARGET_ENV}"
@@ -47,13 +62,18 @@ PRIVATE_SELECTION: Final = (
 
 
 @pytest.mark.parametrize(
-    ("changed", "reason"),
+    ("changed", "reason", "reads"),
     (
-        (None, None),
-        ("installed_revision", "agent_candidate_unverified"),
-        ("project_access", "agent_project_access_unverified"),
-        ("canonical_path", "agent_project_identity_mismatch"),
-        ("bound_skill", "agent_candidate_changed"),
+        (None, None, len(READ_ORDER)),
+        ("source_file", UNRESOLVED, 0),
+        ("target_reference", UNRESOLVED, 0),
+        ("installed_revision", "agent_candidate_unverified", 1),
+        ("numeric_revision_flag", "agent_candidate_unverified", 1),
+        ("project_access", "agent_project_access_unverified", 3),
+        ("boolean_project_id", "JSON integer required", 3),
+        ("canonical_path", "agent_project_identity_mismatch", 5),
+        ("bound_skill", "agent_candidate_changed", 7),
+        ("expired", CLI_API.REQUEST_DEADLINE_EXCEEDED, 9),
     ),
 )
 def test_observe_agent_authorities(
@@ -61,6 +81,7 @@ def test_observe_agent_authorities(
     monkeypatch: pytest.MonkeyPatch,
     changed: str | None,
     reason: str | None,
+    reads: int,
 ) -> None:
     """Vary one invariant on an isolated copy of the read-only fixture."""
     selected = AUTHORITY.resolve_agent_target(
@@ -70,10 +91,16 @@ def test_observe_agent_authorities(
     access = {"status": ACCESS["status"], "target": dict(ACCESS["target"])}
     project = PROVIDER.AgentProject(PROJECT_ID, PROJECT)
     bound_skill = {"revision": dict(SKILL["revision"])}
-    if changed == "installed_revision":
+    if changed in {"source_file", "target_reference"}:
+        selected = replace(selected, target=replace(selected.target, **{changed: None}))
+    elif changed == "installed_revision":
         skill["revision"]["verified"] = False
+    elif changed == "numeric_revision_flag":
+        skill["revision"]["verified"] = 1
     elif changed == "project_access":
         access["status"] = "BLOCKED"
+    elif changed == "boolean_project_id":
+        access["target"]["id"] = True
     elif changed == "canonical_path":
         project = replace(project, path="consumer/replaced")
     elif changed == "bound_skill":
@@ -83,7 +110,9 @@ def test_observe_agent_authorities(
     gitlab_bind = Mock(return_value=gitlab_session)
     gitlab_access = Mock(return_value=access)
     gitlab_client = Mock()
+    glab_factory = Mock(return_value=gitlab_client)
     provider = Mock()
+    provider_factory = Mock(return_value=provider)
     provider.project.return_value = project
     provider.kas.return_value = KAS
     bound = replace(selected.target, skill=bound_skill)
@@ -91,36 +120,147 @@ def test_observe_agent_authorities(
     kubernetes = Mock()
     kube_service = Mock(return_value=kubernetes)
     cluster_read = Mock(return_value=CLUSTER_UID)
+    clock = [0.0]
+
+    def bind_kubernetes(*_args: object, **_kwargs: object) -> TARGET.Target:
+        clock[0] = 5.25
+        return bound
+
+    def verify_kubernetes() -> None:
+        clock[0] = READ_BUDGET if changed == "expired" else 8.25
+
+    kube_bind.side_effect = bind_kubernetes
+    kubernetes.verify.side_effect = verify_kubernetes
+    order = Mock()
+    callbacks = (
+        gitlab_bind,
+        glab_factory,
+        gitlab_access,
+        provider_factory,
+        provider.project,
+        provider.kas,
+        kube_bind,
+        kube_service,
+        kubernetes.verify,
+        cluster_read,
+    )
+    for name, callback in zip(READ_ORDER, callbacks, strict=True):
+        order.attach_mock(callback, name)
     monkeypatch.setattr(AUTHORITY, "bind_gitlab_session", gitlab_bind)
     monkeypatch.setattr(AUTHORITY, "check_gitlab_operation_access", gitlab_access)
-    monkeypatch.setattr(AUTHORITY, "GlabAPIClient", Mock(return_value=gitlab_client))
-    monkeypatch.setattr(AUTHORITY, "AgentProvider", Mock(return_value=provider))
+    monkeypatch.setattr(AUTHORITY, "GlabAPIClient", glab_factory)
+    monkeypatch.setattr(AUTHORITY, "AgentProvider", provider_factory)
     monkeypatch.setattr(AUTHORITY, "bind_sources", kube_bind)
     monkeypatch.setattr(AUTHORITY, "KubernetesService", kube_service)
     monkeypatch.setattr(AUTHORITY, "read_agent_cluster_uid", cluster_read)
-    deadline = AUTHORITY.RequestDeadline(30, monotonic=lambda: 0)
+    deadline = AUTHORITY.RequestDeadline(READ_BUDGET, monotonic=lambda: clock[0])
+    prior = target_file.read_bytes()
 
     if reason is not None:
-        with pytest.raises((AUTHORITY.TargetError, AUTHORITY.APIError), match=reason):
-            AUTHORITY.observe_authorities(selected, revision=None, deadline=deadline)
+        with pytest.raises(
+            (AUTHORITY.TargetError, AUTHORITY.APIError, TypeError), match=f"^{reason}$"
+        ):
+            AUTHORITY.observe_authorities(
+                selected, revision=REVISION, deadline=deadline
+            )
         cluster_read.assert_not_called()
-        kube_service.assert_not_called()
+        assert [call[0] for call in order.mock_calls] == list(READ_ORDER[:reads])
+        assert target_file.read_bytes() == prior
         return
 
-    observed = AUTHORITY.observe_authorities(selected, revision=None, deadline=deadline)
+    observed = AUTHORITY.observe_authorities(
+        selected, revision=REVISION, deadline=deadline
+    )
+    assert [call[0] for call in order.mock_calls] == list(READ_ORDER[:reads])
     assert observed.project == project
     assert observed.kas == KAS
     assert observed.cluster_uid == CLUSTER_UID
     assert observed.gitlab.session is gitlab_session
     assert observed.gitlab.target_id == PROJECT_ID
+    assert observed.gitlab.api is gitlab_client
+    assert observed.gitlab.access == ACCESS
+    assert observed.provider is provider
     assert observed.kubernetes is kubernetes
-    assert gitlab_bind.call_args.kwargs["target_reference"] == PROJECT
-    gitlab_access.assert_called_once_with(gitlab_session, api_client=gitlab_client)
-    assert kube_bind.call_args.args[0].active_surfaces == (
-        AUTHORITY.KUBERNETES_AUTHORITY,
+    gitlab_bind.assert_called_once_with(
+        TARGET.GitLabOperationTarget(selected.target.require_gitlab(), target_file),
+        target_kind="project",
+        target_reference=PROJECT,
+        target_source=ARGV_TARGET_SOURCE,
+        revision=REVISION,
     )
+    glab_factory.assert_called_once_with(timeout=READ_BUDGET, deadline=deadline)
+    gitlab_access.assert_called_once_with(gitlab_session, api_client=gitlab_client)
+    provider_factory.assert_called_once_with(observed.gitlab)
+    kube_bind.assert_called_once_with(
+        replace(selected.target, active_surfaces=(ENDPOINTS.KUBERNETES_AUTHORITY,)),
+        revision=REVISION,
+    )
+    kube_service.assert_called_once_with(bound, 25)
     kubernetes.verify.assert_called_once_with()
+    assert kubernetes.timeout == 22
     cluster_read.assert_called_once_with(kubernetes)
+    assert target_file.read_bytes() == prior
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    (
+        (None, None),
+        ("source_file", UNRESOLVED),
+        ("target_reference", UNRESOLVED),
+        ("group", "agent_project_required"),
+    ),
+)
+def test_resolve_agent_target_requires_project_and_provenance(
+    target_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    reason: str | None,
+) -> None:
+    """A project-scoped target must retain both provenance fields."""
+    selected = AUTHORITY.resolve_agent_target(
+        str(target_file), None, PROJECT, None, dry_run=True
+    )
+    target = selected.target
+    if fault in {"source_file", "target_reference"}:
+        target = replace(target, **{fault: None})
+    resolve = Mock(return_value=target)
+    reference = Mock(return_value=("group" if fault == "group" else "project", PROJECT))
+    monkeypatch.setattr(AUTHORITY, "resolve_target", resolve)
+    monkeypatch.setattr(AUTHORITY, "select_gitlab_reference", reference)
+    selector = TARGET.GitLabSelection(ENDPOINTS.GITLAB_PRIVATE_SELECTOR)
+    target_path = str(target_file)
+    binding = str(target_file.with_name("binding.toml"))
+    prior = target_file.read_bytes()
+
+    if reason is None:
+        actual = AUTHORITY.resolve_agent_target(
+            target_path, binding, PROJECT, selector, dry_run=True
+        )
+        assert actual.target is target
+        assert actual.project == PROJECT
+    else:
+        with pytest.raises(AUTHORITY.TargetError) as rejected:
+            AUTHORITY.resolve_agent_target(
+                target_path, binding, PROJECT, selector, dry_run=True
+            )
+        assert str(rejected.value) == reason
+
+    resolve.assert_called_once_with(
+        target_path,
+        binding,
+        dry_run=True,
+        required_surfaces=(ENDPOINTS.GITLAB_AUTHORITY, ENDPOINTS.KUBERNETES_AUTHORITY),
+        gitlab_selection=selector,
+    )
+    if fault in {"source_file", "target_reference"}:
+        reference.assert_not_called()
+    else:
+        reference.assert_called_once_with(
+            TARGET.GitLabOperationTarget(target.require_gitlab(), target_file),
+            project=PROJECT,
+        )
+    assert target_file.read_bytes() == prior
 
 
 @pytest.mark.parametrize(

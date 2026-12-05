@@ -74,6 +74,24 @@ jobs:
       negative_path: tests
       read_back: tests
       cleanup: tests
+  - job: mutation-focused
+    class: offline-component
+    command: python tools/skillkit/mutation_scope.py prepare --changes PATH --workspace PATH
+    requiredTools: [bash, git, jq, mutmut, python, tar]
+    artifactUnderTest: repository
+    mutation: test-directory-only
+    timeoutSeconds: 3600
+    evidencePath: reports/smoke/mutation-focused.json
+    cleanupPolicy: job-temporary-directory
+    releaseBlocking: true
+    requiredSteps: [tools, scope, baseline, mutation, evidence]
+    smokeChecks:
+      startup: tools
+      tools: tools
+      entrypoint: scope
+      negative_path: mutation
+      read_back: evidence
+      cleanup: evidence
   - job: required-result
     aggregationJob: true
     class: wiring

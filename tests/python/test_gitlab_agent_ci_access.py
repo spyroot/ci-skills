@@ -11,16 +11,18 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Final
+from typing import Any, Final
 from unittest.mock import Mock, call, create_autospec
 from urllib.parse import quote
 
 import pytest
 import yaml
-from conftest import import_script_module
+from conftest import REPO_ROOT, import_script_module
 
 CI_ACCESS = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access")
 PROOF = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_proof")
@@ -30,6 +32,7 @@ SCHEMA = import_script_module("lib.python.core.schema")
 
 HOST: Final = "gitlab.example.test"
 PROJECT_PATH: Final = "consumer/native-repo"
+MAX_PROJECT_PATH: Final = 1024
 PROJECT_ID: Final = 42
 AGENT_ID: Final = 17
 AGENT_NAME: Final = "consumer-agent"
@@ -59,6 +62,9 @@ INSTALLED: Final = MappingProxyType(
 )
 PRODUCER_KEYS: Final = ("definition_sha256", "probe_sha256", "library_sha256")
 PICKED_URL: Final = "selected_url"
+BOUND: Final = "bound"
+SESSION_SKILL: Final = "skill"
+REVISION: Final = "revision"
 NATIVE: Final = "native"
 ARTIFACT: Final = "artifact"
 ENCODING: Final = "base64"
@@ -73,6 +79,18 @@ CONSUMER_DIR: Final = "consumer"
 TOOLS_DIR: Final = "bin"
 PROOF_SCHEMA: Final = "gitlab-agent-ci-access.schema.json"
 JOB_TIMEOUT: Final = 30
+CLIENT_TIMEOUT: Final = 10
+CLIENT_CLOCK_START: Final = 50.25
+CLIENT_STREAM_FD: Final = 9
+READ_TIME: Final = datetime(2026, 1, 1, 1, 2, 3, tzinfo=UTC)
+CONTEXT_PROJECTION: Final = (
+    'jsonpath={.current-context}{"\\n"}{.clusters[0].cluster.server}'
+)
+NAMESPACE_PROJECTION: Final = 'jsonpath={.metadata.name}{"\\n"}{.metadata.uid}'
+READ_FAILURE_MESSAGE: Final = "Agent CI read-back failed."
+KUBE_OS_ERROR: Final = "kubernetes_read_failed"
+NATIVE_FAILURE_DETAIL: Final = "fixture transport detail"
+PRODUCER_BYTES_AT_BOUND: Final = b"bytes at bound"
 CONTEXT: Final = f"{PROJECT_PATH}:{AGENT_NAME}"
 OTHER_NAMESPACE: Final = "default"
 OTHER_DIGEST: Final = "e" * 64
@@ -111,6 +129,17 @@ CLUSTER_KEPT: Final = 3
 # Length bounds of a namespace UID and of the proxy URL (schema maxLength).
 MAX_UID: Final = 128
 MAX_URL: Final = 2048
+UNSAFE_ID: Final = 2**53
+MAX_JOB_ID_DIGITS: Final = 16
+NON_ASCII_JOB_ID: Final = "٧٣"
+JOB_URL_PREFIX: Final = JOB_URL.removesuffix(str(JOB_ID))
+SELECTED_PROJECT_MISMATCH: Final = "agent_ci_selected_project_mismatch"
+UNVERIFIED_CANDIDATE: Final = "agent_ci_candidate_unverified"
+JOB_URL_INVALID: Final = "agent_ci_job_url_invalid"
+JOB_PROJECT_MISMATCH: Final = "agent_ci_job_project_mismatch"
+NATIVE_ID_INVALID: Final = "agent_ci_native_id_invalid"
+JOB_IDENTITY_MISMATCH: Final = "agent_ci_job_identity_mismatch"
+PIPELINE_IDENTITY_MISMATCH: Final = "agent_ci_pipeline_identity_mismatch"
 LONGEST_UID: Final = "u" * MAX_UID
 # Fake client replies: a failing exit, bytes that are not UTF-8, and two hangs.
 HANG_SECONDS: Final = 5
@@ -165,11 +194,23 @@ def _read_calls(session: SimpleNamespace) -> list[object]:
     ]
 
 
-@pytest.fixture(scope="module")
-def valid_wire() -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
-    """Supply immutable baseline replies and independently measured producer bytes."""
+@pytest.fixture
+def valid_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
+    """Supply immutable replies and small independently measured producer bytes."""
+    payloads = {
+        DEFINITION: b"definition\n",
+        PROBE: b"probe\n",
+        LIBRARY: b"library\n",
+    }
+    producer_dir = tmp_path / "producers"
+    producer_dir.mkdir()
+    portable_library = producer_dir / LIBRARY
+    portable_library.write_bytes(payloads[LIBRARY])
+    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", portable_library)
     files = tuple(
-        (key, path, (KIT / INSTALLED[path]).read_bytes())
+        (key, path, payloads[path])
         for key, path in zip(PRODUCER_KEYS, (DEFINITION, PROBE, LIBRARY), strict=True)
     )
     producers = MappingProxyType(
@@ -192,6 +233,14 @@ def valid_wire() -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
     return expected, json.dumps(
         {
             PICKED_URL: JOB_URL,
+            BOUND: {
+                "target_kind": "project",
+                "target_id": PROJECT_ID,
+                SESSION_SKILL: {
+                    REVISION: {"verified": True, "value": SKILL_REVISION},
+                    "functional_digest": FUNCTIONAL_DIGEST,
+                },
+            },
             NATIVE: {
                 JOB_ROUTE: {
                     "id": JOB_ID,
@@ -241,25 +290,22 @@ def valid_wire() -> tuple[CI_ACCESS.ExpectedCiAccess, str]:
 
 
 def _bound_service(
-    wire: dict[str, object],
+    wire: Mapping[str, Any],
 ) -> tuple[SESSION.GitLabService, Mock, SimpleNamespace, str]:
     """Bind the selected project with only scripted transport responses."""
+    bound = wire[BOUND]
     session = SimpleNamespace(
-        target_kind="project",
-        host=HOST,
-        skill={
-            "revision": {"verified": True, "value": SKILL_REVISION},
-            "functional_digest": FUNCTIONAL_DIGEST,
-        },
+        target_kind=bound["target_kind"], host=HOST, skill=bound[SESSION_SKILL]
     )
     api = create_autospec(API.GlabAPIClient, instance=True)
-    artifact_text = json.dumps(wire[ARTIFACT])
+    artifact_text = json.dumps(wire[ARTIFACT], ensure_ascii=False)
     api.get_json.side_effect = lambda _session, endpoint: wire[NATIVE][endpoint]
     api.get_text.return_value = artifact_text
-    return SESSION.GitLabService(api, session, PROJECT_ID), api, session, artifact_text
+    service = SESSION.GitLabService(api, session, bound["target_id"])
+    return service, api, session, artifact_text
 
 
-def test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes(
+def test_agent_ci_access_binds_native_job_pipeline_and_producer_bytes(
     valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
 ) -> None:
     """Accept the selected job only after its artifact and producer reads agree."""
@@ -284,14 +330,14 @@ def test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes(
         (
             (PICKED_URL,),
             JOB_URL.replace(PROJECT_PATH, "other/repo"),
-            "agent_ci_job_project_mismatch",
+            JOB_PROJECT_MISMATCH,
             0,
         ),
-        ((NATIVE, JOB_ROUTE, "id"), JOB_ID + 1, "agent_ci_job_identity_mismatch", 1),
+        ((NATIVE, JOB_ROUTE, "id"), JOB_ID + 1, JOB_IDENTITY_MISMATCH, 1),
         (
             (NATIVE, PIPELINE_ROUTE, "project_id"),
             PROJECT_ID + 1,
-            "agent_ci_pipeline_identity_mismatch",
+            PIPELINE_IDENTITY_MISMATCH,
             2,
         ),
         (
@@ -330,6 +376,80 @@ def test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes(
             "agent_ci_readback_invalid",
             4,
         ),
+        ((BOUND, "target_kind"), "group", SELECTED_PROJECT_MISMATCH, 0),
+        ((BOUND, "target_id"), PROJECT_ID + 1, SELECTED_PROJECT_MISMATCH, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "verified"), 1, UNVERIFIED_CANDIDATE, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "value"), None, UNVERIFIED_CANDIDATE, 0),
+        ((BOUND, SESSION_SKILL, REVISION, "value"), "a", UNVERIFIED_CANDIDATE, 0),
+        (
+            (BOUND, SESSION_SKILL, "functional_digest"),
+            OTHER_SHA,
+            UNVERIFIED_CANDIDATE,
+            0,
+        ),
+        ((PICKED_URL,), "", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + " ", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + "\0", JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL + "1" * MAX_URL, JOB_URL_INVALID, 0),
+        ((PICKED_URL,), JOB_URL_PREFIX + NON_ASCII_JOB_ID, JOB_PROJECT_MISMATCH, 0),
+        (
+            (PICKED_URL,),
+            JOB_URL_PREFIX + "1" * (MAX_JOB_ID_DIGITS + 1),
+            JOB_PROJECT_MISMATCH,
+            0,
+        ),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}0", NATIVE_ID_INVALID, 0),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}0{JOB_ID}", NATIVE_ID_INVALID, 0),
+        ((PICKED_URL,), f"{JOB_URL_PREFIX}{UNSAFE_ID}", NATIVE_ID_INVALID, 0),
+        ((NATIVE, JOB_ROUTE, "name"), "unrelated-job", JOB_IDENTITY_MISMATCH, 1),
+        ((NATIVE, JOB_ROUTE, "status"), "failed", JOB_IDENTITY_MISMATCH, 1),
+        ((NATIVE, JOB_ROUTE, "web_url"), None, JOB_IDENTITY_MISMATCH, 1),
+        (
+            (NATIVE, JOB_ROUTE, "web_url"),
+            f"{JOB_URL_PREFIX}{JOB_ID + 1}",
+            JOB_IDENTITY_MISMATCH,
+            1,
+        ),
+        ((NATIVE, JOB_ROUTE, "commit", "id"), "a", "agent_ci_job_commit_invalid", 1),
+        ((NATIVE, JOB_ROUTE, "commit", "id"), 1, "agent_ci_job_commit_invalid", 1),
+        ((NATIVE, PIPELINE_ROUTE, "sha"), OTHER_SHA, PIPELINE_IDENTITY_MISMATCH, 2),
+        (
+            (NATIVE, PIPELINE_ROUTE, "id"),
+            PIPELINE_ID + 1,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
+            (NATIVE, JOB_ROUTE, "pipeline", "project_id"),
+            PROJECT_ID + 1,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
+            (NATIVE, JOB_ROUTE, "pipeline", "sha"),
+            OTHER_SHA,
+            PIPELINE_IDENTITY_MISMATCH,
+            2,
+        ),
+        (
+            (ARTIFACT, "captured_at"),
+            "2026-01-01T01:02:03",
+            "agent_ci_artifact_timestamp_invalid",
+            3,
+        ),
+        ((ARTIFACT, "captured_at"), "\ufffd", "agent_ci_artifact_encoding_invalid", 3),
+        (
+            (NATIVE, _blob_route(DEFINITION), "content"),
+            None,
+            "agent_ci_producer_blob_unavailable",
+            4,
+        ),
+        (
+            (NATIVE, _blob_route(DEFINITION), "content"),
+            "!",
+            "agent_ci_producer_blob_encoding_invalid",
+            4,
+        ),
     ),
     ids=(
         "foreign-job-url",
@@ -341,6 +461,35 @@ def test_agent_ci_access_binds_native_job_pipeline_and_exact_producer_bytes(
         "artifact-producer-digest",
         "native-producer-bytes",
         "native-producer-commit",
+        "bound-group",
+        "bound-foreign-project",
+        "revision-verified-is-not-boolean",
+        "revision-absent",
+        "revision-malformed",
+        "candidate-digest-malformed",
+        "empty-job-url",
+        "whitespace-job-url",
+        "control-character-job-url",
+        "oversize-job-url",
+        "non-ascii-job-id",
+        "oversize-job-id",
+        "zero-job-id",
+        "non-canonical-job-id",
+        "unsafe-job-id",
+        "native-job-name",
+        "native-job-failed",
+        "native-job-url-missing",
+        "native-job-url-foreign-id",
+        "native-job-commit-malformed",
+        "native-job-commit-non-string",
+        "native-pipeline-foreign-sha",
+        "native-pipeline-foreign-id",
+        "embedded-pipeline-foreign-project",
+        "embedded-pipeline-foreign-sha",
+        "artifact-naive-timestamp",
+        "artifact-replacement-character",
+        "native-producer-content-unavailable",
+        "native-producer-content-invalid-base64",
     ),
 )
 def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
@@ -357,6 +506,7 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
     for key in path[:-1]:
         target = target[key]
     target[path[-1]] = value
+    before = json.dumps(wire)
     service, api, session, _ = _bound_service(wire)
 
     with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
@@ -364,15 +514,91 @@ def test_agent_ci_access_rejects_one_native_or_artifact_mismatch(
 
     assert str(rejected.value) == reason
     assert api.mock_calls == _read_calls(session)[:reads]
+    assert json.dumps(wire) == before
 
 
-def test_staged_producers_name_consumer_paths_and_installed_bytes(
-    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
+@pytest.mark.parametrize("boundary", (1, UNSAFE_ID - 1), ids=("first", "last"))
+def test_ci_access_accepts_the_inclusive_native_id_bounds(boundary: int) -> None:
+    """Allow the smallest positive and largest losslessly represented provider ID."""
+    assert CI_ACCESS._native_id(boundary) == boundary
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    (
+        ("provider_404", "agent_ci_producer_blob_unavailable"),
+        ("provider_503", "agent_ci_native_read_failed:provider_503"),
+    ),
+)
+def test_ci_access_stops_after_one_failed_producer_read(
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str], failure: str, reason: str
 ) -> None:
-    """Verify trusts the installed kit bytes at the paths the consumer stages."""
-    expected, _ = valid_wire
+    """A failed provider read never advances to later producers."""
+    expected, baseline = valid_wire
+    wire = json.loads(baseline)
+    service, api, session, _ = _bound_service(wire)
+    reply = api.get_json.side_effect
 
-    assert dict(CI_ACCESS.staged_producers()) == dict(expected.producers)
+    def failed_read(bound: object, route: str) -> object:
+        if route == _blob_route(DEFINITION):
+            raise API.GitLabApiError(failure)
+        return reply(bound, route)
+
+    api.get_json.side_effect = failed_read
+    with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
+        CI_ACCESS.verify_ci_access(service, wire[PICKED_URL], expected)
+    assert str(rejected.value) == reason
+    assert api.mock_calls == _read_calls(session)[:4]
+    assert wire == json.loads(baseline)
+
+
+@pytest.mark.parametrize(
+    ("size", "reason"),
+    ((1, "agent_ci_readback_invalid"), (MAX_URL, None), (MAX_URL + 1, JOB_URL_INVALID)),
+)
+def test_selected_job_url_uses_its_exact_length_bound(
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
+    size: int,
+    reason: str | None,
+) -> None:
+    """Read no provider state before the selected URL's own length check."""
+    expected, baseline = valid_wire
+    wire = json.loads(baseline)
+    service, api, _, _ = _bound_service(wire)
+    project = expected.project
+    if size == 1:
+        url = "a"
+    else:
+        project = replace(project, path=PROJECT_PATH + "a" * (size - len(JOB_URL)))
+        url = JOB_URL.replace(PROJECT_PATH, project.path)
+    if reason == "agent_ci_readback_invalid":
+        with pytest.raises(ValueError, match="exact selected GitLab FQDN"):
+            CI_ACCESS._selected_job_id(url, service, project)
+    elif reason:
+        with pytest.raises(CI_ACCESS.CiAccessError, match=f"^{reason}$"):
+            CI_ACCESS._selected_job_id(url, service, project)
+    else:
+        assert CI_ACCESS._selected_job_id(url, service, project) == JOB_ID
+    api.assert_not_called()
+    assert api.mock_calls == []
+
+
+def test_staged_producers_name_consumer_paths_and_installed_bytes() -> None:
+    """Verify trusts the installed kit bytes at the paths the consumer stages."""
+    kit = KIT
+    if REPO_ROOT.name == "mutants" and "MUTANT_UNDER_TEST" in os.environ:
+        # Use the checkout bytes as data while exercising the instrumented reader.
+        kit = REPO_ROOT.parent / KIT.relative_to(REPO_ROOT)
+    files = tuple(
+        (key, path, (kit / INSTALLED[path]).read_bytes())
+        for key, path in zip(PRODUCER_KEYS, (DEFINITION, PROBE, LIBRARY), strict=True)
+    )
+    expected = {
+        key: CI_ACCESS.ProducerBlob(path, hashlib.sha256(content).hexdigest())
+        for key, path, content in files
+    }
+
+    assert dict(CI_ACCESS.staged_producers(kit)) == expected
 
 
 @pytest.mark.parametrize("missing", tuple(INSTALLED.values()))
@@ -449,13 +675,24 @@ PRODUCER_CHANGES: Final[
             },
             PRODUCERS_INVALID,
         ),
-        "parent-path": (
-            lambda blobs: {
-                **blobs,
-                PROBE_KEY: replace(blobs[PROBE_KEY], path=f"../{PROBE}"),
-            },
-            PRODUCERS_INVALID,
-        ),
+        **{
+            name: (
+                lambda blobs, path=bad_path: {
+                    **blobs,
+                    PROBE_KEY: replace(blobs[PROBE_KEY], path=path),
+                },
+                PRODUCERS_INVALID,
+            )
+            for name, bad_path in (
+                ("empty-path", ""),
+                ("empty-path-component", f"{PROBE}/"),
+                ("current-directory-path", f"./{PROBE}"),
+                ("parent-path", f"../{PROBE}"),
+                ("git-directory-path", f".git/{PROBE}"),
+                ("backslash-path", f"directory\\{PROBE}"),
+                ("control-character-path", f"{PROBE}\t"),
+            )
+        },
         "library-digest": (
             lambda blobs: {
                 **blobs,
@@ -483,6 +720,7 @@ def test_verify_refuses_trusted_producers_before_any_native_read(
     """
     expected, baseline = valid_wire
     wire = json.loads(baseline)
+    before = tuple(expected.producers.items())
     service, api, _, _ = _bound_service(wire)
     changed = replace(expected, producers=change(expected.producers))
 
@@ -491,6 +729,7 @@ def test_verify_refuses_trusted_producers_before_any_native_read(
 
     assert str(rejected.value) == reason
     assert api.mock_calls == []
+    assert tuple(expected.producers.items()) == before
 
 
 def test_verify_refuses_when_the_installed_library_is_unreadable(
@@ -505,7 +744,8 @@ def test_verify_refuses_when_the_installed_library_is_unreadable(
     expected, baseline = valid_wire
     wire = json.loads(baseline)
     service, api, _, _ = _bound_service(wire)
-    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", tmp_path / LIBRARY)
+    missing_library = tmp_path / "removed-install" / LIBRARY
+    monkeypatch.setattr(CI_ACCESS, "_PORTABLE_LIBRARY", missing_library)
 
     with pytest.raises(CI_ACCESS.CiAccessError) as rejected:
         CI_ACCESS.verify_ci_access(service, wire[PICKED_URL], expected)
@@ -636,8 +876,98 @@ def test_staged_job_writes_the_artifact_verify_reads(
         ) == (client, KAS_PROXY, CLUSTER_UID, NAMESPACE_UID)
 
 
+@pytest.mark.parametrize(
+    ("status", "failure"),
+    (
+        ("PASS", None),
+        ("BLOCKED", None),
+        ("PASS", "collect"),
+        ("PASS", "existing-artifact"),
+    ),
+)
+def test_probe_adapter_validates_artifact_and_exit_in_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    failure: str | None,
+) -> None:
+    """Exercise the staged adapter with the same module identity Mutmut tracks."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "ci_access_proof", PROOF)
+    probe = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_probe")
+    payload = {"status": status, "agent_id": AGENT_ID}
+    collect = Mock(return_value=payload)
+    monkeypatch.setattr(probe, "collect_ci_access", collect)
+    artifact = tmp_path / PROOF.CI_ACCESS_ARTIFACT
+    if failure == "collect":
+        collect.side_effect = PROOF.ProofError("invalid_fixture")
+    if failure == "existing-artifact":
+        artifact.write_text("existing", encoding="utf-8")
+
+    assert probe.main([str(AGENT_ID)]) == (0 if status == "PASS" and not failure else 1)
+    installed = Path(probe.__file__).resolve()
+    collect.assert_called_once_with(
+        os.environ,
+        agent_id=AGENT_ID,
+        definition=Path(PROOF.CI_ACCESS_DEFINITION),
+        probe=installed,
+        library=installed.with_name(PROOF.CI_ACCESS_LIBRARY),
+    )
+    output = capsys.readouterr()
+    assert output.out == ""
+    if failure == "collect":
+        assert output.err == "Agent CI proof unavailable: invalid_fixture\n"
+        assert not artifact.exists()
+    elif failure == "existing-artifact":
+        assert output.err == "Agent CI proof artifact could not be written.\n"
+        assert artifact.read_text(encoding="utf-8") == "existing"
+    else:
+        assert output.err == ""
+        assert (
+            artifact.read_text(encoding="utf-8") == json.dumps(payload, indent=2) + "\n"
+        )
+
+
+@pytest.mark.parametrize(
+    ("option", "code", "message"),
+    (
+        ("--help", 0, "Native ID from verified Agent connect"),
+        ("not-an-id", 2, "invalid int value"),
+    ),
+)
+def test_probe_describes_and_validates_the_process_agent_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    code: int,
+    message: str,
+) -> None:
+    """The adapter reports usage before it reads job state or writes evidence."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "ci_access_proof", PROOF)
+    probe = import_script_module("lib.python.core.gitlab.cluster_agent.ci_access_probe")
+    monkeypatch.setattr(sys, "argv", [PROBE, option])
+    collect = Mock()
+    monkeypatch.setattr(probe, "collect_ci_access", collect)
+
+    with pytest.raises(SystemExit) as exited:
+        probe.main()
+
+    captured = capsys.readouterr()
+    assert exited.value.code == code
+    assert message in (captured.err if code else captured.out)
+    if code == 0:
+        help_text = " ".join(captured.out.split())
+        assert "Write the selected project's Agent CI proof artifact." in help_text
+        assert "agent_id Native ID from verified Agent connect" in help_text
+    collect.assert_not_called()
+    assert not tuple(tmp_path.iterdir())
+
+
 @pytest.fixture
-def agent_job(tmp_path: Path, fake_bin: Path) -> dict[str, str]:
+def agent_job(tmp_path: Path, fake_bin: Path) -> Mapping[str, str]:
     """Give the probe the job variables, a kubeconfig file and the fake-bin PATH.
 
     :param tmp_path: Pytest temporary directory holding the kubeconfig file.
@@ -646,22 +976,27 @@ def agent_job(tmp_path: Path, fake_bin: Path) -> dict[str, str]:
     """
     kubeconfig = tmp_path / KUBECONFIG_FILE
     kubeconfig.write_text("", encoding="utf-8")
-    return {
-        **JOB_VARIABLES,
-        PATH_VARIABLE: os.pathsep.join((str(fake_bin), os.defpath)),
-        KUBECONFIG_VARIABLE: str(kubeconfig),
-    }
+    return MappingProxyType(
+        {
+            **JOB_VARIABLES,
+            PATH_VARIABLE: os.pathsep.join((str(fake_bin), os.defpath)),
+            KUBECONFIG_VARIABLE: str(kubeconfig),
+        }
+    )
 
 
-def _collect(environment: Mapping[str, str]) -> dict[str, object]:
+def _collect(
+    environment: Mapping[str, str], *, agent_id: int = AGENT_ID
+) -> dict[str, object]:
     """Run the proof library in-process on the installed producer files.
 
     :param environment: Job environment for the probe.
+    :param agent_id: Native registration ID passed by the adapter.
     :returns: Artifact document the job would upload.
     """
     return PROOF.collect_ci_access(
         environment,
-        agent_id=AGENT_ID,
+        agent_id=agent_id,
         definition=KIT / INSTALLED[DEFINITION],
         probe=KIT / INSTALLED[PROBE],
         library=KIT / INSTALLED[LIBRARY],
@@ -677,13 +1012,298 @@ def _assert_blocked(artifact: Mapping[str, object], code: str, kept: int) -> Non
     """
     SCHEMA.validate_specification(artifact, PROOF_SCHEMA)
     assert artifact["status"] == BLOCKED
-    assert [error["code"] for error in artifact["errors"]] == [code]
+    assert artifact["errors"] == [{"code": code, "message": READ_FAILURE_MESSAGE}]
     assert tuple(artifact[key] for key in OBSERVED_KEYS) == (
         OBSERVED_VALUES[:kept] + (None,) * (len(OBSERVED_KEYS) - kept)
     )
     assert artifact["producer"] == {
         key: blob.sha256 for key, blob in CI_ACCESS.staged_producers().items()
     }
+
+
+@pytest.mark.parametrize(
+    "failure", (None, KUBE_OS_ERROR, CONTEXT_MISMATCH, PROXY_INVALID)
+)
+def test_probe_projects_exact_kubectl_reads_and_native_job_identity(
+    agent_job: Mapping[str, str],
+    fake_bin: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    valid_wire: tuple[CI_ACCESS.ExpectedCiAccess, str],
+    failure: str | None,
+) -> None:
+    """Bind all reads to the same config, context and scoped client environment."""
+    _fake_kubectl(fake_bin, CONTEXT)
+    config = Path(agent_job[KUBECONFIG_VARIABLE])
+    before = config.read_bytes()
+    first_reply = {
+        CONTEXT_MISMATCH: f"{PROJECT_PATH}:other-agent\n{KAS_PROXY}",
+        PROXY_INVALID: f"{CONTEXT}\n{KAS_PROXY}\nextra",
+    }.get(failure, f"{CONTEXT}\n{KAS_PROXY}")
+    read = Mock(
+        side_effect=OSError(NATIVE_FAILURE_DETAIL)
+        if failure == KUBE_OS_ERROR
+        else (
+            first_reply,
+            f"{CLUSTER_NAMESPACE}\n{CLUSTER_UID}",
+            f"{NAMESPACE}\n{NAMESPACE_UID}",
+        )
+    )
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = READ_TIME
+    monkeypatch.setattr(PROOF, "_run_client", read)
+    monkeypatch.setattr(PROOF, "datetime", clock)
+
+    artifact = _collect(agent_job)
+
+    arguments = (
+        str(fake_bin / KUBECTL),
+        "--kubeconfig",
+        str(config),
+        "--context",
+        CONTEXT,
+        f"--request-timeout={CLIENT_TIMEOUT}s",
+    )
+    calls = [
+        call(
+            (*arguments, "config", "view", "--minify", "-o", CONTEXT_PROJECTION),
+            agent_job,
+            CONTEXT_READ_FAILED,
+        ),
+        *(
+            call(
+                (*arguments, "get", "namespace", name, "-o", NAMESPACE_PROJECTION),
+                agent_job,
+                NAMESPACE_READ_FAILED,
+            )
+            for name in (CLUSTER_NAMESPACE, NAMESPACE)
+        ),
+    ]
+    clock.now.assert_called_once_with(UTC)
+    assert artifact["captured_at"] == READ_TIME.isoformat()
+    assert config.read_bytes() == before
+    if failure:
+        assert read.call_args_list == calls[:1]
+        _assert_blocked(artifact, failure, NONE_KEPT)
+        return
+    assert read.call_args_list == calls
+    _, baseline = valid_wire
+    expected = json.loads(baseline)[ARTIFACT]
+    expected["captured_at"] = READ_TIME.isoformat()
+    expected["producer"] = {
+        key: hashlib.sha256((KIT / name).read_bytes()).hexdigest()
+        for key, name in zip(PRODUCER_KEYS, INSTALLED.values(), strict=True)
+    }
+    assert artifact == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    (
+        ("CI_AGENT_RUN_ID", None),
+        ("CI_AGENT_RUN_ID", f"{RUN_ID}-"),
+        ("CI_AGENT_NAME", AGENT_NAME.upper()),
+        ("CI_AGENT_NAMESPACE", "a" * 64),
+        ("CI_PROJECT_PATH", PROJECT_PATH.replace("/", "-")),
+        ("CI_PROJECT_PATH", PROJECT_PATH.ljust(MAX_PROJECT_PATH + 1, "a")),
+        ("CI_PROJECT_ID", str(UNSAFE_ID)),
+        ("CI_PIPELINE_ID", f"0{PIPELINE_ID}"),
+        ("CI_JOB_ID", "0"),
+        ("CI_COMMIT_SHA", CONSUMER_SHA.upper()),
+        ("CI_AGENT_EXPECTED_REVISION", SKILL_REVISION[:-1]),
+        ("CI_AGENT_EXPECTED_FUNCTIONAL_DIGEST", OTHER_SHA),
+        (None, True),
+        (None, 0),
+        (None, UNSAFE_ID),
+    ),
+)
+def test_probe_refuses_one_invalid_native_input_before_any_client_read(
+    agent_job: Mapping[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    key: str | None,
+    value: str | int | None,
+) -> None:
+    """Reject malformed job identity without invoking kubectl or writing proof."""
+    client = Mock()
+    monkeypatch.setattr(PROOF, "_run_client", client)
+    environment = dict(agent_job)
+    agent_id = AGENT_ID
+    if key is None:
+        assert isinstance(value, int)
+        agent_id = value
+    elif value is None:
+        del environment[key]
+    else:
+        assert isinstance(value, str)
+        environment[key] = value
+    before = dict(environment)
+
+    with pytest.raises(PROOF.ProofError) as refused:
+        _collect(environment, agent_id=agent_id)
+
+    expected = f"invalid_{key.lower()}" if key else "agent_id_invalid"
+    assert str(refused.value) == expected
+    client.assert_not_called()
+    assert environment == before
+
+
+@pytest.mark.parametrize("identifier", (1, UNSAFE_ID - 1))
+def test_probe_accepts_first_and_last_safe_native_ids(
+    agent_job: Mapping[str, str], fake_bin: Path, identifier: int
+) -> None:
+    """Accept each exact native ID endpoint without rounding or substituting it."""
+    _fake_kubectl(fake_bin, CONTEXT)
+    environment = {**agent_job, "CI_PROJECT_ID": str(identifier)}
+    artifact = _collect(environment, agent_id=identifier)
+    assert artifact["status"] == PASSED
+    assert artifact["agent_id"] == artifact["project_id"] == identifier
+
+
+def test_probe_accepts_a_project_path_at_its_length_bound(
+    agent_job: Mapping[str, str], fake_bin: Path
+) -> None:
+    """Preserve a valid project path at the maximum length in its context."""
+    project = PROJECT_PATH.ljust(MAX_PROJECT_PATH, "a")
+    context = f"{project}:{AGENT_NAME}"
+    _fake_kubectl(fake_bin, context)
+    environment = {**agent_job, "CI_PROJECT_PATH": project}
+
+    artifact = _collect(environment)
+
+    SCHEMA.validate_specification(artifact, PROOF_SCHEMA)
+    assert artifact["status"] == PASSED
+    assert artifact["agent_context"] == context
+
+
+@pytest.mark.parametrize("fault", (None, "deadline", "eof-deadline", "no-stdout"))
+def test_client_keeps_projected_output_and_kills_at_the_deadline(
+    agent_job: Mapping[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+) -> None:
+    """Fence input and diagnostics, share one deadline, and reap a stalled read."""
+    argv = (KUBECTL, "config", "view")
+    reply = f"{CONTEXT}\n{KAS_PROXY}".encode()
+    stdout = Mock()
+    stdout.fileno.return_value = CLIENT_STREAM_FD
+    child = Mock(stdout=None if fault == "no-stdout" else stdout)
+    child.wait.return_value = 0
+    child.poll.return_value = None if fault else 0
+    if fault == "eof-deadline":
+        child.wait.side_effect = subprocess.TimeoutExpired(argv, 0)
+    event = PROOF.selectors.EVENT_READ
+    selector = Mock()
+    selector.select.return_value = [(stdout, event)]
+    start = CLIENT_CLOCK_START
+    deadline = start + CLIENT_TIMEOUT
+    clock = Mock(
+        side_effect=(
+            start,
+            deadline if fault == "deadline" else start + 1,
+            start + 2,
+            deadline if fault == "eof-deadline" else start + 3,
+        )
+    )
+    open_process = Mock(return_value=nullcontext(child))
+    open_selector = Mock(return_value=nullcontext(selector))
+    read = Mock(side_effect=(reply, b""))
+    monkeypatch.setattr(PROOF, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(PROOF, "os", SimpleNamespace(read=read))
+    monkeypatch.setattr(
+        PROOF,
+        "subprocess",
+        SimpleNamespace(
+            Popen=open_process,
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
+    monkeypatch.setattr(
+        PROOF,
+        "selectors",
+        SimpleNamespace(DefaultSelector=open_selector, EVENT_READ=event),
+    )
+
+    if fault:
+        with pytest.raises(PROOF.ProofError, match=f"^{CONTEXT_READ_FAILED}$"):
+            PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED)
+        child.kill.assert_called_once_with()
+        if fault == "eof-deadline":
+            child.wait.assert_called_once_with(timeout=0)
+        else:
+            selector.select.assert_not_called()
+            child.wait.assert_not_called()
+            read.assert_not_called()
+    else:
+        assert PROOF._run_client(argv, agent_job, CONTEXT_READ_FAILED) == reply.decode()
+        assert selector.select.call_args_list == [
+            call(CLIENT_TIMEOUT - 1),
+            call(CLIENT_TIMEOUT - 2),
+        ]
+        limit = PROOF._MAX_CLIENT_BYTES + 1
+        assert read.call_args_list == [
+            call(CLIENT_STREAM_FD, limit),
+            call(CLIENT_STREAM_FD, limit - len(reply)),
+        ]
+        child.wait.assert_called_once_with(timeout=CLIENT_TIMEOUT - 3)
+        child.kill.assert_not_called()
+    open_process.assert_called_once_with(
+        argv,
+        env=agent_job,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if fault == "no-stdout":
+        open_selector.assert_not_called()
+    else:
+        open_selector.assert_called_once_with()
+        selector.register.assert_called_once_with(stdout, event)
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    (
+        (PRODUCER_BYTES_AT_BOUND, None),
+        (PRODUCER_BYTES_AT_BOUND + b"+", "producer_file_size_invalid"),
+        (b"", "producer_file_size_invalid"),
+        (None, "producer_file_unavailable"),
+    ),
+    ids=("at-bound", "over-bound", "empty", "unavailable"),
+)
+def test_probe_hashes_only_readable_producer_bytes_in_range(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes | None,
+    reason: str | None,
+) -> None:
+    """Read an immutable producer at the exact limit and reject invalid copies."""
+    source = tmp_path / INSTALLED[LIBRARY]
+    baseline = PRODUCER_BYTES_AT_BOUND
+    monkeypatch.setattr(PROOF, "_MAX_PRODUCER_BYTES", len(baseline))
+    if content is not None:
+        source.write_bytes(content)
+
+    if content is None:
+        with pytest.raises(PROOF.ProofError) as rejected:
+            PROOF._producer_hash(source)
+        assert str(rejected.value) == reason
+    else:
+        with source.open("rb") as stream:
+            reads = Mock(wraps=stream.read)
+            open_producer = Mock(return_value=nullcontext(SimpleNamespace(read=reads)))
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "open", open_producer)
+                if reason is None:
+                    actual = PROOF._producer_hash(source)
+                    assert actual == hashlib.sha256(baseline).hexdigest()
+                else:
+                    with pytest.raises(PROOF.ProofError) as rejected:
+                        PROOF._producer_hash(source)
+                    assert str(rejected.value) == reason
+            open_producer.assert_called_once_with("rb")
+            reads.assert_called_once_with(len(baseline) + 1)
+    assert (source.read_bytes() if source.exists() else None) == content
 
 
 def _padded(prefix: str, length: int) -> str:
@@ -716,6 +1336,11 @@ def _padded(prefix: str, length: int) -> str:
             PROXY_KEPT,
         ),
         (
+            {CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, CLUSTER_UID).replace(r"\n", " ")},
+            IDENTITY_INVALID,
+            PROXY_KEPT,
+        ),
+        (
             {CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, CLUSTER_UID.replace("-", " "))},
             IDENTITY_INVALID,
             PROXY_KEPT,
@@ -737,6 +1362,7 @@ def _padded(prefix: str, length: int) -> str:
         "over-byte-limit",
         "not-utf8",
         "cluster-namespace-renamed",
+        "space-separated-namespace",
         "uid-with-space",
         "uid-empty",
         "uid-over-length",
@@ -744,7 +1370,7 @@ def _padded(prefix: str, length: int) -> str:
     ),
 )
 def test_probe_blocks_on_a_failed_client_read_or_namespace_identity(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     replies: Mapping[str, str],
     code: str,
@@ -757,9 +1383,12 @@ def test_probe_blocks_on_a_failed_client_read_or_namespace_identity(
     are not UTF-8, or name another namespace or a malformed UID. The artifact
     keeps the reads that passed before the failure and the producer digests.
     """
+    config = Path(agent_job[KUBECONFIG_VARIABLE])
+    before = config.read_bytes()
     _fake_kubectl(fake_bin, CONTEXT, **replies)
 
     _assert_blocked(_collect(agent_job), code, kept)
+    assert config.read_bytes() == before
 
 
 # Proxy URLs the probe refuses: another scheme, credentials, a query, a fragment,
@@ -771,6 +1400,9 @@ INVALID_PROXIES: Final = MappingProxyType(
         "query": f"{KAS_PROXY}?agent={AGENT_ID}",
         "fragment": f"{KAS_PROXY}#{AGENT_NAME}",
         "no-host": "https:///k8s-proxy",
+        "space": f"{KAS_PROXY}/has space",
+        "control-character": f"{KAS_PROXY}/\x01",
+        "broken-ipv6-host": "https://[::1/k8s-proxy",
         "over-length": _padded(KAS_PROXY, MAX_URL + 1),
     }
 )
@@ -780,7 +1412,7 @@ INVALID_PROXIES: Final = MappingProxyType(
     "url", tuple(INVALID_PROXIES.values()), ids=tuple(INVALID_PROXIES)
 )
 def test_probe_blocks_a_proxy_url_it_cannot_report(
-    agent_job: dict[str, str], fake_bin: Path, url: str
+    agent_job: Mapping[str, str], fake_bin: Path, url: str
 ) -> None:
     """A proxy URL with credentials or extra parts blocks before any namespace read.
 
@@ -805,11 +1437,17 @@ def test_probe_blocks_a_proxy_url_it_cannot_report(
             PROXY_URL_KEY,
             _padded(KAS_PROXY, MAX_URL),
         ),
+        (
+            {VIEW_REPLY: _lines(CONTEXT, KAS_PROXY.replace("https:", "http:"))},
+            PROXY_URL_KEY,
+            KAS_PROXY.replace("https:", "http:"),
+        ),
+        ({CLUSTER_REPLY: _lines(CLUSTER_NAMESPACE, "u")}, CLUSTER_UID_KEY, "u"),
     ),
-    ids=("uid-at-bound", "url-at-bound"),
+    ids=("uid-at-bound", "url-at-bound", "http-scheme", "one-character-uid"),
 )
 def test_probe_accepts_a_uid_and_proxy_url_at_their_length_bounds(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     replies: Mapping[str, str],
     key: str,
@@ -834,7 +1472,7 @@ def test_probe_accepts_a_uid_and_proxy_url_at_their_length_bounds(
     ids=("reply-at-limit", "reply-one-byte-over"),
 )
 def test_probe_bounds_each_client_reply_to_the_byte_limit(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     monkeypatch: pytest.MonkeyPatch,
     spare: int,
@@ -871,7 +1509,7 @@ def test_probe_bounds_each_client_reply_to_the_byte_limit(
     ids=("never-writes", "replies-then-never-exits"),
 )
 def test_probe_stops_a_client_at_the_read_deadline(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     monkeypatch: pytest.MonkeyPatch,
     replies: Mapping[str, str],
@@ -919,6 +1557,16 @@ def _no_kubectl(tmp_path: Path) -> dict[str, str]:
     return {PATH_VARIABLE: str(empty)}
 
 
+def _missing_kubeconfig(_tmp_path: Path) -> dict[str, None]:
+    """Omit the kubeconfig variable from the job environment."""
+    return {KUBECONFIG_VARIABLE: None}
+
+
+def _missing_path(_tmp_path: Path) -> dict[str, None]:
+    """Omit the search path from the job environment."""
+    return {PATH_VARIABLE: None}
+
+
 @pytest.mark.parametrize(
     ("change", "code"),
     (
@@ -926,15 +1574,24 @@ def _no_kubectl(tmp_path: Path) -> dict[str, str]:
         (_kubeconfig_list, NO_KUBECONFIG),
         (_kubeconfig_directory, NO_KUBECONFIG),
         (_no_kubectl, NO_KUBECTL),
+        (_missing_kubeconfig, NO_KUBECONFIG),
+        (_missing_path, NO_KUBECTL),
     ),
-    ids=("relative-path", "path-list", "directory", "no-kubectl-on-path"),
+    ids=(
+        "relative-path",
+        "path-list",
+        "directory",
+        "no-kubectl-on-path",
+        "missing-kubeconfig",
+        "missing-path",
+    ),
 )
 def test_probe_requires_one_absolute_kubeconfig_file_and_kubectl(
-    agent_job: dict[str, str],
+    agent_job: Mapping[str, str],
     fake_bin: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    change: Callable[[Path], dict[str, str]],
+    change: Callable[[Path], Mapping[str, str | None]],
     code: str,
 ) -> None:
     """The probe binds exactly one kubeconfig file and a kubectl from the job PATH.
@@ -947,4 +1604,14 @@ def test_probe_requires_one_absolute_kubeconfig_file_and_kubectl(
     monkeypatch.chdir(tmp_path)
     _fake_kubectl(fake_bin, CONTEXT)
 
-    _assert_blocked(_collect({**agent_job, **change(tmp_path)}), code, NONE_KEPT)
+    environment = {
+        key: value
+        for key, value in {**agent_job, **change(tmp_path)}.items()
+        if value is not None
+    }
+    which = Mock(return_value=None)
+    if PATH_VARIABLE not in environment:
+        monkeypatch.setattr(PROOF, "shutil", SimpleNamespace(which=which))
+    _assert_blocked(_collect(environment), code, NONE_KEPT)
+    if PATH_VARIABLE not in environment:
+        which.assert_called_once_with(KUBECTL, path=os.defpath)
