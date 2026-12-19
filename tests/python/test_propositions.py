@@ -568,6 +568,32 @@ def test_next_verb_is_retired() -> None:
     assert payload["tools"] == {} and payload["reference"] == []
 
 
+def test_two_nodes_in_one_call_are_an_unknown_path(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Refuse a cluster followed by one of its commands as an unknown path.
+
+    The retired walk chained path segments, so a caller can still pass a cluster
+    and a command together. Each of them answers alone; the pair is not a path.
+
+    :param capsys: Captures the public command's machine answers.
+    :returns: None; assertions prove a bounded lookup error, not an argument failure.
+    """
+    root = CATALOG.proposition()
+    cluster = next(name for name in root if name != "schema_version")
+    command = next(iter(root[cluster]["tools"]))
+    for node in (cluster, command):
+        assert "error" not in _reference_cli(capsys, node, "--json")
+
+    payload = _reference_cli(capsys, cluster, command, "--json", expected_exit=2)
+
+    assert payload["error"] == {
+        "reason": "path_unknown",
+        "input": f"{cluster} {command}",
+    }
+    assert payload["tools"] == {} and payload["reference"] == []
+
+
 @pytest.mark.parametrize(
     ("command", "expected_stems"),
     [
