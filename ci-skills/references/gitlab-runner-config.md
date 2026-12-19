@@ -18,10 +18,10 @@ Use the installed root and Python environment from [SKILL.md](../SKILL.md).
 Plan a project record, then repeat the same inputs with its `plan_digest`:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner.py" create \
   --project GROUP/PROJECT --runner-type project --description build-linux \
   --tag linux --token-out runner.token --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner.py" create \
   --project GROUP/PROJECT --runner-type project --description build-linux \
   --tag linux --token-out runner.token \
   --apply --confirm-plan PLAN_DIGEST --json

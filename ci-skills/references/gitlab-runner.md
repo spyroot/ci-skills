@@ -28,7 +28,7 @@ or the selected repository name. Keep the selected project and runner ID when
 changing an existing runner.
 
 ```bash
-runner=(conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner.py")
+runner=("${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner.py")
 project=team/sample_project
 runner_id=42
 

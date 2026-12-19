@@ -58,7 +58,7 @@ A project path is enough to select a project runner. A group runner takes
 `--group` and `--project-name`.
 
 ```bash
-chain=(conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/image_build_readiness.py")
+chain=("${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/image_build_readiness.py")
 "${chain[@]}" chain --project team/sample_project --dry-run --json
 "${chain[@]}" chain --project team/sample_project --live-plan --json
 "${chain[@]}" chain --project team/sample_project --apply --confirm-plan DIGEST_FROM_PLAN --json

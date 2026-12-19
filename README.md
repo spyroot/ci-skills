@@ -366,8 +366,9 @@ shared. New combinations change the callback list rather than duplicate those im
 The runner workflow is `create_selfhosted_runner.py create|update|delete`. Start with
 `reference.py harbor` to find the installed toolbox schema and the independent `toolbox.py`, `harbor_push.py`, and
 `harbor_pull.py` operations. The installed
-[toolbox and runner example](ci-skills/SKILL.md#toolbox-and-runner-workflows) shows the input shape, caller-selected
-runtime and exact plan command. Use the command's `--help` for its complete interface. The default invocation returns
+[toolbox schema](ci-skills/schemas/toolbox.schema.json) and
+[command routing table](ci-skills/SKILL.md#command-routing) define the input shape and entrypoints. Use the command's
+`--help` for its complete interface. The default invocation returns
 a plan; repeat it with `--apply --confirm-plan DIGEST`.
 The combo builds on OpenShift, publishes to Harbor, verifies the pulled toolbox, and registers the deployed GitHub
 runner. Runtime access comes from the selected `target.toml`; repository GitHub validation tests the code separately.

@@ -30,10 +30,10 @@ Caller-selected example dates/title follow; replace them with the requested
 milestone values. Plan first, then repeat with the returned `plan_digest`:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
   --project GROUP/PROJECT --title release-1.0 \
   --start-date 2026-11-01 --due-date 2026-11-15 --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
   --project GROUP/PROJECT --title release-1.0 \
   --start-date 2026-11-01 --due-date 2026-11-15 \
   --apply --confirm-plan PLAN_DIGEST --json
@@ -43,10 +43,10 @@ Use the returned numeric milestone ID for these plans; repeat the chosen
 command with `--apply --confirm-plan PLAN_DIGEST` instead of `--dry-run`:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" adjust-time \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" adjust-time \
   --project GROUP/PROJECT --milestone-id MILESTONE_ID \
   --due-date 2026-11-20 --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" update \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" update \
   --project GROUP/PROJECT --milestone-id MILESTONE_ID \
   --state closed --dry-run --json
 ```
