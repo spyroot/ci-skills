@@ -80,7 +80,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     reading = bool(args.path) and args.path[0] == "get"
     tier = "card" if args.card else f"part:{args.part}" if args.part else ""
-    if not reading and (len(args.path) > 1 or args.page != 1 or args.search or tier):
+    if not reading and (args.page != 1 or args.search or tier):
         parser.error("--page, --search, --card and --part apply to get")
     try:
         if reading and len(args.path) == 2:
@@ -93,7 +93,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             data = section_document(
                 args.path[1], args.path[2], page=args.page, tier=tier
             )
-        elif reading:
+        elif reading or len(args.path) > 1:
             raise NavigationError("path_unknown", " ".join(args.path))
         else:
             try:
