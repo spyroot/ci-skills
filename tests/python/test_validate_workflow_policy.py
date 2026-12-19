@@ -7,15 +7,20 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import email.message
+import io
 import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Self
 from urllib.parse import urlsplit
 
 import pytest
@@ -44,6 +49,11 @@ POLICY: Final = ACCEPTANCE.load_policy(
     REPO_ROOT / ACCEPTANCE.POLICY_FILE, REPO_ROOT / ACCEPTANCE.POLICY_SCHEMA_FILE
 )
 CHECKER_COMMAND: Final = "python tools/check_live_acceptance.py"
+GITHUB_STATUS_TOOL: Final = REPO_ROOT / "tools" / "github_status.py"
+GITHUB_STATUS: Final = load_module(
+    "workflow_policy_github_status",
+    GITHUB_STATUS_TOOL,
+)
 PROVENANCE: Final = import_script_module("lib.python.core.provenance")
 
 
@@ -551,58 +561,128 @@ REQUIRED_REPORT_URL: Final = LIVE_REPORT_URL.replace(
     "github.example.test", "github.com"
 )
 REQUIRED_STATUS_MAX_ATTEMPTS: Final = 5
-CURL_HTTP_FAILURE_EXIT: Final = 22
-FAKE_REQUIRED_RESULT_TOOLS: Final = r"""
+FAKE_WORKFLOW_PYTHON: Final = r"""
+import email.message
+import importlib.util
+import io
 import json
 import os
 import pathlib
+import socket
 import sys
+import urllib.error
 
-name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 journal = pathlib.Path(os.environ["FAKE_JOURNAL"])
-if name == "python":
-    assert args[0] == "tools/ci_required_result.py"
+
+
+def _record(entry):
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(entry) + "\n")
+
+
+if args[0] == "tools/ci_required_result.py":
     operation = args[1]
     entry = {"operation": operation}
     if operation == "emit":
         entry["outcomes"] = json.loads(args[args.index("--step-results") + 1])
     else:
         assert operation == "aggregate"
-elif name == "sleep":
-    entry = {"operation": "sleep", "args": args}
-else:
-    assert name == "curl"
-    method = args[args.index("-X") + 1] if "-X" in args else "GET"
-    entry = {"operation": method}
-    if method == "POST":
-        entry["body"] = json.loads(args[args.index("-d") + 1])
-with journal.open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(entry) + "\n")
-if name != "curl" or method != "GET":
+    _record(entry)
     raise SystemExit(0)
-get_exit_status = int(os.environ["FAKE_GET_EXIT_STATUS"])
-if get_exit_status:
-    raise SystemExit(get_exit_status)
 
-reads = sum(
-    json.loads(line)["operation"] == "GET"
-    for line in journal.read_text().splitlines()
+assert args[0] == "tools/github_status.py", f"unexpected python call: {args}"
+spec = importlib.util.spec_from_file_location(
+    "fake_github_status", os.environ["FAKE_STATUS_TOOL"]
 )
-status = {
-    "context": os.environ["STATUS_CONTEXT"],
-    "state": "success",
-    "target_url": os.environ["FAKE_TARGET_URL"],
-}
-response = {"sha": os.environ["CI_SOURCE_SHA"], "statuses": [status]}
+assert spec is not None and spec.loader is not None
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def _http_error(url, code, headers=None):
+    hdrs = email.message.Message()
+    for key, value in (headers or {}).items():
+        hdrs[key] = value
+    return urllib.error.HTTPError(
+        url, code, f"HTTP {code}", hdrs, io.BytesIO(b"{}")
+    )
+
+
+expected_state = os.environ["FAKE_EXPECTED_STATE"]
 mismatch = os.environ["FAKE_STATUS_MISMATCH"]
-if reads == 1 and not mismatch:
-    status["state"] = "pending"
-elif mismatch == "sha":
-    response["sha"] = "different"
-elif mismatch:
-    status[mismatch] = "different"
-print(json.dumps(response))
+post_fail_mode = os.environ.get("FAKE_POST_FAIL_MODE", "")
+get_fail_mode = os.environ.get("FAKE_GET_FAIL_MODE", "")
+post_count = 0
+get_count = 0
+
+
+def _fake_urlopen(request, timeout=None):
+    global post_count, get_count
+    method = request.get_method()
+    headers = {k.lower(): v for k, v in request.header_items()}
+    assert headers.get("authorization") == f"Bearer {os.environ['GH_TOKEN']}"
+    assert headers.get("accept") == "application/vnd.github+json"
+    assert headers.get("x-github-api-version") == "2022-11-28"
+    entry = {"operation": method, "method": method, "url": request.full_url}
+    if method == "POST":
+        assert headers.get("content-type") == "application/json"
+        post_count += 1
+        entry["body"] = json.loads(request.data.decode("utf-8"))
+        _record(entry)
+        if post_fail_mode == "dns_once" and post_count == 1:
+            raise urllib.error.URLError(
+                socket.gaierror(-3, "Temporary failure in name resolution")
+            )
+        if post_fail_mode.startswith("http_"):
+            code = int(post_fail_mode.split("_", 1)[1])
+            raise _http_error(request.full_url, code)
+        return _FakeResponse({"id": 1, "state": entry["body"]["state"]})
+
+    get_count += 1
+    _record(entry)
+    if get_fail_mode == "transient_503_once" and get_count == 1:
+        raise _http_error(request.full_url, 503, {"Retry-After": "0"})
+    if get_fail_mode.startswith("http_"):
+        code = int(get_fail_mode.split("_", 1)[1])
+        raise _http_error(request.full_url, code)
+
+    status = {
+        "context": os.environ["STATUS_CONTEXT"],
+        "state": expected_state,
+        "target_url": os.environ["FAKE_TARGET_URL"],
+    }
+    response = {"sha": os.environ["CI_SOURCE_SHA"], "statuses": [status]}
+    if mismatch == "delayed" and get_count == 1:
+        status["state"] = "pending" if expected_state != "pending" else "failure"
+    elif mismatch == "sha":
+        response["sha"] = "different"
+    elif mismatch:
+        status[mismatch] = "different"
+    return _FakeResponse(response)
+
+
+def _fake_sleep(seconds):
+    _record({"operation": "sleep", "method": "sleep", "seconds": seconds})
+
+
+module.urllib.request.urlopen = _fake_urlopen
+module.time.sleep = _fake_sleep
+raise SystemExit(module.main(args[1:]))
 """
 
 
@@ -611,16 +691,18 @@ def _run_required_result(
     call_journal: Path,
     tmp_path: Path,
     *,
-    mismatch: str = "",
-    get_exit_status: int = 0,
+    mismatch: str = "delayed",
+    post_fail_mode: str = "",
+    get_fail_mode: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Sequence[JSONObject], int]:
     """Run the aggregate workflow against deterministic status visibility.
 
     :param fake_bin: Existing fixture directory for offline command doubles.
     :param call_journal: Request and emitter journal owned by this test.
     :param tmp_path: Isolated shell working directory.
-    :param mismatch: Persistent wrong status field, or one initially pending read.
-    :param get_exit_status: Curl GET exit status, including terminal HTTP failures.
+    :param mismatch: Persistent wrong status field, or one initially delayed read.
+    :param post_fail_mode: Optional injected POST failure mode.
+    :param get_fail_mode: Optional injected GET failure mode.
     :returns: Shell outcome, ordered operations, and configured retry bound.
     """
     workflow = yaml.safe_load(_workflow_text())
@@ -629,10 +711,9 @@ def _run_required_result(
         for item in workflow["jobs"]["required-result"]["steps"]
         if "ci_required_result.py aggregate" in str(item.get("run", ""))
     )
-    for tool in ("python", "curl", "sleep"):
-        install_executable(
-            fake_bin, tool, f"#!{sys.executable}\n{FAKE_REQUIRED_RESULT_TOOLS}"
-        )
+    install_executable(
+        fake_bin, "python", f"#!{sys.executable}\n{FAKE_WORKFLOW_PYTHON}"
+    )
     environment = {
         **os.environ,
         **{key: str(value) for key, value in step["env"].items()},
@@ -644,9 +725,12 @@ def _run_required_result(
         "CI_SOURCE_SHA": LIVE_SHA,
         "CI_RUNNER_IMAGE": f"unit/image@sha256:{LIVE_DIGEST}",
         "FAKE_JOURNAL": str(call_journal),
+        "FAKE_STATUS_TOOL": str(GITHUB_STATUS_TOOL),
         "FAKE_TARGET_URL": REQUIRED_REPORT_URL,
+        "FAKE_EXPECTED_STATE": "success",
         "FAKE_STATUS_MISMATCH": mismatch,
-        "FAKE_GET_EXIT_STATUS": str(get_exit_status),
+        "FAKE_POST_FAIL_MODE": post_fail_mode,
+        "FAKE_GET_FAIL_MODE": get_fail_mode,
     }
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
@@ -661,7 +745,9 @@ def _run_required_result(
     return result, read_journal(call_journal), attempts
 
 
-@pytest.mark.parametrize("mismatch", ("", "sha", "context", "state", "target_url"))
+@pytest.mark.parametrize(
+    "mismatch", ("delayed", "sha", "context", "state", "target_url")
+)
 def test_required_result_retries_readback_without_republishing(
     fake_bin: Path, call_journal: Path, tmp_path: Path, mismatch: str
 ) -> None:
@@ -678,14 +764,21 @@ def test_required_result_retries_readback_without_republishing(
     assert 0 < attempts <= REQUIRED_STATUS_MAX_ATTEMPTS
     operations = [item["operation"] for item in calls]
     assert operations.count("POST") == 1
-    post = next(item["body"] for item in calls if item["operation"] == "POST")
-    assert post == {
+    post_call = next(item for item in calls if item["operation"] == "POST")
+    get_call = next(item for item in calls if item["operation"] == "GET")
+    assert post_call["url"] == (
+        f"https://api.github.com/repos/{LIVE_REPOSITORY}/statuses/{LIVE_SHA}"
+    )
+    assert get_call["url"] == (
+        f"https://api.github.com/repos/{LIVE_REPOSITORY}/commits/{LIVE_SHA}/status"
+    )
+    assert post_call["body"] == {
         "state": "success",
         "context": "ci-skills/required",
         "description": "Required CI passed",
         "target_url": REQUIRED_REPORT_URL,
     }
-    if mismatch:
+    if mismatch != "delayed":
         assert result.returncode != 0
         assert operations.count("GET") == attempts
         assert operations.count("sleep") == attempts - 1
@@ -696,22 +789,28 @@ def test_required_result_retries_readback_without_republishing(
         "operation": "emit",
         "outcomes": {
             "aggregate": "success",
-            "status": "failure" if mismatch else "success",
+            "status": "failure" if mismatch != "delayed" else "success",
         },
     }
 
 
-def test_required_result_http_error_stops_readback_without_retry(
-    fake_bin: Path, call_journal: Path, tmp_path: Path
+@pytest.mark.parametrize("status_code", (401, 403, 404, 422))
+def test_required_result_terminal_http_error_stops_without_retry(
+    fake_bin: Path, call_journal: Path, tmp_path: Path, status_code: int
 ) -> None:
-    """Curl HTTP failures stop immediately and preserve failed status evidence.
+    """Terminal HTTP failures stop on attempt 1 and preserve failed status evidence.
 
     :param fake_bin: Isolated command-double directory.
     :param call_journal: Per-test operation journal.
     :param tmp_path: Isolated working directory.
+    :param status_code: Terminal 4xx HTTP status returned by GitHub.
     """
     result, calls, _attempts = _run_required_result(
-        fake_bin, call_journal, tmp_path, get_exit_status=CURL_HTTP_FAILURE_EXIT
+        fake_bin,
+        call_journal,
+        tmp_path,
+        mismatch="",
+        get_fail_mode=f"http_{status_code}",
     )
 
     assert result.returncode != 0
@@ -719,6 +818,41 @@ def test_required_result_http_error_stops_readback_without_retry(
     assert calls[-1] == {
         "operation": "emit",
         "outcomes": {"aggregate": "success", "status": "failure"},
+    }
+
+
+def test_required_result_recovers_from_transient_dns_and_503(
+    fake_bin: Path, call_journal: Path, tmp_path: Path
+) -> None:
+    """Recover from transient runner DNS and 503 blips on publish and read-back.
+
+    :param fake_bin: Isolated command-double directory.
+    :param call_journal: Per-test operation journal.
+    :param tmp_path: Isolated working directory.
+    """
+    result, calls, _attempts = _run_required_result(
+        fake_bin,
+        call_journal,
+        tmp_path,
+        mismatch="",
+        post_fail_mode="dns_once",
+        get_fail_mode="transient_503_once",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert [item["operation"] for item in calls] == [
+        "aggregate",
+        "POST",
+        "sleep",
+        "POST",
+        "GET",
+        "sleep",
+        "GET",
+        "emit",
+    ]
+    assert calls[-1] == {
+        "operation": "emit",
+        "outcomes": {"aggregate": "success", "status": "success"},
     }
 
 
@@ -749,46 +883,6 @@ def test_required_result_download_excludes_its_previous_artifact() -> None:
 
 
 PENDING_STEP_NAME: Final = "Publish and read back pending required status"
-FAKE_PENDING_STATUS_TOOLS: Final = r"""
-import json
-import os
-import pathlib
-import sys
-
-name = pathlib.Path(sys.argv[0]).name
-journal = pathlib.Path(os.environ["FAKE_JOURNAL"])
-if name == "sleep":
-    entry = {"method": "sleep"}
-else:
-    args = sys.argv[1:]
-    method = args[args.index("-X") + 1] if "-X" in args else "GET"
-    entry = {"method": method}
-    if method == "POST":
-        entry["body"] = json.loads(args[args.index("-d") + 1])
-with journal.open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(entry) + "\n")
-if entry["method"] != "GET":
-    raise SystemExit(0)
-get_exit_status = int(os.environ["FAKE_GET_EXIT_STATUS"])
-if get_exit_status:
-    raise SystemExit(get_exit_status)
-
-reads = sum(
-    json.loads(line)["method"] == "GET"
-    for line in journal.read_text().splitlines()
-)
-status = {
-    "context": os.environ["STATUS_CONTEXT"],
-    "state": "pending",
-    "target_url": os.environ["FAKE_TARGET_URL"],
-}
-mismatch = os.environ["FAKE_STATUS_MISMATCH"]
-if mismatch == "delayed" and reads == 1:
-    status["state"] = "failure"
-elif mismatch == "state":
-    status["state"] = "failure"
-print(json.dumps({"sha": os.environ["CI_SOURCE_SHA"], "statuses": [status]}))
-"""
 
 
 def _run_pending_status(
@@ -797,7 +891,8 @@ def _run_pending_status(
     tmp_path: Path,
     *,
     mismatch: str = "",
-    get_exit_status: int = 0,
+    post_fail_mode: str = "",
+    get_fail_mode: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Sequence[JSONObject], int]:
     """Run the shared pending-status step against a deterministic status API.
 
@@ -805,7 +900,8 @@ def _run_pending_status(
     :param call_journal: Request journal owned by this test.
     :param tmp_path: Isolated shell working directory.
     :param mismatch: First-read staleness or persistent wrong status state.
-    :param get_exit_status: Curl GET exit status, including terminal HTTP failures.
+    :param post_fail_mode: Optional injected POST failure mode.
+    :param get_fail_mode: Optional injected GET failure mode.
     :returns: Shell outcome, ordered requests, and the configured retry bound.
     """
     workflow = yaml.safe_load(_workflow_text())
@@ -814,10 +910,9 @@ def _run_pending_status(
         for item in workflow["jobs"]["validate"]["steps"]
         if item.get("name") == PENDING_STEP_NAME
     )
-    for tool in ("curl", "sleep"):
-        install_executable(
-            fake_bin, tool, f"#!{sys.executable}\n{FAKE_PENDING_STATUS_TOOLS}"
-        )
+    install_executable(
+        fake_bin, "python", f"#!{sys.executable}\n{FAKE_WORKFLOW_PYTHON}"
+    )
     environment = {
         **os.environ,
         **{key: str(value) for key, value in step["env"].items()},
@@ -828,9 +923,12 @@ def _run_pending_status(
         "GITHUB_RUN_ID": LIVE_REPORT_URL.rsplit("/", 1)[1],
         "CI_SOURCE_SHA": LIVE_SHA,
         "FAKE_JOURNAL": str(call_journal),
+        "FAKE_STATUS_TOOL": str(GITHUB_STATUS_TOOL),
         "FAKE_TARGET_URL": REQUIRED_REPORT_URL,
+        "FAKE_EXPECTED_STATE": "pending",
         "FAKE_STATUS_MISMATCH": mismatch,
-        "FAKE_GET_EXIT_STATUS": str(get_exit_status),
+        "FAKE_POST_FAIL_MODE": post_fail_mode,
+        "FAKE_GET_FAIL_MODE": get_fail_mode,
     }
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
@@ -858,6 +956,12 @@ def test_pending_status_publishes_once_and_reads_back_immediate_visibility(
 
     assert result.returncode == 0, result.stderr
     assert [item["method"] for item in calls] == ["POST", "GET"]
+    assert calls[0]["url"] == (
+        f"https://api.github.com/repos/{LIVE_REPOSITORY}/statuses/{LIVE_SHA}"
+    )
+    assert calls[1]["url"] == (
+        f"https://api.github.com/repos/{LIVE_REPOSITORY}/commits/{LIVE_SHA}/status"
+    )
     assert calls[0]["body"] == {
         "state": "pending",
         "context": "ci-skills/required",
@@ -904,18 +1008,383 @@ def test_pending_status_persistent_mismatch_fails_after_the_bound(
     assert methods.count("sleep") == attempts - 1
 
 
-def test_pending_status_http_error_stops_readback_without_retry(
+@pytest.mark.parametrize("status_code", (401, 403, 404, 422))
+def test_pending_status_terminal_http_error_stops_without_retry(
+    fake_bin: Path, call_journal: Path, tmp_path: Path, status_code: int
+) -> None:
+    """Stop immediately on terminal HTTP errors instead of retrying.
+
+    :param fake_bin: Isolated command-double directory.
+    :param call_journal: Request journal owned by this test.
+    :param tmp_path: Isolated shell working directory.
+    :param status_code: Terminal 4xx HTTP status returned by GitHub.
+    """
+    result, calls, _attempts = _run_pending_status(
+        fake_bin, call_journal, tmp_path, get_fail_mode=f"http_{status_code}"
+    )
+
+    assert result.returncode != 0
+    assert [item["method"] for item in calls] == ["POST", "GET"]
+
+
+def test_pending_status_recovers_from_transient_dns_failure(
     fake_bin: Path, call_journal: Path, tmp_path: Path
 ) -> None:
-    """Stop immediately on a curl HTTP failure instead of retrying.
+    """Pending status publication retries transient DNS resolution errors.
 
     :param fake_bin: Isolated command-double directory.
     :param call_journal: Request journal owned by this test.
     :param tmp_path: Isolated shell working directory.
     """
     result, calls, _attempts = _run_pending_status(
-        fake_bin, call_journal, tmp_path, get_exit_status=CURL_HTTP_FAILURE_EXIT
+        fake_bin, call_journal, tmp_path, post_fail_mode="dns_once"
     )
 
-    assert result.returncode != 0
-    assert [item["method"] for item in calls] == ["POST", "GET"]
+    assert result.returncode == 0, result.stderr
+    assert [item["method"] for item in calls] == ["POST", "sleep", "POST", "GET"]
+
+
+UNIT_STATUS_CONTEXT: Final = "unit/required"
+UNIT_STATUS_DESCRIPTION: Final = "Unit status check"
+UNIT_API_URL: Final = "https://api.github.example.test"
+
+
+class _StaticResponse:
+    """Minimal context-managed response double for github_status unit tests."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        """Return the configured response payload bytes."""
+        return self._body
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _make_http_error(
+    url: str, code: int, headers: dict[str, str] | None = None
+) -> urllib.error.HTTPError:
+    """Construct a closed-safe HTTPError for offline retry policy tests."""
+    msg = email.message.Message()
+    for key, value in (headers or {}).items():
+        msg[key] = value
+    return urllib.error.HTTPError(url, code, f"HTTP {code}", msg, io.BytesIO(b"{}"))
+
+
+def test_github_status_exponential_backoff_and_retry_after(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify backoff, HTTP-date Retry-After, exact URLs/headers, and retry logs."""
+    delays: list[float] = []
+    seen_urls: list[tuple[str, str]] = []
+    calls = 0
+    secret = "secret-token-value"
+    expected_post = f"{UNIT_API_URL}/repos/{LIVE_REPOSITORY}/statuses/{LIVE_SHA}"
+    expected_get = f"{UNIT_API_URL}/repos/{LIVE_REPOSITORY}/commits/{LIVE_SHA}/status"
+
+    def _opener(request: urllib.request.Request, *, timeout: float) -> _StaticResponse:
+        nonlocal calls
+        assert timeout == 15.0
+        headers = {k.lower(): v for k, v in request.header_items()}
+        assert headers["authorization"] == f"Bearer {secret}"
+        assert headers["accept"] == "application/vnd.github+json"
+        assert headers["x-github-api-version"] == "2022-11-28"
+        method = request.get_method()
+        seen_urls.append((method, request.full_url))
+        if method == "POST":
+            assert request.full_url == expected_post
+            assert headers["content-type"] == "application/json"
+        else:
+            assert request.full_url == expected_get
+        calls += 1
+        if calls == 1:
+            raise urllib.error.URLError(
+                socket.gaierror(-3, "Temporary failure in name resolution")
+            )
+        if calls == 2:
+            raise _make_http_error(request.full_url, 503)
+        if calls == 3:
+            raise _make_http_error(request.full_url, 429, {"Retry-After": "99"})
+        if calls == 4:
+            # 3.0s delta: strictly below http_max_delay (5.0) and backoff (5.0).
+            raise _make_http_error(
+                request.full_url,
+                429,
+                {"Retry-After": "Wed, 21 Oct 2015 07:28:03 GMT"},
+            )
+        if method == "POST":
+            return _StaticResponse(b'{"id": 1}')
+        return _StaticResponse(
+            json.dumps(
+                {
+                    "sha": LIVE_SHA,
+                    "statuses": [
+                        {
+                            "context": UNIT_STATUS_CONTEXT,
+                            "state": GITHUB_STATUS.CommitStatusState.SUCCESS,
+                            "target_url": REQUIRED_REPORT_URL,
+                        }
+                    ],
+                }
+            ).encode("utf-8")
+        )
+
+    GITHUB_STATUS.publish_and_verify(
+        repo=LIVE_REPOSITORY,
+        sha=LIVE_SHA,
+        context=UNIT_STATUS_CONTEXT,
+        state=GITHUB_STATUS.CommitStatusState.SUCCESS,
+        description=UNIT_STATUS_DESCRIPTION,
+        target_url=REQUIRED_REPORT_URL,
+        token=secret,
+        api_url=UNIT_API_URL,
+        http_attempts=5,
+        http_backoff=1.0,
+        http_max_delay=5.0,
+        timeout=15.0,
+        opener=_opener,
+        sleep=delays.append,
+        now=lambda: 1445412480.0,
+        jitter=lambda _u, _a, _d: 0.0,
+    )
+    stderr = capsys.readouterr().err
+    assert calls == 6
+    assert delays == [1.0, 2.0, 5.0, 3.0]
+    assert seen_urls[-2:] == [("POST", expected_post), ("GET", expected_get)]
+    assert stderr.count("github_status: retry POST") == 4
+    assert secret not in stderr
+
+
+def test_github_status_default_jitter_and_malformed_retry_after() -> None:
+    """Default jitter stays bounded and malformed Retry-After falls back cleanly."""
+    delays: list[float] = []
+    headers_seq = ("nan", "-5", "not-a-date", "Wed, 21 Oct 99999 07:28:03 GMT")
+    calls = 0
+
+    def _opener(request: urllib.request.Request, *, timeout: float) -> _StaticResponse:
+        nonlocal calls
+        assert timeout > 0
+        calls += 1
+        if calls <= len(headers_seq):
+            raise _make_http_error(
+                request.full_url, 429, {"Retry-After": headers_seq[calls - 1]}
+            )
+        if request.get_method() == "POST":
+            return _StaticResponse(b'{"id": 1}')
+        return _StaticResponse(
+            json.dumps(
+                {
+                    "sha": LIVE_SHA,
+                    "statuses": [
+                        {
+                            "context": UNIT_STATUS_CONTEXT,
+                            "state": GITHUB_STATUS.CommitStatusState.SUCCESS,
+                            "target_url": REQUIRED_REPORT_URL,
+                        }
+                    ],
+                }
+            ).encode("utf-8")
+        )
+
+    GITHUB_STATUS.publish_and_verify(
+        repo=LIVE_REPOSITORY,
+        sha=LIVE_SHA,
+        context=UNIT_STATUS_CONTEXT,
+        state=GITHUB_STATUS.CommitStatusState.SUCCESS,
+        description=UNIT_STATUS_DESCRIPTION,
+        target_url=REQUIRED_REPORT_URL,
+        token="offline-test-token",
+        http_attempts=5,
+        http_backoff=1.0,
+        http_max_delay=10.0,
+        opener=_opener,
+        sleep=delays.append,
+    )
+    assert len(delays) == 4
+    for attempt, delay in enumerate(delays, start=1):
+        base = min(10.0, 1.0 * (2 ** (attempt - 1)))
+        assert base <= delay <= min(10.0, base * 1.25)
+
+
+@pytest.mark.parametrize("code", (400, 401, 403, 404, 422))
+def test_github_status_terminal_4xx_fails_attempt_one_without_token_leak(
+    code: int,
+) -> None:
+    """Terminal 4xx responses fail on attempt 1 with zero retries and no token leak."""
+    delays: list[float] = []
+    attempts = 0
+    secret = "ghs_never_leak_this_token"
+
+    def _opener(request: urllib.request.Request, *, timeout: float) -> _StaticResponse:
+        nonlocal attempts
+        assert timeout > 0
+        attempts += 1
+        raise _make_http_error(request.full_url, code)
+
+    with pytest.raises(GITHUB_STATUS.StatusPublishError) as exc_info:
+        GITHUB_STATUS.publish_and_verify(
+            repo=LIVE_REPOSITORY,
+            sha=LIVE_SHA,
+            context=UNIT_STATUS_CONTEXT,
+            state=GITHUB_STATUS.CommitStatusState.SUCCESS,
+            description=UNIT_STATUS_DESCRIPTION,
+            target_url=REQUIRED_REPORT_URL,
+            token=secret,
+            http_attempts=5,
+            opener=_opener,
+            sleep=delays.append,
+        )
+
+    assert attempts == 1
+    assert delays == []
+    assert str(code) in str(exc_info.value)
+    assert secret not in str(exc_info.value)
+
+
+def test_github_status_exhausted_dns_retries_fail_bounded() -> None:
+    """Persistent DNS failures stop after the configured attempt bound."""
+    delays: list[float] = []
+    attempts = 0
+
+    def _opener(_request: urllib.request.Request, *, timeout: float) -> _StaticResponse:
+        nonlocal attempts
+        assert timeout > 0
+        attempts += 1
+        raise urllib.error.URLError(
+            socket.gaierror(-3, "Temporary failure in name resolution")
+        )
+
+    with pytest.raises(GITHUB_STATUS.StatusPublishError, match="after 4 attempt"):
+        GITHUB_STATUS.publish_and_verify(
+            repo=LIVE_REPOSITORY,
+            sha=LIVE_SHA,
+            context=UNIT_STATUS_CONTEXT,
+            state=GITHUB_STATUS.CommitStatusState.SUCCESS,
+            description=UNIT_STATUS_DESCRIPTION,
+            target_url=REQUIRED_REPORT_URL,
+            token="offline-test-token",
+            http_attempts=4,
+            http_backoff=1.0,
+            http_max_delay=10.0,
+            opener=_opener,
+            sleep=delays.append,
+            jitter=lambda _u, _a, _d: 0.0,
+        )
+
+    assert attempts == 4
+    assert delays == [1.0, 2.0, 4.0]
+
+
+def test_github_status_cli_help_dry_run_and_missing_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify --help, --dry-run (zero writes/no token), and missing-token fail-closed."""
+    with pytest.raises(SystemExit) as help_exc:
+        GITHUB_STATUS.main(["--help"])
+    assert help_exc.value.code == 0
+    assert "publish" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as sub_help_exc:
+        GITHUB_STATUS.main(["publish", "--help"])
+    assert sub_help_exc.value.code == 0
+    assert "--dry-run" in capsys.readouterr().out
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    opened: list[object] = []
+
+    def _forbid_open(*_args: object, **_kwargs: object) -> _StaticResponse:
+        opened.append(True)
+        raise AssertionError("network must not be called")
+
+    monkeypatch.setattr(GITHUB_STATUS.urllib.request, "urlopen", _forbid_open)
+    dry_rc = GITHUB_STATUS.main(
+        [
+            "publish",
+            "--repo",
+            LIVE_REPOSITORY,
+            "--sha",
+            LIVE_SHA,
+            "--context",
+            UNIT_STATUS_CONTEXT,
+            "--state",
+            GITHUB_STATUS.CommitStatusState.SUCCESS,
+            "--description",
+            UNIT_STATUS_DESCRIPTION,
+            "--target-url",
+            REQUIRED_REPORT_URL,
+            "--api-url",
+            UNIT_API_URL,
+            "--dry-run",
+        ]
+    )
+    assert dry_rc == 0
+    assert opened == []
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["mode"] == "dry-run"
+    assert (
+        plan["post_url"]
+        == f"{UNIT_API_URL}/repos/{LIVE_REPOSITORY}/statuses/{LIVE_SHA}"
+    )
+    assert (
+        plan["status_url"]
+        == f"{UNIT_API_URL}/repos/{LIVE_REPOSITORY}/commits/{LIVE_SHA}/status"
+    )
+    assert plan["body"] == {
+        "state": "success",
+        "context": UNIT_STATUS_CONTEXT,
+        "description": UNIT_STATUS_DESCRIPTION,
+        "target_url": REQUIRED_REPORT_URL,
+    }
+
+    missing_rc = GITHUB_STATUS.main(
+        [
+            "publish",
+            "--repo",
+            LIVE_REPOSITORY,
+            "--sha",
+            LIVE_SHA,
+            "--context",
+            UNIT_STATUS_CONTEXT,
+            "--state",
+            GITHUB_STATUS.CommitStatusState.SUCCESS,
+            "--description",
+            UNIT_STATUS_DESCRIPTION,
+            "--target-url",
+            REQUIRED_REPORT_URL,
+        ]
+    )
+    assert missing_rc == 1
+    assert opened == []
+    assert "token must be non-empty" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("param_name", "bad_value"),
+    (
+        ("readback_delay", float("nan")),
+        ("http_backoff", float("inf")),
+        ("http_max_delay", float("nan")),
+        ("timeout", float("nan")),
+    ),
+)
+def test_github_status_rejects_non_finite_numeric_parameters(
+    param_name: str, bad_value: float
+) -> None:
+    """Reject NaN and Inf timing bounds before issuing any network call."""
+    kwargs: dict[str, object] = {
+        "repo": LIVE_REPOSITORY,
+        "sha": LIVE_SHA,
+        "context": UNIT_STATUS_CONTEXT,
+        "state": GITHUB_STATUS.CommitStatusState.SUCCESS,
+        "description": UNIT_STATUS_DESCRIPTION,
+        "target_url": REQUIRED_REPORT_URL,
+        "token": "offline-test-token",
+        param_name: bad_value,
+    }
+    with pytest.raises(GITHUB_STATUS.StatusPublishError, match="finite"):
+        GITHUB_STATUS.publish_and_verify(**kwargs)

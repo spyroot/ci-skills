@@ -119,36 +119,15 @@ jobs:
           STATUS_READBACK_DELAY_SECONDS: 1
         run: |
           target_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          body=$(jq -n --arg state pending --arg context "$STATUS_CONTEXT" \
-            --arg description 'Required CI is running' --arg target_url "$target_url" \
-            '{state: $state, context: $context, description: $description, target_url: $target_url}')
-          curl -fsS -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github+json' \
-            -H 'X-GitHub-Api-Version: 2022-11-28' \
-            -d "$body" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/statuses/${CI_SOURCE_SHA}" >/dev/null
-          # The statuses API is eventually consistent: wait for the posted
-          # status to become visible, as the required-result read-back does.
-          # An HTTP failure stops immediately; only invisibility is retried.
-          for ((attempt = 1; attempt <= STATUS_READBACK_ATTEMPTS; attempt++)); do
-            status_response=$(curl -fsS \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github+json' \
-              -H 'X-GitHub-Api-Version: 2022-11-28' \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${CI_SOURCE_SHA}/status") || exit 1
-            if jq -e --arg context "$STATUS_CONTEXT" --arg sha "$CI_SOURCE_SHA" \
-                --arg target_url "$target_url" \
-                '.sha == $sha and (.statuses | map(select(.context == $context))[0] |
-                 .state == "pending" and .target_url == $target_url)' \
-                <<<"$status_response" >/dev/null; then
-              exit 0
-            fi
-            if ((attempt < STATUS_READBACK_ATTEMPTS)); then
-              sleep "$STATUS_READBACK_DELAY_SECONDS"
-            fi
-          done
-          exit 1
+          python tools/github_status.py publish \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$CI_SOURCE_SHA" \
+            --context "$STATUS_CONTEXT" \
+            --state pending \
+            --description 'Required CI is running' \
+            --target-url "$target_url" \
+            --readback-attempts "$STATUS_READBACK_ATTEMPTS" \
+            --readback-delay "$STATUS_READBACK_DELAY_SECONDS"
       - name: Check committed candidate with the GitHub static gate
         id: static
         env:
@@ -221,6 +200,7 @@ jobs:
             ci-skills/bin/gitlab_runner.py \
             ci-skills/bin/gitlab_runner_manager.py \
             tools/check_live_acceptance.py \
+            tools/github_status.py \
             tools/mutation_cache.py \
             tools/skillkit/mutation_cache.py \
             tools/skillkit/mutation_scope.py
@@ -829,43 +809,15 @@ jobs:
           esac
           target_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           status_status=0
-          body=$(jq -n --arg state "$state" --arg context "$STATUS_CONTEXT" \
-            --arg description "$description" --arg target_url "$target_url" \
-            '{state: $state, context: $context, description: $description, target_url: $target_url}') || \
-            status_status=$?
-          if ((status_status == 0)); then
-            curl -fsS -X POST \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github+json' \
-              -H 'X-GitHub-Api-Version: 2022-11-28' \
-              -d "$body" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/statuses/${CI_SOURCE_SHA}" \
-              >/dev/null || status_status=$?
-          fi
-          if ((status_status == 0)); then
-            status_status=1
-            for ((attempt = 1; attempt <= STATUS_READBACK_ATTEMPTS; attempt++)); do
-              status_response=$(curl -fsS \
-                -H "Authorization: Bearer $GH_TOKEN" \
-                -H 'Accept: application/vnd.github+json' \
-                -H 'X-GitHub-Api-Version: 2022-11-28' \
-                "https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${CI_SOURCE_SHA}/status") || {
-                status_status=$?
-                break
-              }
-              if jq -e --arg context "$STATUS_CONTEXT" --arg state "$state" \
-                  --arg sha "$CI_SOURCE_SHA" --arg target_url "$target_url" \
-                  '.sha == $sha and (.statuses | map(select(.context == $context))[0] |
-                   .state == $state and .target_url == $target_url)' \
-                  <<<"$status_response" >/dev/null; then
-                status_status=0
-                break
-              fi
-              if ((attempt < STATUS_READBACK_ATTEMPTS)); then
-                sleep "$STATUS_READBACK_DELAY_SECONDS"
-              fi
-            done
-          fi
+          python tools/github_status.py publish \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$CI_SOURCE_SHA" \
+            --context "$STATUS_CONTEXT" \
+            --state "$state" \
+            --description "$description" \
+            --target-url "$target_url" \
+            --readback-attempts "$STATUS_READBACK_ATTEMPTS" \
+            --readback-delay "$STATUS_READBACK_DELAY_SECONDS" || status_status=$?
           aggregate_outcome=failure
           status_outcome=failure
           if ((aggregate_status == 0)); then
