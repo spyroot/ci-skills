@@ -16,7 +16,7 @@ omitted, the command derives a stable run ID from the GitLab origin and runner
 ID. Repeating these inputs looks up the owned manager in the selected cluster:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" deploy \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" deploy \
   --project GROUP/PROJECT \
   --runner-id RUNNER_ID \
   --namespace PROJECT_NAMESPACE \
@@ -35,7 +35,7 @@ For a group runner, replace `--project GROUP/PROJECT` with `--group GROUP`.
 Repeat the same inputs with the confirmation:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" deploy \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" deploy \
   --project GROUP/PROJECT \
   --runner-id RUNNER_ID \
   --namespace PROJECT_NAMESPACE \
@@ -81,7 +81,7 @@ Read it with `gitlab_job.py get --job-url JOB_URL`; require success and the exac
 Plan removal using the exact project or group, runner, and returned run ID:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" delete \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" delete \
   --project GROUP/PROJECT \
   --runner-id RUNNER_ID \
   --description DESCRIPTION \
@@ -92,7 +92,7 @@ conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" del
 Repeat those inputs with the deletion plan's confirmation:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" delete \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_runner_manager.py" delete \
   --project GROUP/PROJECT \
   --runner-id RUNNER_ID \
   --description DESCRIPTION \

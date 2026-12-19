@@ -56,9 +56,9 @@ its digest. `REPOSITORY` is within that project. Use the installed environment
 from [SKILL.md](../SKILL.md); replace uppercase values with caller selections.
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/harbor_push.py" push \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/harbor_push.py" push \
   --source-image SOURCE_IMAGE --repository REPOSITORY --tag TAG --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/harbor_push.py" push \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/harbor_push.py" push \
   --source-image SOURCE_IMAGE --repository REPOSITORY --tag TAG \
   --apply --confirm-plan PLAN_DIGEST --json
 ```

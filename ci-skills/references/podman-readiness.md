@@ -12,9 +12,9 @@ live plan's `plan_digest` value.
 
 ```bash
 # Read target identity and select a Ready worker without creating resources.
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/image_build_readiness.py" --live-plan --json
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/image_build_readiness.py" --live-plan --json
 # Apply the same inputs using the returned live-plan digest.
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/image_build_readiness.py" \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/image_build_readiness.py" \
   --apply --confirm-plan DIGEST_FROM_PLAN --json
 ```
 

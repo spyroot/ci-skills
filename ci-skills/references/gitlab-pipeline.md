@@ -14,14 +14,14 @@ environment, `--describe` for the compact command contract, and `--help` for arg
 
 ```bash
 CI_SKILLS_ROOT="${CODEX_HOME:-$HOME/.codex}/skills/ci-skills"
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" --describe --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" --help
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" --describe --json
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" --help
 ```
 
 Read one exact pipeline and its bounded jobs:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" get \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" get \
   --project GROUP/PROJECT --pipeline-id 123 --json
 ```
 
@@ -34,9 +34,9 @@ An offline plan checks arguments without provider contact. A live plan then reso
 exact commit SHA and returns the digest accepted by apply:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
   --project GROUP/PROJECT --ref main --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
   --project GROUP/PROJECT --ref main --live-plan --json
 ```
 
@@ -44,7 +44,7 @@ Repeat the same inputs, **omitting `--live-plan`**, and pass the live plan's `pl
 (retaining `--live-plan` alongside `--apply` intentionally blocks with `live_plan_mode_conflict`):
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" start \
   --project GROUP/PROJECT --ref main \
   --apply --confirm-plan DIGEST --receipt-out pipeline-start.json --json
 ```
@@ -81,7 +81,7 @@ cross-host GitLab transaction.
 Watch the root pipeline, its bounded jobs and bridge/downstream pipelines:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" watch \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_pipeline.py" watch \
   --project GROUP/PROJECT --pipeline-id 123 \
   --interval 10 --timeout 3600 --receipt-out pipeline-watch.json --json
 ```

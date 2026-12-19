@@ -158,7 +158,7 @@ Follow its [PR order](phases/CI13-IMAGE-BUILD-READINESS.md#pr-order) and
 [chain reference](../ci-skills/references/image-build-chain.md) describes its build, publication and deployment results.
 The probe uses the shared Kubernetes callbacks,
 `RunScope`, and `ResourceSet` for run ownership and cleanup. Its
-[installed example](../ci-skills/SKILL.md#nested-podman-readiness) shows live planning and confirmed apply.
+[installed reference](../ci-skills/references/podman-readiness.md) shows live planning and confirmed apply.
 On OpenShift, the installed command reuses existing `privileged` SCC permission or creates, verifies and removes
 one run-owned namespaced RoleBinding before the probe. A denied authorization preflight blocks before Job creation;
 external setup does not count as capability proof. Probe evidence covers nested runtime behavior only; accepting

@@ -35,10 +35,10 @@ with the observed result URL; `deploy` must be an existing selected wiki slug:
 Plan and apply with identical title, project and file contents:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" create \
   --project GROUP/PROJECT --title release-notes \
   --content-file release-notes.md --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" create \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" create \
   --project GROUP/PROJECT --title release-notes \
   --content-file release-notes.md --apply --confirm-plan PLAN_DIGEST --json
 ```
@@ -47,7 +47,7 @@ conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" create \
 do not reconstruct it from the title:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" update \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/gitlab_wiki.py" update \
   --project GROUP/PROJECT --slug RETURNED_SLUG \
   --content-file release-notes.md --dry-run --json
 ```
@@ -64,7 +64,7 @@ project ID; `ENCODED_SLUG` URL-encodes the complete slug, including any `/`.
 This read helps select content/format before an update:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/ci-api" get \
+"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/ci-api" get \
   --provider gitlab --endpoint "projects/PROJECT_ID/wikis/ENCODED_SLUG" --json
 ```
 
