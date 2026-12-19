@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import MutableMapping, MutableSequence, Sequence
 from typing import Final, Optional
 
@@ -20,16 +21,24 @@ from lib.python.access.credentials import bind_sources
 from lib.python.core.abstract.callbacks import Callbacks
 from lib.python.core.action_modes import ActionMode, validate_action_mode
 from lib.python.core.cli import _failure, parser
+from lib.python.core.cli_api import APIError, RequestDeadline
 from lib.python.core.delivery_state import DeliveryState
 from lib.python.core.endpoints import KUBERNETES_AUTHORITY
 from lib.python.core.executor import WorkflowExecutor
-from lib.python.core.json_types import JSONObject, JSONValue, copy_json, is_json_value
+from lib.python.core.json_types import (
+    JSONObject,
+    JSONValue,
+    copy_json,
+    is_json_value,
+    json_strings,
+)
 from lib.python.core.kubernetes.kubernetes import KubernetesError
 from lib.python.core.kubernetes.nvidia_gpu.chains import (
     health_check_callbacks,
     pause_operator_callbacks,
 )
 from lib.python.core.kubernetes.nvidia_gpu.models import (
+    ALL_NODES,
     DEFAULT_GPU_NAMESPACE,
     DEFAULT_GPU_TIMEOUT,
     GPU_OPERATOR_KIND,
@@ -37,13 +46,22 @@ from lib.python.core.kubernetes.nvidia_gpu.models import (
     PAUSE_SCOPES,
     GPUOperatorAction,
     GPUOperatorState,
+    has_unhealthy_findings,
 )
 from lib.python.core.kubernetes.nvidia_gpu.preflight import pause_plan_evidence
 from lib.python.core.project_binding import resolve_target
 from lib.python.core.report import emit_result, plan_digest, report
 from lib.python.core.runner_options import SingleValue
 from lib.python.core.target import Target, TargetError
-from lib.python.sys.status import APPLIED, BLOCKED, DRY_RUN, NO_OP, PASS, PLANNED
+from lib.python.sys.status import (
+    APPLIED,
+    BLOCKED,
+    DRY_RUN,
+    NO_OP,
+    PARTIAL,
+    PASS,
+    PLANNED,
+)
 
 READ_OPERATIONS: Final[frozenset[str]] = frozenset({"health-check"})
 MUTATING_OPERATIONS: Final[frozenset[str]] = frozenset({"pause", "resume"})
@@ -196,6 +214,7 @@ class NvidiaGPUOperator:
         )
         if mode != ActionMode.OFFLINE:
             target = bind_sources(target, revision=self.args.revision)
+            self.state.deadline = RequestDeadline(time.monotonic() + self.args.timeout)
         self.target = target
         self.args._resolved_mode = mode
         self.action = GPUOperatorAction(
@@ -237,7 +256,10 @@ class NvidiaGPUOperator:
             if kubernetes
             else KUBERNETES_AUTHORITY
         )
-        output = report(GPU_OPERATOR_KIND, target_label, {}, [], [])
+        filters: MutableMapping[str, JSONValue] = {"namespace": self.args.namespace}
+        if self.args.node and self.args.node != ALL_NODES:
+            filters["node"] = self.args.node
+        output = report(GPU_OPERATOR_KIND, target_label, filters, [], [])
         output["operation"] = self.args.operation
         output["tested_revision"] = self.target.tested_revision or ""
         output["target_file"] = (
@@ -250,14 +272,23 @@ class NvidiaGPUOperator:
         return output
 
     def _attach_state(
-        self, output: MutableMapping[str, JSONValue]
+        self,
+        output: MutableMapping[str, JSONValue],
+        *,
+        failed: bool = False,
     ) -> MutableMapping[str, JSONValue]:
         """Attach typed health, pause plan, and needs evidence to the report.
 
         :param output: Report envelope.
+        :param failed: Whether the workflow terminated with an execution error.
         :returns: Updated report envelope.
         """
         output["access"] = self.state.access_evidence
+        output["access_proven"] = (
+            not failed
+            and bool(self.state.access_evidence)
+            and self.state.health is not None
+        )
         output["mutated"] = self.state.mutated
         if self.state.health is not None:
             output["health"] = copy_json(self.state.health)
@@ -282,6 +313,13 @@ class NvidiaGPUOperator:
         if self.state.needs:
             return BLOCKED
         if self.args.operation in READ_OPERATIONS:
+            findings = (
+                json_strings(self.state.health.get("findings", []))
+                if self.state.health is not None
+                else []
+            )
+            if has_unhealthy_findings(findings):
+                return PARTIAL
             return PASS
         plan = self.state.pause_plan
         if plan is not None and plan.no_op:
@@ -332,6 +370,7 @@ class NvidiaGPUOperator:
                     },
                     confirmable=False,
                     access={},
+                    access_proven=False,
                 )
             else:
                 workflow(self.action).run()
@@ -347,8 +386,15 @@ class NvidiaGPUOperator:
             output.update(operation=self.args.operation, status=BLOCKED)
             errors.append({"source": GPU_OPERATOR_KIND, "reason": "interrupted"})
             records = self._records()
-            self._attach_state(output)
-        except (TargetError, KubernetesError, OSError, TypeError, ValueError) as exc:
+            self._attach_state(output, failed=True)
+        except (
+            APIError,
+            TargetError,
+            KubernetesError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
             output = (
                 self._base_output()
                 if hasattr(self, "target")
@@ -357,7 +403,7 @@ class NvidiaGPUOperator:
             output.update(operation=self.args.operation, status=BLOCKED)
             errors.append({"source": GPU_OPERATOR_KIND, "reason": str(exc)})
             records = self._records()
-            self._attach_state(output)
+            self._attach_state(output, failed=True)
         output["records"] = list(records)
         output["errors"] = list(errors)
         output["summary"] = {
