@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import time
 from argparse import ArgumentParser, Namespace
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from lib.python.core.action_modes import (
     GITLAB_MODE_POLICY,
@@ -30,16 +30,19 @@ from lib.python.core.gitlab.cluster_agent.authority import (
     resolve_agent_target,
 )
 from lib.python.core.gitlab.cluster_agent.ci_access import staged_producers
-from lib.python.core.gitlab.cluster_agent.receipt import agent_result
 from lib.python.core.gitlab.cluster_agent.terms import VERIFY
-from lib.python.core.gitlab.cluster_agent.workflow import run_agent_workflow
-from lib.python.core.json_types import JSONObject
+from lib.python.core.json_types import JSONObject, JSONValue
 from lib.python.core.kubernetes.kubernetes import KubernetesError
 from lib.python.core.report import emit_result, report
 from lib.python.core.runner_identity import validate_project_name
 from lib.python.core.schema import validate_specification
 from lib.python.core.target import GitLabSelection
 from lib.python.sys.status import DRY_RUN, PASS
+
+if TYPE_CHECKING:
+    from lib.python.core.gitlab.cluster_agent.authority import AgentAuthorities
+    from lib.python.core.gitlab.cluster_agent.ci_access import ProducerBlob
+    from lib.python.core.gitlab.cluster_agent.workflow import AgentOutcome
 
 COMMAND: Final = "gitlab_agent.py"
 KIND: Final = "gitlab_agent"
@@ -159,6 +162,61 @@ def offline_result(args: Namespace) -> JSONObject:
         result["routing"] = target.routing.as_dict()
     validate_specification(result, RESULT_SCHEMA)
     return result
+
+
+def agent_result(
+    authorities: AgentAuthorities,
+    intent: JSONObject,
+    outcome: AgentOutcome,
+) -> dict[str, JSONValue]:
+    """Lazily dispatch to ``receipt.agent_result`` without eager YAML imports.
+
+    :param authorities: Observed GitLab, Kubernetes, and candidate provenance.
+    :param intent: Validated agent operation intent document.
+    :param outcome: Completed workflow outcome to render into a receipt.
+    :returns: Schema-validated agent receipt object.
+    :raises ValueError: If the rendered receipt fails schema validation.
+    """  # noqa: DOC502 - receipt.agent_result validates against the result schema.
+    from lib.python.core.gitlab.cluster_agent.receipt import (
+        agent_result as _agent_result,
+    )
+
+    return _agent_result(authorities, intent, outcome)
+
+
+def run_agent_workflow(
+    authorities: AgentAuthorities,
+    intent: JSONObject,
+    mode: ActionMode,
+    *,
+    deadline: RequestDeadline,
+    confirmation: str | None = None,
+    producers: Mapping[str, ProducerBlob] | None = None,
+) -> AgentOutcome:
+    """Lazily dispatch to the live agent workflow without eager YAML imports.
+
+    :param authorities: Observed GitLab, Kubernetes, and candidate provenance.
+    :param intent: Validated agent operation intent document.
+    :param mode: Selected live-plan or confirmed-apply execution mode.
+    :param deadline: Shared absolute deadline for provider calls.
+    :param confirmation: Optional plan digest required for apply mode.
+    :param producers: Optional staged producer blobs for CI access verification.
+    :returns: Live workflow outcome object.
+    :raises ValueError: If intent, confirmation, or workflow invariants fail.
+    :raises KubernetesError: If Kubernetes or Helm reads/mutations fail.
+    """  # noqa: DOC502 - workflow.run_agent_workflow propagates domain failures.
+    from lib.python.core.gitlab.cluster_agent.workflow import (
+        run_agent_workflow as _run_agent_workflow,
+    )
+
+    return _run_agent_workflow(
+        authorities,
+        intent,
+        mode,
+        deadline=deadline,
+        confirmation=confirmation,
+        producers=producers,
+    )
 
 
 def _live_result(args: Namespace, mode: ActionMode) -> JSONObject:

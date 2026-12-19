@@ -666,3 +666,66 @@ def test_live_verify_without_the_installed_kit_stops_before_provider_reads(
     assert report["status"] == BLOCKED_STATUS
     assert report["kind"] == CLI.KIND
     assert report["errors"] == [{"source": "operation", "reason": UNAVAILABLE_KIT}]
+
+
+def test_agent_cli_lazy_wrappers_forward_args_and_kwargs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify lazy wrappers forward typed contract arguments to receipt and workflow."""
+    receipt_mod = import_script_module("lib.python.core.gitlab.cluster_agent.receipt")
+    workflow_mod = import_script_module("lib.python.core.gitlab.cluster_agent.workflow")
+    cli_api_mod = import_script_module("lib.python.core.cli_api")
+    seen_receipt: list[tuple[object, object, object]] = []
+    seen_workflow: list[tuple[object, object, object, object, str | None, object]] = []
+    authorities = object()
+    intent: dict[str, object] = {"operation": CONNECT}
+    outcome = object()
+    deadline = cli_api_mod.RequestDeadline(120.0)
+    producers: dict[str, object] = {}
+
+    def _fake_receipt(
+        auth: object, intent_arg: object, outcome_arg: object
+    ) -> dict[str, object]:
+        seen_receipt.append((auth, intent_arg, outcome_arg))
+        return {"ok": True}
+
+    def _fake_workflow(
+        auth: object,
+        intent_arg: object,
+        mode_arg: object,
+        *,
+        deadline: object,
+        confirmation: str | None = None,
+        producers: object = None,
+    ) -> object:
+        seen_workflow.append(
+            (auth, intent_arg, mode_arg, deadline, confirmation, producers)
+        )
+        return outcome
+
+    monkeypatch.setattr(receipt_mod, "agent_result", _fake_receipt)
+    monkeypatch.setattr(workflow_mod, "run_agent_workflow", _fake_workflow)
+
+    assert CLI.agent_result(authorities, intent, outcome) == {"ok": True}
+    assert seen_receipt == [(authorities, intent, outcome)]
+    assert (
+        CLI.run_agent_workflow(
+            authorities,
+            intent,
+            MODES.ActionMode.LIVE_PLAN,
+            deadline=deadline,
+            confirmation="a" * 64,
+            producers=producers,
+        )
+        is outcome
+    )
+    assert seen_workflow == [
+        (
+            authorities,
+            intent,
+            MODES.ActionMode.LIVE_PLAN,
+            deadline,
+            "a" * 64,
+            producers,
+        )
+    ]

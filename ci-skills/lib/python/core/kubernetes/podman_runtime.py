@@ -7,12 +7,12 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
+from types import MappingProxyType
 from typing import Final
-
-from kubernetes.utils.quantity import parse_quantity
 
 from lib.python.core.json_types import JSONObject, JSONValue
 from lib.python.core.kubernetes.kubernetes import KubernetesError
@@ -31,6 +31,59 @@ PODMAN_STORAGE_MOUNT: Final = "/var/lib/containers"
 PODMAN_RUNROOT_MOUNT: Final = "/run/containers"
 
 
+_QUANTITY_RE: Final = re.compile(
+    r"^(?P<sign>[+-]?)(?P<number>(?:\d+(?:\.\d*)?|\.\d+))"
+    r"(?:(?P<exp>[eE][+-]?\d+)|(?P<suffix>Ki|Mi|Gi|Ti|Pi|Ei|[numkMGTPE]))?$",
+    re.ASCII,
+)
+_QUANTITY_MULTIPLIERS: Final[Mapping[str, Decimal]] = MappingProxyType(
+    {
+        "n": Decimal("1e-9"),
+        "u": Decimal("1e-6"),
+        "m": Decimal("1e-3"),
+        "k": Decimal("1e3"),
+        "M": Decimal("1e6"),
+        "G": Decimal("1e9"),
+        "T": Decimal("1e12"),
+        "P": Decimal("1e15"),
+        "E": Decimal("1e18"),
+        "Ki": Decimal(1024),
+        "Mi": Decimal(1024**2),
+        "Gi": Decimal(1024**3),
+        "Ti": Decimal(1024**4),
+        "Pi": Decimal(1024**5),
+        "Ei": Decimal(1024**6),
+    }
+)
+
+
+def _parse_k8s_quantity(raw: str) -> Decimal:
+    """Parse a Kubernetes resource quantity string into a base-unit Decimal.
+
+    :param raw: Trimmed ASCII Kubernetes quantity string with optional suffix
+        or scientific exponent.
+    :returns: Parsed ``Decimal`` amount in the provider's base unit, normalized
+        under the active decimal context so exponents above ``Emax`` become
+        non-finite.
+    :raises ValueError: The string does not match the ASCII Kubernetes quantity
+        grammar.
+    :raises DecimalException: The numeric portion cannot be converted or
+        exceeds the decimal context range.
+    """  # noqa: DOC503 - Decimal conversion can raise DecimalException.
+    match = _QUANTITY_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError("invalid_quantity")
+    number = match.group("sign") + match.group("number")
+    exp = match.group("exp")
+    if exp is not None:
+        return +Decimal(number + exp)
+    amount = Decimal(number)
+    suffix = match.group("suffix")
+    if suffix is not None:
+        return amount * _QUANTITY_MULTIPLIERS[suffix]
+    return amount
+
+
 def _quantity(value: str, field_name: str) -> Decimal:
     """Parse a nonnegative Kubernetes resource amount.
 
@@ -40,8 +93,8 @@ def _quantity(value: str, field_name: str) -> Decimal:
     :raises ValueError: The quantity has invalid syntax or is negative.
     """
     try:
-        amount = parse_quantity(value.strip())
-    except (ValueError, InvalidOperation) as exc:
+        amount = _parse_k8s_quantity(value.strip())
+    except (ValueError, DecimalException) as exc:
         raise ValueError(f"{field_name}_invalid") from exc
     if not amount.is_finite() or amount < 0:
         raise ValueError(f"{field_name}_invalid")

@@ -10,36 +10,13 @@ from __future__ import annotations
 
 from argparse import ArgumentParser
 from collections.abc import Sequence
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import _bootstrap  # noqa: F401
 from lib.python.core.abstract.callbacks import AbstractCallbacks, Callbacks
 from lib.python.core.abstract.skill_action import SkillAction
+from lib.python.core.catalog import COMMAND_BY_KIND, describe
 from lib.python.core.executor import WorkflowExecutor
-from lib.python.core.gitlab.runner_manager import (
-    DeleteManagerRunner,
-    DeployKubernetesManagerChart,
-    DeployManagerRunner,
-    GitLabManagerAuth,
-    GitLabRunnerManagerAction,
-    GitLabRunnerManagerState,
-    GitLabRunnerRuntime,
-    GuardGitLabRunnerManager,
-    ObserveGitLabRunner,
-    OpenManagerRunScope,
-    PullManagerImage,
-    SelectManagerChart,
-    SelectManagerPlanScope,
-    SelectResolvedManagerScope,
-    UninstallKubernetesManagerChart,
-    VerifyGitLabRunnerOnline,
-    VerifyGitLabRunnerPreserved,
-    workload_action,
-)
-from lib.python.core.gitlab.runner_manager.workload import (
-    ObserveManagerNamespace,
-    present_manager_cleanup,
-)
 from lib.python.core.harbor.registry_mirror import HarborAuth
 from lib.python.core.kubernetes.kubernetes import K8SAuth
 from lib.python.core.kubernetes.run_scope import (
@@ -51,8 +28,15 @@ from lib.python.core.kubernetes.scc_access import (
     EnsureSCCAccess,
     RemoveSCCAccess,
 )
+from lib.python.core.report import emit_result
 from lib.python.core.runner_options import EXECUTOR_KUBERNETES
 from lib.python.core.toolbox_actions import ConfirmWorkflow, workflow_parser
+
+if TYPE_CHECKING:
+    from lib.python.core.gitlab.runner_manager import (
+        GitLabRunnerManagerAction,
+        GitLabRunnerManagerState,
+    )
 
 
 def build_parser() -> ArgumentParser:
@@ -72,6 +56,29 @@ def workflow(
     :returns: Executor sharing the manager's concrete delivery state.
     :raises ValueError: Required provider inputs or confirmation are invalid.
     """  # noqa: DOC502 - Callback constructors validate their concrete inputs.
+    from lib.python.core.gitlab.runner_manager import (
+        DeleteManagerRunner,
+        DeployKubernetesManagerChart,
+        DeployManagerRunner,
+        GitLabManagerAuth,
+        GitLabRunnerRuntime,
+        GuardGitLabRunnerManager,
+        ObserveGitLabRunner,
+        OpenManagerRunScope,
+        PullManagerImage,
+        SelectManagerChart,
+        SelectManagerPlanScope,
+        SelectResolvedManagerScope,
+        UninstallKubernetesManagerChart,
+        VerifyGitLabRunnerOnline,
+        VerifyGitLabRunnerPreserved,
+        workload_action,
+    )
+    from lib.python.core.gitlab.runner_manager.workload import (
+        ObserveManagerNamespace,
+        present_manager_cleanup,
+    )
+
     workload = workload_action(action)
     callbacks: AbstractCallbacks[GitLabRunnerManagerState, SkillAction] = [
         K8SAuth(action.target, action.args.timeout),
@@ -152,6 +159,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     :returns: Existing command status exit code.
     """
     args = build_parser().parse_args(argv)
+    if args.describe:
+        return emit_result(describe(COMMAND_BY_KIND[args.kind]), args)
+    from lib.python.core.gitlab.runner_manager import GitLabRunnerManagerAction
+
     action = GitLabRunnerManagerAction(args)
     return action.execute(lambda: workflow(action))
 
