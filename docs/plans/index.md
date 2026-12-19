@@ -61,6 +61,7 @@ Completed records live in [completed/](../exec-plans/completed/); unfinished pla
 | Lifecycle integration | [Hooks][exec-hooks]; implementation/proof pending | [G1–G4 and R1][hooks-gates] |
 | GitLab targets ([#133][i133]) | [Completed][exec-gitlab-targets]; PR #141/#142 | [Gates][gitlab-targets-gates] |
 | Low-context CI cmds | [Active][exec-low-context]; H1 pending on main at `3d868ac` | [Gates][low-context-gates] |
+| Phase closure | [Active][exec-closure]; one slice per unticked item | [Owning plans' gates][closure-gates] |
 
 The [architecture index](../architecture/index.md) points to the existing design;
 [use cases](../use-cases.md) and [combos](../combos.md) map user outcomes to operations.
@@ -163,3 +164,5 @@ scope through the active ExecPlans.
 
 [baseline]: ../exec-plans/active/ci15-runner-workflows.md#artifacts-and-notes
 [mirror-proof]: ../exec-plans/completed/ci14-gitlab-connections.md#artifacts-and-notes
+[exec-closure]: ../exec-plans/active/phase-closure.md
+[closure-gates]: ../exec-plans/active/phase-closure.md#verification-gates
