@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Optional
+from typing import TYPE_CHECKING, Any, Final, Optional
 
 import pytest
 from conftest import (
@@ -3337,6 +3337,315 @@ def test_carry_forward_fails_closed_on_provenance_and_revision_tampering(
     assert res_unk["status"] == STATUS.BLOCKED
     assert "a.json:capability_unknown" in res_unk["problems"]
     assert "a.json:functional_digest_mismatch" in res_unk["problems"]
+
+
+def test_carry_forward_resolves_squash_merged_receipt_commit_and_rejects_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Squash-merged receipts carry forward via their squash commit and fail closed on tampering.
+
+    :param tmp_path: Isolated directory for the temporary Git fixture repository.
+    :param monkeypatch: Pytest fixture for CLI argv and subprocess counting.
+    :param capsys: Pytest fixture capturing CLI JSON output.
+    :returns: None; assertions validate squash carry-forward, caching, CLI wiring, and tamper rejection.
+    """
+    repo, skill, _rev1 = _copy_skill_git_repo(tmp_path)
+    pre_squash_sha = "d" * 40
+    receipt_dir = repo / "tests" / "acceptance" / "candidate"
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    access_squashed = _stamp_receipt(
+        _access_setup()["access.json"], skill, pre_squash_sha
+    )
+    access_copy_path = receipt_dir / "access-copy.json"
+    receipt_path = receipt_dir / "access.json"
+    receipt_path.write_text(json.dumps(access_squashed, indent=2), encoding="utf-8")
+    access_copy_path.write_text(json.dumps(access_squashed, indent=2), encoding="utf-8")
+    # Also commit a gitlab_access receipt without top-level tested_revision.
+    gl_access_raw = _stamp_receipt(
+        {
+            **access_squashed,
+            "kind": "gitlab_access",
+        },
+        skill,
+        pre_squash_sha,
+    )
+    gl_access_raw.pop("tested_revision", None)
+    gl_access_path = receipt_dir / "gitlab-access.json"
+    gl_access_path.write_text(json.dumps(gl_access_raw, indent=2), encoding="utf-8")
+
+    # Minimal acceptance policy inside the temp repo for end-to-end main() verification.
+    policy_dir = repo / "inventory" / "ci"
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    policy_path = policy_dir / "live-acceptance.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": "1.0",
+                "maxReceiptAgeDays": 30,
+                "requiredOperations": [
+                    {"kind": "access_check", "operation": None, "action": None}
+                ],
+                "receiptDirectories": ["tests/acceptance/candidate"],
+                "historicalDirectory": "tests/acceptance/historical",
+                "scheduledCheck": {
+                    "workflow": ".github/workflows/validate.yml",
+                    "cron": "0 6 * * 1",
+                },
+                "rerunProcedure": "README.md#live-acceptance-reruns",
+            }
+        ),
+        encoding="utf-8",
+    )
+    schemas_dir = repo / "schemas"
+    schemas_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "schemas" / "live-acceptance-policy.schema.json",
+        schemas_dir / "live-acceptance-policy.schema.json",
+    )
+
+    git_commit = [
+        GIT_EXECUTABLE,
+        "-C",
+        str(repo),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+    ]
+    subprocess.run(
+        [
+            GIT_EXECUTABLE,
+            "-C",
+            str(repo),
+            "add",
+            "tests/acceptance/candidate",
+            "inventory/ci/live-acceptance.json",
+            "schemas/live-acceptance-policy.schema.json",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [*git_commit, "-m", "squash-merge candidate receipts"],
+        check=True,
+        capture_output=True,
+    )
+
+    # 1. Unrelated capability edit after squash-merge carries forward cleanly and reuses squash hint.
+    unrelated = skill / "lib/python/core/kubernetes/nvidia_gpu/models.py"
+    unrelated.write_text(unrelated.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    subprocess.run(
+        [
+            GIT_EXECUTABLE,
+            "-C",
+            str(repo),
+            "add",
+            "ci-skills/lib/python/core/kubernetes/nvidia_gpu/models.py",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [*git_commit, "-m", "unrelated edit"], check=True, capture_output=True
+    )
+
+    # Count git log invocations across two sibling receipts from the same squash commit.
+    real_run = subprocess.run
+    log_calls = 0
+
+    def _counting_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal log_calls
+        if isinstance(cmd, list) and "log" in cmd:
+            log_calls += 1
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ACCEPTANCE.subprocess, "run", _counting_run)
+    res_ok = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": access_squashed, "access-copy.json": deepcopy(access_squashed)},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+        receipt_paths={
+            "access.json": receipt_path,
+            "access-copy.json": access_copy_path,
+        },
+    )
+    monkeypatch.setattr(ACCEPTANCE.subprocess, "run", real_run)
+    assert res_ok["status"] == STATUS.PASS, res_ok["problems"]
+    assert res_ok["accepted"] == ["access-copy.json", "access.json"]
+    assert log_calls == 1
+
+    # Verify gitlab_access revision extraction without top-level tested_revision.
+    assert ACCEPTANCE._receipt_recorded_revision(gl_access_raw) == pre_squash_sha
+    assert (
+        ACCEPTANCE._squash_commit_for_receipt(
+            skill,
+            gl_access_path,
+            gl_access_raw,
+            pre_squash_sha,
+            gl_access_raw["skill"][FUNCTIONAL_DIGEST_KEY],
+        )
+        is not None
+    )
+
+    # Verify CLI main() end-to-end passes located receipt_paths for squash carry-forward.
+    cli_receipt_dir = repo / "tests" / "acceptance" / "cli_only"
+    cli_receipt_dir.mkdir(parents=True, exist_ok=True)
+    # Use receipt_dir containing only access.json + access-copy.json by removing gitlab-access.json?
+    # Better: commit cli_only/access.json in a dedicated squash commit? Or pass --receipts receipt_dir
+    # after removing gitlab-access.json? Even simpler: keep receipt_dir clean by testing access.json alone
+    # via a committed dir without unrelated invalid gitlab_access schema fields.
+    monkeypatch.setattr(
+        ACCEPTANCE,
+        "datetime",
+        type(
+            "_FixedDatetime",
+            (),
+            {
+                "now": staticmethod(lambda tz=None: NOW),
+                "fromisoformat": datetime.fromisoformat,
+            },
+        ),
+    )
+    gl_access_path.unlink()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_live_acceptance.py",
+            "--root",
+            str(repo),
+            "--no-aggregate",
+            "--receipts",
+            str(receipt_dir),
+            "--json",
+        ],
+    )
+    assert ACCEPTANCE.main() == 0
+    cli_doc = json.loads(capsys.readouterr().out)
+    assert cli_doc["status"] == STATUS.PASS, cli_doc["problems"]
+    assert cli_doc["accepted"] == ["access-copy.json", "access.json"]
+
+    # 2. Tampering ANY non-revision field (e.g., captured_at) fails closed!
+    tampered_time = deepcopy(access_squashed)
+    tampered_time["captured_at"] = "2026-10-20T00:00:00+00:00"
+    res_bad_time = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": tampered_time},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+        receipt_paths={"access.json": receipt_path},
+    )
+    assert res_bad_time["status"] == STATUS.BLOCKED
+    assert "access.json:carry_forward_source_unavailable" in res_bad_time["problems"]
+
+    # 3. Tampering tested_revision or functional_digest fails closed.
+    tampered_rev = deepcopy(access_squashed)
+    tampered_rev["tested_revision"] = "e" * 40
+    tampered_rev["skill"]["revision"]["value"] = "e" * 40
+    res_bad_rev = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": tampered_rev},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+        receipt_paths={"access.json": receipt_path},
+    )
+    assert res_bad_rev["status"] == STATUS.BLOCKED
+    assert "access.json:carry_forward_source_unavailable" in res_bad_rev["problems"]
+
+    # 4. Untracked receipt with fake unreachable revision & out-of-repo path both fail closed.
+    untracked_path = receipt_dir / "untracked.json"
+    untracked_path.write_text(json.dumps(access_squashed, indent=2), encoding="utf-8")
+    outside_path = tmp_path / "outside.json"
+    outside_path.write_text(json.dumps(access_squashed, indent=2), encoding="utf-8")
+    for label, path_item in (
+        ("untracked.json", untracked_path),
+        ("outside.json", outside_path),
+    ):
+        res_missing = ACCEPTANCE.evaluate(
+            {},
+            {label: access_squashed},
+            skill,
+            NOW,
+            max_age_days=MAX_AGE_DAYS,
+            aggregate=False,
+            receipt_paths={label: path_item},
+        )
+        assert res_missing["status"] == STATUS.BLOCKED
+        assert f"{label}:carry_forward_source_unavailable" in res_missing["problems"]
+
+    # 5. Committed receipt whose functional_digest disagrees with its commit's ci-skills tree fails closed!
+    mismatch_receipt = deepcopy(access_squashed)
+    mismatch_receipt["skill"][FUNCTIONAL_DIGEST_KEY] = "f" * 64
+    mismatch_path = receipt_dir / "mismatch.json"
+    mismatch_path.write_text(json.dumps(mismatch_receipt, indent=2), encoding="utf-8")
+    subprocess.run(
+        [
+            GIT_EXECUTABLE,
+            "-C",
+            str(repo),
+            "add",
+            "tests/acceptance/candidate/mismatch.json",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [*git_commit, "-m", "commit forged digest receipt"],
+        check=True,
+        capture_output=True,
+    )
+    res_tree_mismatch = ACCEPTANCE.evaluate(
+        {},
+        {"mismatch.json": mismatch_receipt},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+        receipt_paths={"mismatch.json": mismatch_path},
+    )
+    assert res_tree_mismatch["status"] == STATUS.BLOCKED
+    assert (
+        "mismatch.json:carry_forward_source_unavailable"
+        in res_tree_mismatch["problems"]
+    )
+
+    # 6. Changing the capability itself after squash-merge blocks with capability_digest_mismatch.
+    access_bin = skill / "bin/access_check.py"
+    access_bin.write_text(
+        access_bin.read_text(encoding="utf-8") + "\n# touched access\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [GIT_EXECUTABLE, "-C", str(repo), "add", "ci-skills/bin/access_check.py"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [*git_commit, "-m", "touch access_check"], check=True, capture_output=True
+    )
+    res_changed = ACCEPTANCE.evaluate(
+        {},
+        {"access.json": access_squashed},
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+        receipt_paths={"access.json": receipt_path},
+    )
+    assert res_changed["status"] == STATUS.BLOCKED
+    assert "access.json:capability_digest_mismatch" in res_changed["problems"]
 
 
 def test_carry_forward_allows_distinct_revisions_across_capabilities_but_blocks_same_capability(
