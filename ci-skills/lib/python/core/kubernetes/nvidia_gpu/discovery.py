@@ -296,15 +296,16 @@ def _parse_cluster_policy(item: JSONObject) -> JSONObject:
         if isinstance(driver.get("usePrecompiled"), bool)
         else None
     )
+    service_monitor = dcgm_exp.get("serviceMonitor")
     return {
         "name": str(metadata.get("name", "")),
         "uid": str(metadata.get("uid", "")),
         "state": str(status["state"]) if status.get("state") else None,
-        "use_nvidia_driver_crd": bool(driver.get("useNvidiaDriverCRD", False)),
-        "use_ocp_driver_toolkit": bool(operator.get("use_ocp_driver_toolkit", False)),
+        "use_nvidia_driver_crd": bool(driver.get("useNvidiaDriverCRD")),
+        "use_ocp_driver_toolkit": bool(operator.get("use_ocp_driver_toolkit")),
         "runtime_class": operator.get("runtimeClass"),
         "driver": {
-            "enabled": bool(driver.get("enabled", False)),
+            "enabled": bool(driver.get("enabled")),
             "repository": repository,
             "image": driver.get("image"),
             "version": driver.get("version"),
@@ -314,22 +315,19 @@ def _parse_cluster_policy(item: JSONObject) -> JSONObject:
             "upgrade_policy": copy_json_object(driver.get("upgradePolicy") or {}),
         },
         "toolkit": {
-            "enabled": bool(toolkit.get("enabled", False)),
+            "enabled": bool(toolkit.get("enabled")),
             "version": toolkit.get("version"),
         },
         "cdi": {
-            "enabled": bool(cdi.get("enabled", False)),
-            "default": bool(cdi.get("default", False)),
+            "enabled": bool(cdi.get("enabled")),
+            "default": bool(cdi.get("default")),
         },
         "gfd": {
-            "enabled": bool(gfd.get("enabled", False)),
+            "enabled": bool(gfd.get("enabled")),
             "version": gfd.get("version"),
         },
-        "dcgm_exporter_service_monitor": bool(
-            (dcgm_exp.get("serviceMonitor") or {}).get("enabled", False)
-            if isinstance(dcgm_exp.get("serviceMonitor"), dict)
-            else False
-        ),
+        "dcgm_exporter_service_monitor": isinstance(service_monitor, dict)
+        and bool(service_monitor.get("enabled")),
     }
 
 
@@ -358,11 +356,11 @@ def _parse_daemonsets(items: Sequence[JSONObject]) -> list[DaemonSetHealth]:
     for item in items:
         metadata = item.get("metadata") or {}
         status = item.get("status") or {}
-        desired = int(status.get("desiredNumberScheduled", 0) or 0)
-        current = int(status.get("currentNumberScheduled", 0) or 0)
-        ready = int(status.get("numberReady", 0) or 0)
-        updated = int(status.get("updatedNumberScheduled", 0) or 0)
-        available = int(status.get("numberAvailable", 0) or 0)
+        desired = int(status.get("desiredNumberScheduled") or 0)
+        current = int(status.get("currentNumberScheduled") or 0)
+        ready = int(status.get("numberReady") or 0)
+        updated = int(status.get("updatedNumberScheduled") or 0)
+        available = int(status.get("numberAvailable") or 0)
         healthy = desired == current == ready == updated == available
         results.append(
             DaemonSetHealth(
@@ -396,7 +394,7 @@ def _pod_failure_reason(pod: JSONObject) -> Optional[str]:
             terminated = state.get("terminated")
             if (
                 isinstance(terminated, dict)
-                and int(terminated.get("exitCode", 0) or 0) != 0
+                and int(terminated.get("exitCode") or 0) != 0
             ):
                 return str(terminated.get("reason") or f"exit:{terminated['exitCode']}")
     return None
@@ -486,12 +484,12 @@ def _parse_mcps(items: Sequence[JSONObject]) -> list[MachineConfigPoolInfo]:
             MachineConfigPoolInfo(
                 name=str(metadata.get("name", "")),
                 uid=str(metadata.get("uid", "")),
-                paused=bool(spec.get("paused", False)),
+                paused=bool(spec.get("paused")),
                 updated=conditions.get("Updated") == "True",
                 updating=conditions.get("Updating") == "True",
                 degraded=conditions.get("Degraded") == "True",
-                machine_count=int(status.get("machineCount", 0) or 0),
-                ready_machine_count=int(status.get("readyMachineCount", 0) or 0),
+                machine_count=int(status.get("machineCount") or 0),
+                ready_machine_count=int(status.get("readyMachineCount") or 0),
             )
         )
     return sorted(pools, key=lambda entry: entry.name)
@@ -504,8 +502,11 @@ def _node_allocatable_gpus(item: JSONObject) -> int:
     :returns: Integer allocatable GPU count, or zero when absent or invalid.
     """
     allocatable = (item.get("status") or {}).get("allocatable") or {}
+    raw = allocatable.get(NVIDIA_GPU_RESOURCE)
+    if raw is None:
+        return 0
     try:
-        return int(str(allocatable.get(NVIDIA_GPU_RESOURCE, "0")))
+        return int(str(raw))
     except ValueError:
         return 0
 
@@ -667,7 +668,7 @@ def collect_health_snapshot(
         {
             str((sl.get("spec") or {}).get("nodeName"))
             for sl in slices
-            if str((sl.get("spec") or {}).get("driver", "")).startswith("gpu.nvidia")
+            if str((sl.get("spec") or {}).get("driver")).startswith("gpu.nvidia")
             and (sl.get("spec") or {}).get("nodeName")
         }
     )

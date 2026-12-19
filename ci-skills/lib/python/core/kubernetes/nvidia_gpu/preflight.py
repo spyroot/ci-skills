@@ -301,7 +301,7 @@ def _auto_upgrade_plan(
     :returns: Tuple of resolved ``PausePlan`` (if valid) and ``GPUNeed`` items.
     """
     desired = action.operation == "resume"
-    selector: dict[str, str] = {}
+    selector: dict[str, str]
     if action.nvidia_driver:
         resource = NVIDIA_DRIVERS
         obj = _get_object(service, resource, action.nvidia_driver)
@@ -316,11 +316,7 @@ def _auto_upgrade_plan(
         spec = obj.get("spec") or {}
         raw_selector = spec.get("nodeSelector")
         selector = (
-            {
-                str(k): str(v)
-                for k, v in raw_selector.items()
-                if isinstance(raw_selector, dict)
-            }
+            {str(k): str(v) for k, v in raw_selector.items()}
             if isinstance(raw_selector, dict)
             else {}
         )
@@ -360,7 +356,7 @@ def _auto_upgrade_plan(
             ]
         spec = obj.get("spec") or {}
         driver = spec.get("driver") if isinstance(spec.get("driver"), dict) else {}
-        if bool(driver.get("useNvidiaDriverCRD", False)):
+        if bool(driver.get("useNvidiaDriverCRD")):
             return None, [
                 GPUNeed(
                     need=NEED_DRIVER_CR_REQUIRED,
@@ -476,15 +472,11 @@ def _mcp_pause_plan(
     resource_version = str(metadata.get("resourceVersion", ""))
     raw_selector = spec.get("nodeSelector")
     selector = (
-        {
-            str(k): str(v)
-            for k, v in raw_selector.items()
-            if isinstance(raw_selector, dict)
-        }
+        {str(k): str(v) for k, v in raw_selector.items()}
         if isinstance(raw_selector, dict)
         else {}
     )
-    current = bool(spec.get("paused", False))
+    current = bool(spec.get("paused"))
     desired = action.operation == "pause"
     no_op = current is desired
     patch_ops: list[JSONObject] = [
@@ -669,7 +661,7 @@ def _extract_observed(plan: PausePlan, obj: JSONObject) -> JSONObject:
         return {key: labels.get(key) if isinstance(labels, dict) else None}
     spec = obj.get("spec") or {}
     if plan.scope == PAUSE_SCOPE_MCP:
-        return {"paused": bool(spec.get("paused", False))}
+        return {"paused": bool(spec.get("paused"))}
     if plan.resource == NVIDIA_DRIVERS:
         upgrade = (
             spec.get("upgradePolicy")
