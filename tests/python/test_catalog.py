@@ -220,8 +220,12 @@ def test_every_gitlab_command_offers_the_instance_selector() -> None:
     assert "access_check.py" in selecting
     for script in selecting:
         options = CATALOG.options_for(script)
-        assert CATALOG.GITLAB_TARGET_OPTION in options, script
-        assert CATALOG.GITLAB_PROFILE_OPTION in options, script
+        assert options[CATALOG.GITLAB_TARGET_OPTION] == CATALOG.GITLAB_TARGET_HELP, (
+            script
+        )
+        assert options[CATALOG.GITLAB_PROFILE_OPTION] == CATALOG.GITLAB_PROFILE_HELP, (
+            script
+        )
         actions = _option_action(_parser_for(script), CATALOG.GITLAB_TARGET_OPTION)
         assert actions, script
         for action in actions:

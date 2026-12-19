@@ -1,8 +1,8 @@
 # GitLab Agent for Kubernetes: connectivity and attach
 
 Use `gitlab_agent.py connect|verify|delete` to register and install an owned Agent, prove selected-project CI access,
-or remove that owned run. The [D2/D3 contract](../../docs/phases/CI14-GITLAB-CONNECTIONS.md#contracts-and-open-decisions)
-defines ownership and proof; the [active plan](../../docs/exec-plans/completed/ci14-gitlab-connections.md) tracks qualification.
+or remove that owned run. The D2/D3 contract of phase CI14 defines ownership and proof, and that phase's completed plan
+records qualification; both are kept in the ci-skills repository and are not part of an installed copy.
 Caller naming connects the actual consumer project to its selected cluster; it does not connect this skill's repository.
 
 Words used here: "caller" is the program that runs this skill's commands; "project owner" is the team that owns the
@@ -13,7 +13,7 @@ cluster.
 
 agentk, installed in the cluster, opens the connection to the GitLab agent server, KAS (the docs now call it GitLab
 Relay), at `config.kasAddress`. The installation pins official chart 2.20.1/app `v18.5.2` and verifies its archive
-hash; the [phase contract](../../docs/phases/CI14-GITLAB-CONNECTIONS.md) defines exact provenance. Resolve the
+hash; the CI14 phase contract in the ci-skills repository defines exact provenance. Resolve the
 official image digest at runtime and verify the rendered image and observed Pod image IDs. A token Secret, created by
 confirmed connect, has key `token` and is passed through `config.secretName`. Never pass token plaintext through Helm
 argv or `config.token`.
