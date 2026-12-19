@@ -14,6 +14,7 @@ from lib.python.core.json_types import JSONObject
 from lib.python.core.kubernetes.kubernetes import KubernetesError, KubernetesService
 from lib.python.core.kubernetes.nvidia_gpu.discovery import (
     _list_items,
+    _optional_list,
     _selector_matches,
     list_gpu_node_objects,
 )
@@ -153,26 +154,9 @@ def _get_first_cluster_policy(service: KubernetesService) -> Optional[JSONObject
     :param service: Verified Kubernetes service.
     :returns: First ``ClusterPolicy`` object, or ``None`` when absent.
     :raises KubernetesError: The list call failed or returned unparseable JSON.
-    """
-    result = service.command("get", CLUSTER_POLICIES, "-o", "json")
-    if result.returncode:
-        detail = f"{result.stdout}\n{result.stderr}".casefold()
-        if (
-            "the server doesn't have a resource type" in detail
-            or "not found" in detail
-            or "404" in detail
-        ):
-            return None
-        raise KubernetesError(f"k8s_list_failed:{CLUSTER_POLICIES}")
-    try:
-        document = json.loads(result.stdout) if result.stdout.strip() else {}
-    except json.JSONDecodeError as exc:
-        raise KubernetesError(f"k8s_list_parse_failed:{CLUSTER_POLICIES}") from exc
-    items = document.get("items", []) if isinstance(document, dict) else []
-    for item in items:
-        if isinstance(item, dict):
-            return item
-    return None
+    """  # noqa: DOC502 - Delegates KubernetesError propagation to _optional_list.
+    items = _optional_list(service, CLUSTER_POLICIES)
+    return items[0] if items else None
 
 
 def _label_patch_ops(
@@ -317,7 +301,7 @@ def _auto_upgrade_plan(
     :returns: Tuple of resolved ``PausePlan`` (if valid) and ``GPUNeed`` items.
     """
     desired = action.operation == "resume"
-    selector: dict[str, str] = {}
+    selector: dict[str, str]
     if action.nvidia_driver:
         resource = NVIDIA_DRIVERS
         obj = _get_object(service, resource, action.nvidia_driver)
@@ -332,11 +316,7 @@ def _auto_upgrade_plan(
         spec = obj.get("spec") or {}
         raw_selector = spec.get("nodeSelector")
         selector = (
-            {
-                str(k): str(v)
-                for k, v in raw_selector.items()
-                if isinstance(raw_selector, dict)
-            }
+            {str(k): str(v) for k, v in raw_selector.items()}
             if isinstance(raw_selector, dict)
             else {}
         )
@@ -376,7 +356,7 @@ def _auto_upgrade_plan(
             ]
         spec = obj.get("spec") or {}
         driver = spec.get("driver") if isinstance(spec.get("driver"), dict) else {}
-        if bool(driver.get("useNvidiaDriverCRD", False)):
+        if bool(driver.get("useNvidiaDriverCRD")):
             return None, [
                 GPUNeed(
                     need=NEED_DRIVER_CR_REQUIRED,
@@ -492,15 +472,11 @@ def _mcp_pause_plan(
     resource_version = str(metadata.get("resourceVersion", ""))
     raw_selector = spec.get("nodeSelector")
     selector = (
-        {
-            str(k): str(v)
-            for k, v in raw_selector.items()
-            if isinstance(raw_selector, dict)
-        }
+        {str(k): str(v) for k, v in raw_selector.items()}
         if isinstance(raw_selector, dict)
         else {}
     )
-    current = bool(spec.get("paused", False))
+    current = bool(spec.get("paused"))
     desired = action.operation == "pause"
     no_op = current is desired
     patch_ops: list[JSONObject] = [
@@ -685,7 +661,7 @@ def _extract_observed(plan: PausePlan, obj: JSONObject) -> JSONObject:
         return {key: labels.get(key) if isinstance(labels, dict) else None}
     spec = obj.get("spec") or {}
     if plan.scope == PAUSE_SCOPE_MCP:
-        return {"paused": bool(spec.get("paused", False))}
+        return {"paused": bool(spec.get("paused"))}
     if plan.resource == NVIDIA_DRIVERS:
         upgrade = (
             spec.get("upgradePolicy")
