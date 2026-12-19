@@ -8,6 +8,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import argparse
+import weakref
 from collections.abc import Sequence
 from enum import StrEnum
 from types import MappingProxyType
@@ -106,6 +107,15 @@ def validate_runner_tags(values: Sequence[str]) -> tuple[str, ...]:
     return tags
 
 
+_SINGLE_VALUE_SEEN: Final[dict[int, set[str]]] = {}
+
+
+def _evict_single_value_seen(namespace_id: int, expected: set[str]) -> None:
+    """Remove a tracked destination set only if it still owns ``namespace_id``."""
+    if _SINGLE_VALUE_SEEN.get(namespace_id) is expected:
+        del _SINGLE_VALUE_SEEN[namespace_id]
+
+
 class SingleValue(argparse.Action):
     """Allow equal repeats and reject conflicting singular argument aliases."""
 
@@ -119,14 +129,24 @@ class SingleValue(argparse.Action):
         """Retain one canonical value shared by every accepted alias.
 
         :param parser: Parser used for a safe usage error.
-        :param namespace: Parsed arguments receiving the canonical destination.
+        :param namespace: Weak-referenceable parsed arguments receiving the destination.
         :param values: Value selected by this occurrence.
         :param option_string: Accepted canonical name or alias used by this occurrence.
         :returns: None after setting the canonical value.
-        """
-        current = getattr(namespace, self.dest, None)
-        if current is not None and current != values:
+        :raises TypeError: ``namespace`` does not support weak references.
+        """  # noqa: DOC502 - weakref.finalize raises TypeError for non-weakrefable namespaces.
+        namespace_id = id(namespace)
+        seen = _SINGLE_VALUE_SEEN.get(namespace_id)
+        if seen is None:
+            seen = set()
+            finalizer = weakref.finalize(
+                namespace, _evict_single_value_seen, namespace_id, seen
+            )
+            finalizer.atexit = False
+            _SINGLE_VALUE_SEEN[namespace_id] = seen
+        if self.dest in seen and getattr(namespace, self.dest) != values:
             parser.error(SINGULAR_CONFLICT + self.option_strings[0])
+        seen.add(self.dest)
         setattr(namespace, self.dest, values)
 
 

@@ -81,6 +81,7 @@ GITLAB_VARIABLE_SCHEMA: Final = "schemas/results/gitlab-variable.schema.json"
 GITHUB_ARC_REFERENCE: Final = "GitHub Actions Runner Controller"
 GITLAB_RUNNER_HELM_REFERENCE: Final = "GitLab Runner Helm chart"
 OPENSHIFT_SCC_REFERENCE: Final = "OpenShift SCC access"
+NVIDIA_GPU_OPERATOR_REFERENCE: Final = "NVIDIA GPU Operator"
 # `--gitlab private|public` selects one GitLab instance table. The deprecated
 # `--gitlab-profile NAME` selects a legacy [gitlab.NAME] table (TD-11).
 GITLAB_TARGET_HELP: Final = (
@@ -1065,6 +1066,7 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "ocp_operator.py",
             "access_check.py",
         ),
+        "references": (NVIDIA_GPU_OPERATOR_REFERENCE,),
     },
     "access_check.py": {
         "kind": "access_check",
@@ -2201,6 +2203,10 @@ PROPOSITION_REFERENCES: Final = MappingProxyType(
         "GitLab Agent connectivity": {
             "summary": "Confirmed Agent connection, selected-project CI proof and exact-owned cleanup.",
             "pointer": "references/gitlab-agent.md",
+        },
+        NVIDIA_GPU_OPERATOR_REFERENCE: {
+            "summary": "Debug GPU Operator, upgrade Helm/CRDs or NVIDIADriver CRs, and map CUDA/CTK drivers.",
+            "pointer": "references/nvidia-gpu-operator.md",
         },
         "Native OCP YAML example": {
             "summary": "Node MAC/NIC, disk and network inputs passed unchanged to OpenShift.",

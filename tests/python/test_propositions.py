@@ -612,6 +612,7 @@ def test_next_verb_is_retired() -> None:
             "image_build_readiness.py",
             ("harbor-authentication", "harbor-helm-oci", "gitlab-runner-helm"),
         ),
+        ("nvidia_gpu_operator.py", ("nvidia-gpu-operator",)),
     ],
 )
 def test_task_references_route_to_related_commands_and_read_installed_text(
@@ -640,6 +641,7 @@ def test_task_references_route_to_related_commands_and_read_installed_text(
         "harbor-helm-oci": ("Harbor Helm OCI", "Values"),
         "github-arc": (CATALOG.GITHUB_ARC_REFERENCE, "Charts and version"),
         "gitlab-runner-helm": (CATALOG.GITLAB_RUNNER_HELM_REFERENCE, "Version"),
+        "nvidia-gpu-operator": (CATALOG.NVIDIA_GPU_OPERATOR_REFERENCE, "When To Use"),
     }
     names = {name for name, _ in references.values()}
     expected_names = {references[stem][0] for stem in expected_stems}
