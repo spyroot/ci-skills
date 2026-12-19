@@ -122,7 +122,9 @@ Every command follows the pinned agent-grade checklist, as:
 3. **Results.** One JSON result on stdout; fields per
    `schemas/command-result.schema.json` (CI07-SCHEMA, planned); diagnostics
    on stderr. A terminal gets a human summary unless `--json` is given;
-   `--yaml` and `--human` select the other formats.
+   `--yaml` and `--human` select the other formats. Today the shared blocked
+   envelope carries `safe_next_step`, the recovery step for its caller, only
+   when the command passes one (`_failure` in `core/cli.py`).
 4. **Diagnostics.** On stderr only, controlled by the `--log-*` flags that
    the `ci-*` tools and the 13 catalog mains already have
    (`core/cli.py:218-239`).
