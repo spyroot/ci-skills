@@ -82,6 +82,7 @@ GITHUB_ARC_REFERENCE: Final = "GitHub Actions Runner Controller"
 GITLAB_RUNNER_HELM_REFERENCE: Final = "GitLab Runner Helm chart"
 OPENSHIFT_SCC_REFERENCE: Final = "OpenShift SCC access"
 NVIDIA_GPU_OPERATOR_REFERENCE: Final = "NVIDIA GPU Operator"
+OCP_NODE_IMAGE_REFERENCE: Final = "OpenShift node image"
 # `--gitlab private|public` selects one GitLab instance table. The deprecated
 # `--gitlab-profile NAME` selects a legacy [gitlab.NAME] table (TD-11).
 GITLAB_TARGET_HELP: Final = (
@@ -618,7 +619,11 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             },
         },
         "related": ("prepare_tool_pod.py", "storage_report.py"),
-        "references": ("Native OCP YAML example", "Native OCP command flags"),
+        "references": (
+            OCP_NODE_IMAGE_REFERENCE,
+            "Native OCP YAML example",
+            "Native OCP command flags",
+        ),
         "required_tools": ("kubectl", "oc", "curl (default tool discovery)"),
         "returns": "Shared workflow report with native completion, join read-back, final cluster artifact "
         "identity/lifetime, plan, provenance and cleanup evidence.",
@@ -2268,6 +2273,10 @@ PROPOSITION_REFERENCES: Final = MappingProxyType(
         NVIDIA_GPU_OPERATOR_REFERENCE: {
             "summary": "Debug GPU Operator, upgrade Helm/CRDs or NVIDIADriver CRs, and map CUDA/CTK drivers.",
             "pointer": "references/nvidia-gpu-operator.md",
+        },
+        OCP_NODE_IMAGE_REFERENCE: {
+            "summary": "Access and inputs, where the ISO stays, plan/build/inspect, node join, verify or remove a run.",
+            "pointer": "references/ocp-node-image.md",
         },
         "Native OCP YAML example": {
             "summary": "Node MAC/NIC, disk and network inputs passed unchanged to OpenShift.",
