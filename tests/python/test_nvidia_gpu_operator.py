@@ -118,6 +118,7 @@ class FakeK8SService:
         self.missing_apis: set[str] = set()
         self.forbidden_apis: set[str] = set()
         self.corrupt_json_apis: set[str] = set()
+        self.get_calls: list[tuple[str, ...]] = []
         self.mutations: list[tuple[str, ...]] = []
         self.dry_run_reject: set[str] = set()
 
@@ -146,6 +147,7 @@ class FakeK8SService:
         return json.loads(res.stdout)
 
     def _handle_get(self, args: tuple[str, ...]) -> FakeResult:
+        self.get_calls.append(args)
         resource = args[1]
         if resource in self.missing_apis:
             return FakeResult(
@@ -159,12 +161,19 @@ class FakeK8SService:
             )
         if resource in self.corrupt_json_apis:
             return FakeResult(0, stdout="{not-valid-json")
+        table = self.resources.get(resource, {})
+        if "-o" in args:
+            fmt_index = args.index("-o") + 1
+            if fmt_index < len(args) and args[fmt_index] == "name":
+                kind_prefix = resource.rstrip("s")
+                lines = [f"{kind_prefix}/{name}" for name in sorted(table)]
+                return FakeResult(0, stdout="\n".join(lines) + ("\n" if lines else ""))
         positional = [
             a
             for a in args[2:]
-            if not a.startswith("-") and a not in {"json", DEFAULT_GPU_NAMESPACE}
+            if not a.startswith("-")
+            and a not in {"json", "name", DEFAULT_GPU_NAMESPACE}
         ]
-        table = self.resources.get(resource, {})
         if positional:
             name = positional[0]
             obj = table.get(name)
@@ -1026,3 +1035,378 @@ def test_cli_accepts_first_explicit_node_and_namespace_overriding_defaults(
         cli.parse_args(["health-check", "--namespace", ns_a, "--namespace", ns_b])
     assert ns_conflict.value.code == 2
     assert f"{SINGULAR_CONFLICT}--namespace" in capsys.readouterr().err
+
+
+def test_machine_configs_fetched_as_names_only_and_deadline_bounded() -> None:
+    """Issue #203: MachineConfigs use -o name, share error_class absent detection, and honor deadline."""
+    from uuid import uuid4
+
+    from lib.python.core.cli_api import APIError, RequestDeadline
+    from lib.python.core.kubernetes.nvidia_gpu.discovery import _optional_names
+    from lib.python.core.kubernetes.nvidia_gpu.models import ERR_K8S_LIST_FAILED
+    from lib.python.core.kubernetes.nvidia_gpu.preflight import (
+        _get_first_cluster_policy,
+    )
+
+    suffix = uuid4().hex[:8]
+    mc_plain = f"00-worker-{suffix}"
+    mc_mok = f"99-worker-nvidia-mok-{suffix}"
+    mc_cdi = f"50-gpu-cdi-{suffix}"
+    ns_custom = f"gpu-ns-{suffix}"
+
+    svc = FakeK8SService()
+    svc.seed(MACHINE_CONFIGS, {"metadata": {"name": mc_plain}})
+    svc.seed(MACHINE_CONFIGS, {"metadata": {"name": mc_mok}})
+    svc.seed(MACHINE_CONFIGS, {"metadata": {"name": mc_cdi}})
+    snapshot, needs = collect_health_snapshot(svc, namespace=DEFAULT_GPU_NAMESPACE)
+    assert needs == []
+    assert snapshot["machine_configs"] == sorted([mc_cdi, mc_mok])
+    assert f"secure_boot_mok_machine_config:{mc_mok}" in snapshot["findings"]
+    mc_calls = [call for call in svc.get_calls if call[1] == MACHINE_CONFIGS]
+    assert mc_calls == [("get", MACHINE_CONFIGS, "-o", "name")]
+
+    class _RawNamesService:
+        def __init__(self, result: FakeResult) -> None:
+            self.result = result
+            self.calls: list[tuple[str, ...]] = []
+            self.timeouts: list[float | None] = []
+
+        def command(self, *args: str, timeout: float | None = None) -> FakeResult:
+            self.calls.append(args)
+            self.timeouts.append(timeout)
+            return self.result
+
+    raw_ok = _RawNamesService(
+        FakeResult(0, stdout=f"\nkind/{mc_cdi}\n  {mc_mok}  \n\n")
+    )
+    deadline = RequestDeadline(expires_at=500.0, monotonic=lambda: 410.0)
+    assert _optional_names(
+        raw_ok, MACHINE_CONFIGS, namespace=ns_custom, deadline=deadline
+    ) == [mc_cdi, mc_mok]
+    assert raw_ok.calls == [("get", MACHINE_CONFIGS, "-n", ns_custom, "-o", "name")]
+    assert raw_ok.timeouts == [90.0]
+
+    # Exercise error_class("resource_unavailable") and 404/notfound variants, plus preflight reuse.
+    for missing_msg in (
+        'the server doesn\'t have a resource type "mc"',
+        'the server does not have a resource type "mc"',
+        "Error from server (NotFound): the server could not find the requested resource",
+        "Error from server (NotFound): not found",
+        "server returned status 404",
+    ):
+        raw_missing = _RawNamesService(FakeResult(1, stderr=missing_msg))
+        assert _optional_names(raw_missing, MACHINE_CONFIGS) == []
+        assert _get_first_cluster_policy(raw_missing) is None
+
+    raw_err = _RawNamesService(FakeResult(1, stderr="connection refused"))
+    with pytest.raises(
+        KubernetesError, match=f"{ERR_K8S_LIST_FAILED}:{MACHINE_CONFIGS}"
+    ):
+        _optional_names(raw_err, MACHINE_CONFIGS)
+
+    # Expired shared deadline stops subsequent discovery reads immediately.
+    expired = RequestDeadline(expires_at=100.0, monotonic=lambda: 100.0)
+    with pytest.raises(APIError, match="request_deadline_exceeded"):
+        collect_health_snapshot(svc, namespace=DEFAULT_GPU_NAMESPACE, deadline=expired)
+
+
+def test_callback_chains_propagate_full_caller_timeout() -> None:
+    """Issue #203: K8SAuth must receive action.target and caller timeout without 30s clamping."""
+    from dataclasses import replace
+    from random import Random
+
+    from lib.python.core.kubernetes.nvidia_gpu.chains import (
+        health_check_callbacks,
+        pause_operator_callbacks,
+    )
+
+    rng = Random(203)
+    health_timeout = rng.randint(61, 300)
+    pause_timeout = rng.randint(301, 600)
+    sentinel_target: Any = object()
+
+    health_action = replace(_make_action("health-check"), target=sentinel_target)
+    health_action.args.timeout = health_timeout
+    health_chain = health_check_callbacks(health_action)
+    assert health_chain[0].action.target is sentinel_target
+    assert health_chain[0].action.timeout == health_timeout
+
+    pause_action = replace(_make_action("pause"), target=sentinel_target)
+    pause_action.args.timeout = pause_timeout
+    pause_chain = pause_operator_callbacks(pause_action)
+    assert pause_chain[0].action.target is sentinel_target
+    assert pause_chain[0].action.timeout == pause_timeout
+
+
+def test_health_check_partial_status_access_proven_and_node_scoped_pods(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Issue #203: verify execute() exit 2 on PARTIAL, access_proven rules, and scoped pods."""
+    from uuid import uuid4
+
+    from lib.python.core.kubernetes.nvidia_gpu import cli as gpu_cli
+    from lib.python.core.kubernetes.nvidia_gpu.models import (
+        FINDING_DAEMONSET_UNHEALTHY,
+        FINDING_DRIVER_CR_UNMATCHED,
+        FINDING_DRIVER_DRIFT,
+        FINDING_DRIVER_POD_UNHEALTHY,
+        FINDING_DRIVER_POOL_NOT_READY,
+        FINDING_DRIVER_SELECTOR_OVERLAP,
+        FINDING_MCP_DEGRADED,
+        FINDING_UPGRADE_FAILED,
+        has_unhealthy_findings,
+    )
+    from lib.python.sys.status import BLOCKED, DRY_RUN, PARTIAL, PASS
+
+    suffix = uuid4().hex[:8]
+    node_a = f"gpu-a-{suffix}"
+    node_b = f"gpu-b-{suffix}"
+    master = f"master-{suffix}"
+    ns_custom = f"gpu-ns-{suffix}"
+    pool_bad = f"pool-bad-{suffix}"
+    pool_ok = f"pool-ok-{suffix}"
+
+    # Independent expectation of all 8 unhealthy finding prefixes (not derived from UNHEALTHY_FINDING_PREFIXES).
+    independent_unhealthy = (
+        f"daemonset_unhealthy:ds-{suffix}",
+        f"driver_pod_unhealthy:pod-{suffix}:CrashLoopBackOff",
+        f"driver_pool_not_ready:{pool_bad}:notReady",
+        f"upgrade_failed:{node_a}",
+        f"mcp_degraded:worker-{suffix}",
+        f"driver_selector_overlap:{node_a}:p1,p2",
+        f"driver_cr_unmatched:{node_a}",
+        f"driver_drift:{node_a}:desired=590:observed=580",
+    )
+    assert (
+        FINDING_DAEMONSET_UNHEALTHY,
+        FINDING_DRIVER_POD_UNHEALTHY,
+        FINDING_DRIVER_POOL_NOT_READY,
+        FINDING_UPGRADE_FAILED,
+        FINDING_MCP_DEGRADED,
+        FINDING_DRIVER_SELECTOR_OVERLAP,
+        FINDING_DRIVER_CR_UNMATCHED,
+        FINDING_DRIVER_DRIFT,
+    ) == tuple(f"{item.split(':', 1)[0]}:" for item in independent_unhealthy)
+    for finding in independent_unhealthy:
+        assert has_unhealthy_findings([finding]) is True
+    assert (
+        has_unhealthy_findings(
+            [
+                "cluster_policy_non_standard_driver",
+                f"non_standard_driver_pool:{pool_bad}",
+                f"secure_boot_mok_machine_config:99-mok-{suffix}",
+                f"mcp_paused:worker-{suffix}",
+                f"mcp_updating:worker-{suffix}",
+                f"upgrade_skip:{node_a}",
+                f"operands_paused:{node_a}",
+            ]
+        )
+        is False
+    )
+
+    # Scoped pods: keep controller + target-node driver/validator/operand; exclude other node & unscheduled.
+    svc = FakeK8SService()
+    svc.seed(
+        NVIDIA_DRIVERS,
+        {
+            "metadata": {"name": pool_bad, "uid": f"u1-{suffix}"},
+            "spec": {"driverType": "gpu", "version": "590.48.01"},
+            "status": {"state": "notReady"},
+        },
+    )
+    svc.seed(
+        NVIDIA_DRIVERS,
+        {
+            "metadata": {"name": pool_ok, "uid": f"u2-{suffix}"},
+            "spec": {"driverType": "gpu", "version": "590.48.01"},
+            "status": {"state": "Ready"},
+        },
+    )
+    svc.seed(
+        PODS,
+        {
+            "metadata": {"name": f"gpu-operator-ctrl-{suffix}"},
+            "spec": {"nodeName": master},
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [{"ready": True, "state": {"running": {}}}],
+            },
+        },
+    )
+    svc.seed(
+        PODS,
+        {
+            "metadata": {"name": f"nvidia-operator-validator-a-{suffix}"},
+            "spec": {"nodeName": node_a},
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [{"ready": True, "state": {"running": {}}}],
+            },
+        },
+    )
+    svc.seed(
+        PODS,
+        {
+            "metadata": {"name": f"nvidia-driver-daemonset-a-{suffix}"},
+            "spec": {"nodeName": node_a},
+            "status": {
+                "phase": "Pending",
+                "containerStatuses": [
+                    {
+                        "ready": False,
+                        "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                    }
+                ],
+            },
+        },
+    )
+    svc.seed(
+        PODS,
+        {
+            "metadata": {"name": f"nvidia-driver-daemonset-b-{suffix}"},
+            "spec": {"nodeName": node_b},
+            "status": {
+                "phase": "Pending",
+                "containerStatuses": [
+                    {
+                        "ready": False,
+                        "state": {"waiting": {"reason": "ImagePullBackOff"}},
+                    }
+                ],
+            },
+        },
+    )
+    svc.seed(
+        PODS,
+        {
+            "metadata": {"name": f"nvidia-dcgm-exporter-unsched-{suffix}"},
+            "spec": {},
+            "status": {"phase": "Pending", "containerStatuses": []},
+        },
+    )
+
+    scoped, _ = collect_health_snapshot(
+        svc, namespace=DEFAULT_GPU_NAMESPACE, node_filter=node_a
+    )
+    assert f"driver_pool_not_ready:{pool_bad}:notReady" in scoped["findings"]
+    assert all(pool_ok not in f for f in scoped["findings"])
+    assert (
+        f"driver_pod_unhealthy:nvidia-driver-daemonset-a-{suffix}:CrashLoopBackOff"
+        in scoped["findings"]
+    )
+    assert all(
+        f"nvidia-driver-daemonset-b-{suffix}" not in f for f in scoped["findings"]
+    )
+    pod_map = {pod["name"]: pod for pod in scoped["pods"]}
+    assert set(pod_map) == {
+        f"gpu-operator-ctrl-{suffix}",
+        f"nvidia-operator-validator-a-{suffix}",
+        f"nvidia-driver-daemonset-a-{suffix}",
+    }
+    assert pod_map[f"gpu-operator-ctrl-{suffix}"]["node_name"] == master
+    assert pod_map[f"nvidia-driver-daemonset-a-{suffix}"]["node_name"] == node_a
+
+    # End-to-end execute() verification: --dry-run, PARTIAL (exit 2), PASS (exit 0),
+    # post-auth BLOCKED (access_proven=False), and malformed findings fail-closed.
+    fake_target: Any = Namespace(
+        kubernetes=None,
+        tested_revision=f"rev-{suffix}",
+        source_file=None,
+        source_kind="env",
+        skill=None,
+    )
+    monkeypatch.setattr(gpu_cli, "resolve_target", lambda *a, **k: fake_target)
+    monkeypatch.setattr(gpu_cli, "bind_sources", lambda target, **k: target)
+    cli = build_parser()
+
+    # 1. --dry-run -> exit 0, DRY_RUN, access_proven=False, filters.node present.
+    dry_args = cli.parse_args(
+        [
+            "health-check",
+            "--dry-run",
+            "--node",
+            node_a,
+            "--namespace",
+            ns_custom,
+            "--json",
+        ]
+    )
+    assert NvidiaGPUOperator(dry_args).execute() == 0
+    dry_doc = json.loads(capsys.readouterr().out)
+    assert dry_doc["status"] == DRY_RUN
+    assert dry_doc["access_proven"] is False
+    assert dry_doc["filters"] == {"namespace": ns_custom, "node": node_a}
+
+    # 2. Unhealthy health-check -> exit 2, PARTIAL, access_proven=True.
+    class _FakeRunner:
+        def __init__(self, fn: Any) -> None:
+            self._fn = fn
+
+        def run(self) -> None:
+            self._fn()
+
+    def _run_unhealthy(action: GPUOperatorAction) -> _FakeRunner:
+        def _do() -> None:
+            action.state.access_evidence = {"kubernetes": {"verified": True}}
+            action.state.health = scoped
+
+        return _FakeRunner(_do)
+
+    monkeypatch.setattr(gpu_cli, "workflow", _run_unhealthy)
+    partial_args = cli.parse_args(
+        ["health-check", "--node", node_a, "--namespace", ns_custom, "--json"]
+    )
+    assert NvidiaGPUOperator(partial_args).execute() == 2
+    partial_doc = json.loads(capsys.readouterr().out)
+    assert partial_doc["status"] == PARTIAL
+    assert partial_doc["access_proven"] is True
+    assert partial_doc["filters"] == {"namespace": ns_custom, "node": node_a}
+
+    # 3. Healthy (informational-only findings) -> exit 0, PASS, access_proven=True, no node filter when '*'.
+    def _run_healthy(action: GPUOperatorAction) -> _FakeRunner:
+        def _do() -> None:
+            action.state.access_evidence = {"kubernetes": {"verified": True}}
+            action.state.health = {
+                "findings": [f"secure_boot_mok_machine_config:99-mok-{suffix}"]
+            }
+
+        return _FakeRunner(_do)
+
+    monkeypatch.setattr(gpu_cli, "workflow", _run_healthy)
+    pass_args = cli.parse_args(["health-check", "--json"])
+    assert NvidiaGPUOperator(pass_args).execute() == 0
+    pass_doc = json.loads(capsys.readouterr().out)
+    assert pass_doc["status"] == PASS
+    assert pass_doc["access_proven"] is True
+    assert pass_doc["filters"] == {"namespace": DEFAULT_GPU_NAMESPACE}
+
+    # 4. Post-auth KubernetesError (403/timeout) -> exit 2, BLOCKED, access_proven=False!
+    def _run_post_auth_failure(action: GPUOperatorAction) -> _FakeRunner:
+        def _do() -> None:
+            action.state.access_evidence = {"kubernetes": {"verified": True}}
+            raise KubernetesError(f"{FINDING_DAEMONSET_UNHEALTHY}forbidden")
+
+        return _FakeRunner(_do)
+
+    monkeypatch.setattr(gpu_cli, "workflow", _run_post_auth_failure)
+    blocked_args = cli.parse_args(["health-check", "--json"])
+    assert NvidiaGPUOperator(blocked_args).execute() == 2
+    blocked_doc = json.loads(capsys.readouterr().out)
+    assert blocked_doc["status"] == BLOCKED
+    assert blocked_doc["access_proven"] is False
+
+    # 5. Malformed findings (non-list string) fails closed -> BLOCKED, access_proven=False.
+    def _run_corrupt_findings(action: GPUOperatorAction) -> _FakeRunner:
+        def _do() -> None:
+            action.state.access_evidence = {"kubernetes": {"verified": True}}
+            action.state.health = {"findings": "not-a-list"}  # type: ignore[dict-item]
+
+        return _FakeRunner(_do)
+
+    monkeypatch.setattr(gpu_cli, "workflow", _run_corrupt_findings)
+    corrupt_args = cli.parse_args(["health-check", "--json"])
+    assert NvidiaGPUOperator(corrupt_args).execute() == 2
+    corrupt_doc = json.loads(capsys.readouterr().out)
+    assert corrupt_doc["status"] == BLOCKED
+    assert corrupt_doc["access_proven"] is False

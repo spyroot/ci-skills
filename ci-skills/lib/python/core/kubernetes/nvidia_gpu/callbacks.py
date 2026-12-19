@@ -38,6 +38,7 @@ class NvidiaHealthCheck(K8SCallback[GPUOperatorAction]):
             self.kubernetes,
             namespace=self.action.namespace,
             node_filter=self.action.node,
+            deadline=self.state.deadline,
         )
         self.state.health = snapshot
         if needs:

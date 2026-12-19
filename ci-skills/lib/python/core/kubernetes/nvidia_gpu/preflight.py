@@ -14,6 +14,7 @@ from lib.python.core.json_types import JSONObject
 from lib.python.core.kubernetes.kubernetes import KubernetesError, KubernetesService
 from lib.python.core.kubernetes.nvidia_gpu.discovery import (
     _list_items,
+    _optional_list,
     _selector_matches,
     list_gpu_node_objects,
 )
@@ -153,26 +154,9 @@ def _get_first_cluster_policy(service: KubernetesService) -> Optional[JSONObject
     :param service: Verified Kubernetes service.
     :returns: First ``ClusterPolicy`` object, or ``None`` when absent.
     :raises KubernetesError: The list call failed or returned unparseable JSON.
-    """
-    result = service.command("get", CLUSTER_POLICIES, "-o", "json")
-    if result.returncode:
-        detail = f"{result.stdout}\n{result.stderr}".casefold()
-        if (
-            "the server doesn't have a resource type" in detail
-            or "not found" in detail
-            or "404" in detail
-        ):
-            return None
-        raise KubernetesError(f"k8s_list_failed:{CLUSTER_POLICIES}")
-    try:
-        document = json.loads(result.stdout) if result.stdout.strip() else {}
-    except json.JSONDecodeError as exc:
-        raise KubernetesError(f"k8s_list_parse_failed:{CLUSTER_POLICIES}") from exc
-    items = document.get("items", []) if isinstance(document, dict) else []
-    for item in items:
-        if isinstance(item, dict):
-            return item
-    return None
+    """  # noqa: DOC502 - Delegates KubernetesError propagation to _optional_list.
+    items = _optional_list(service, CLUSTER_POLICIES)
+    return items[0] if items else None
 
 
 def _label_patch_ops(

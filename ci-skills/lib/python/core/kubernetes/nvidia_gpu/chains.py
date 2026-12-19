@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from lib.python.core.abstract.callbacks import AbstractCallbacks
 from lib.python.core.delivery_state import DeliveryState
-from lib.python.core.kubernetes.kubernetes import DEFAULT_COMMAND_TIMEOUT, K8SAuth
+from lib.python.core.kubernetes.kubernetes import K8SAuth
 from lib.python.core.kubernetes.nvidia_gpu.callbacks import (
     NvidiaHealthCheck,
     NvidiaPauseOperator,
@@ -26,7 +26,7 @@ def health_check_callbacks(
     :returns: Authentication and read-only health check callbacks.
     """
     return [
-        K8SAuth(action.target, min(action.args.timeout, DEFAULT_COMMAND_TIMEOUT)),
+        K8SAuth(action.target, action.args.timeout),
         NvidiaHealthCheck(action),
     ]
 
@@ -40,7 +40,7 @@ def pause_operator_callbacks(
     :returns: Authentication, baseline health read, and pause/resume callbacks.
     """
     return [
-        K8SAuth(action.target, min(action.args.timeout, DEFAULT_COMMAND_TIMEOUT)),
+        K8SAuth(action.target, action.args.timeout),
         NvidiaHealthCheck(action),
         NvidiaPauseOperator(action),
     ]
