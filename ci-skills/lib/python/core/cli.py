@@ -30,6 +30,7 @@ from lib.python.core.catalog import (
     GITLAB_PROFILE_OPTION,
     GITLAB_TARGET_HELP,
     GITLAB_TARGET_OPTION,
+    HELP_VERB_OPTIONS,
     PROJECT_DIR,
     TARGET_FILENAME,
     describe,
@@ -48,7 +49,7 @@ from lib.python.core.logging import add_log_arguments, log_event
 from lib.python.core.portable import write_portable_receipt
 from lib.python.core.project_binding import resolve_target as resolve_project_target
 from lib.python.core.project_binding import resolve_target_file
-from lib.python.core.report import emit
+from lib.python.core.report import emit, render_value
 from lib.python.core.runtime import sanitize
 from lib.python.core.target import (
     GitLabSelection,
@@ -106,13 +107,14 @@ def output_mode(args: argparse.Namespace) -> str:
         return "json"
     if args.yaml:
         return "yaml"
-    if getattr(args, "human", False):
+    if getattr(args, "human", None):
         return "human"
     try:
-        interactive = sys.stdout.isatty()
+        if sys.stdout.isatty():
+            return "human"
     except (AttributeError, ValueError):
-        interactive = False
-    return "human" if interactive else "json"
+        pass
+    return "json"
 
 
 class MachineArgumentParser(TrackedArgumentParser):
@@ -148,7 +150,8 @@ class MachineArgumentParser(TrackedArgumentParser):
     def format_help(self) -> str:
         """Render ordered help from a command contract when one is supplied.
 
-        :returns: Human help, with argparse rendering every accepted option.
+        :returns: Compact JSON help when ``--json`` pairs with ``-h``/``--help`` for
+            supported commands, otherwise human help with argparse rendering accepted options.
         :raises TypeError: If catalogue text, description maps, or examples are malformed.
         :raises KeyError: If a catalogue example lacks its description or command.
         """  # noqa: DOC502 - Catalogue field readers validate the help contract.
@@ -157,7 +160,17 @@ class MachineArgumentParser(TrackedArgumentParser):
             contract = describe(Path(self.prog).name)
         if contract is None:
             return super().format_help()
-        return CommandHelp(contract).render(self)
+        help_view = CommandHelp(contract)
+        if help_view.text("command") not in HELP_VERB_OPTIONS:
+            return help_view.render(self)
+        arguments = self.requested
+        if "--" in arguments:
+            arguments = arguments[: arguments.index("--")]
+        verb = help_view.selected_verb(self, arguments)
+        record = help_view.discovery(self, verb)
+        if "--json" in arguments and ("-h" in arguments or "--help" in arguments):
+            return render_value(record, "json", compact=True, ordered=True)
+        return CommandHelp({**contract, **record}).render(self, verb)
 
     def error(self, message: str) -> NoReturn:
         """Report invalid arguments in the explicitly selected output format.
@@ -318,8 +331,7 @@ def _failure(
             "failure",
             BLOCKED,
             error_class=source,
-            persist=not getattr(args, "dry_run", False)
-            and getattr(args, "apply", True),
+            persist=not getattr(args, "dry_run", None) and getattr(args, "apply", True),
         )
     except OSError:
         # The structured failure must survive an unavailable optional log file.
@@ -470,7 +482,7 @@ def _diagnostic_gate(
     :raises TargetError: If a required authority cannot be selected or verified.
     :raises OSError: If a prerequisite probe cannot read its local configuration.
     """  # noqa: DOC502 - Access and target helpers propagate failures.
-    publication = bool(getattr(args, "publication", False))
+    publication = bool(getattr(args, "publication", None))
     needs_cilium = kind in {ACCESS_CHECK_KIND, "cilium_status"}
     gate = copy_json_object(
         dry_run_access(target, publication=publication, cilium=needs_cilium)
@@ -536,7 +548,7 @@ def _execute_report(
     """  # noqa: DOC502 - Final result writes can still fail at stdout.
     started = time.monotonic()
     script = COMMAND_BY_KIND.get(kind)
-    if getattr(args, "describe", False):
+    if getattr(args, "describe", None):
         if script is None:
             return _failure(args, kind, "arguments", f"no declared contract for {kind}")
         sys.stdout.write(json.dumps(describe(script), indent=2, sort_keys=True) + "\n")

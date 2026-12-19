@@ -1,11 +1,11 @@
 {
-  "captured_at": "2026-12-05T23:11:01.889845+00:00",
+  "captured_at": "2026-12-19T17:04:07.976893+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
   },
   "errors": [],
-  "execution_host": "mac.lan",
+  "execution_host": "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
   "filters": {
     "create_if_absent": true,
     "destination": "spyroot/test-mirror-push",
@@ -15,14 +15,14 @@
   "kind": "gitlab_mirror",
   "mutated": false,
   "operation": "sync",
-  "plan_digest": "5b1abae53f59a2a1d29922abd0fc2a3ccab648cf568ed8ded4405f9aba1da082",
+  "plan_digest": "0b2b07a27c3d8ff677cdeb7a83303e81d07e00b04d9a0e4307810036181ce21d",
   "records": [
     {
       "action": "NO_OP",
       "before": {
         "destination": {
           "host": "github.com",
-          "id": 1485198013,
+          "id": 1503490137,
           "path": "spyroot/test-mirror-push"
         },
         "destination_refs": {
@@ -32,10 +32,10 @@
         "mirror": {
           "auth_method": "password",
           "enabled": true,
-          "id": 79,
+          "id": 80,
           "keep_divergent_refs": true,
           "last_error_present": false,
-          "last_successful_update_at": "2026-12-05T23:09:25.580Z",
+          "last_successful_update_at": "2026-12-19T17:02:22.663Z",
           "only_protected_branches": false,
           "update_status": "finished"
         },
@@ -56,7 +56,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1485198013,
+        "id": 1503490137,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -66,10 +66,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 79,
+        "id": 80,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-05T23:09:25.580Z",
+        "last_successful_update_at": "2026-12-19T17:02:22.663Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -101,12 +101,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "2cf03f161cdcab08014332e59a028f6f212ffe9131efb56eb77979f57c13b31a",
+    "digest": "ea8a2a86222663623d728425d24054230430028262778df23049b51e952afb4f",
     "file_count": 345,
-    "functional_digest": "2f0154d0400bfe0232dc8a0e7f6f77c22e0b7f8409eca931a734a7191f5a0cde",
+    "functional_digest": "316ede2890abddf63b61aec26fddef259c6322567c45f1b23b459191b5004f4f",
     "revision": {
       "source": "installer_record",
-      "value": "67d5928063f7570b5f1c7001b149676ee2ec3879",
+      "value": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6",
       "verified": true
     }
   },
@@ -124,22 +124,22 @@
     "before": {
       "destination": {
         "host": "github.com",
-        "id": 1485198013,
+        "id": 1503490137,
         "path": "spyroot/test-mirror-push"
       },
-      "mirror_id": 79,
+      "mirror_id": 80,
       "source": {
         "host": "gitlab.dcloud.run",
         "id": 261,
         "path": "hott/test-mirror-push"
       }
     },
-    "captured_at": "2026-12-05T23:12:20.219137+00:00",
+    "captured_at": "2026-12-19T17:06:39.426056+00:00",
     "delete": {
       "destination_http_status": 204,
       "mirror_http_status": 204
     },
-    "execution_host": "mac.lan",
+    "execution_host": "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
     "kind": "gitlab_mirror_smoke_cleanup",
     "repeat": {
       "destination_http_status": 404,
@@ -152,9 +152,9 @@
         "path": "hott/test-mirror-push"
       }
     },
-    "skill_digest": "2cf03f161cdcab08014332e59a028f6f212ffe9131efb56eb77979f57c13b31a",
+    "skill_digest": "ea8a2a86222663623d728425d24054230430028262778df23049b51e952afb4f",
     "status": "PASS",
-    "tested_revision": "67d5928063f7570b5f1c7001b149676ee2ec3879"
+    "tested_revision": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6"
   },
   "status": "PASS",
   "summary": {
@@ -163,5 +163,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "67d5928063f7570b5f1c7001b149676ee2ec3879"
+  "tested_revision": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6"
 }
