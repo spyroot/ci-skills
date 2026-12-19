@@ -254,9 +254,12 @@ RECEIPT_SCHEMA_VERSIONS: Final = frozenset(
     {RESULT_SCHEMA_VERSION, ROUTED_RESULT_SCHEMA_VERSION}
 )
 RECEIPT_KIND: Final = "access_check"
+GITLAB_ACCESS_KIND: Final = "gitlab_access"
+REVISION_VALUE_FIELD: Final = "value"
+GIT_SUBPROCESS_TIMEOUT_SECONDS: Final[int] = 30
 GITLAB_RECEIPT_KINDS: Final = frozenset(
     {
-        "gitlab_access",
+        GITLAB_ACCESS_KIND,
         "gitlab_branch_protection",
         "gitlab_milestone",
         "gitlab_issue",
@@ -1166,17 +1169,20 @@ def _mapping(value: JSONValue) -> JSONObject:
     return value if isinstance(value, Mapping) else {}
 
 
-def _load_receipts(directory: Path) -> Mapping[str, JSONObject]:
-    """Load and validate JSON receipt objects from one directory.
+def _load_receipts_with_paths(
+    directory: Path,
+) -> tuple[dict[str, JSONObject], dict[str, Path]]:
+    """Load and validate JSON receipt objects and their resolved paths from one directory.
 
     :param directory: Existing directory containing committed JSON receipts.
-    :returns: Receipt mappings keyed by their file names.
+    :returns: Pair of receipt mappings and resolved file paths, keyed by filename.
     :raises AcceptanceError: If the directory is absent, a file cannot be decoded,
         a receipt root is not an object, or no JSON receipts exist.
     """
     if not directory.is_dir():
         raise AcceptanceError(f"receipt_directory_missing:{directory}")
-    receipts: MutableMapping[str, JSONObject] = {}
+    receipts: dict[str, JSONObject] = {}
+    located: dict[str, Path] = {}
     for path in sorted(directory.glob("*.json")):
         try:
             receipt = response_decoder().decode(path.read_text(encoding="utf-8"))
@@ -1185,9 +1191,47 @@ def _load_receipts(directory: Path) -> Mapping[str, JSONObject]:
         if not isinstance(receipt, dict):
             raise AcceptanceError(f"receipt_invalid_shape:{path.name}")
         receipts[path.name] = receipt
+        located[path.name] = path.resolve()
     if not receipts:
         raise AcceptanceError("receipts_missing")
-    return receipts
+    return receipts, located
+
+
+def _load_receipts(directory: Path) -> Mapping[str, JSONObject]:
+    """Load and validate JSON receipt objects from one directory.
+
+    :param directory: Existing directory containing committed JSON receipts.
+    :returns: Receipt mappings keyed by their file names.
+    :raises AcceptanceError: If the directory is absent, a file cannot be decoded,
+        a receipt root is not an object, or no JSON receipts exist.
+    """  # noqa: DOC502 - Delegates validation errors to _load_receipts_with_paths.
+    return _load_receipts_with_paths(directory)[0]
+
+
+def _load_receipt_dirs_with_paths(
+    paths: Sequence[Path],
+) -> tuple[dict[str, JSONObject], dict[str, Path]]:
+    """Load committed acceptance receipts and resolved paths in one pass.
+
+    :param paths: Declared receipt directories in priority order.
+    :returns: Pair of unique receipt objects and resolved file paths keyed by filename.
+    :raises AcceptanceError: If a declared directory is absent or unreadable, a
+        receipt is malformed, or two directories contain the same receipt name.
+    """
+    receipts: dict[str, JSONObject] = {}
+    located: dict[str, Path] = {}
+    for directory in paths:
+        if not directory.is_dir():
+            raise AcceptanceError(f"receipt_directory_missing:{directory}")
+        loaded, dir_paths = _load_receipts_with_paths(directory)
+        for name, receipt in loaded.items():
+            if name in receipts:
+                raise AcceptanceError(f"receipt_duplicate:{name}")
+            receipts[name] = receipt
+            located[name] = dir_paths[name]
+    if not receipts:
+        raise AcceptanceError("receipts_missing")
+    return receipts, located
 
 
 def _load_receipt_dirs(paths: Sequence[Path]) -> Mapping[str, JSONObject]:
@@ -1197,18 +1241,23 @@ def _load_receipt_dirs(paths: Sequence[Path]) -> Mapping[str, JSONObject]:
     :returns: Mapping of unique file names to parsed receipt objects.
     :raises AcceptanceError: If a declared directory is absent or unreadable, a
         receipt is malformed, or two directories contain the same receipt name.
+    """  # noqa: DOC502 - Delegates validation errors to _load_receipt_dirs_with_paths.
+    return _load_receipt_dirs_with_paths(paths)[0]
+
+
+def _receipt_recorded_revision(receipt: JSONObject) -> Optional[str]:
+    """Extract the recorded source revision from a receipt mapping.
+
+    :param receipt: Parsed receipt object.
+    :returns: Recorded source revision string, or None when absent.
     """
-    receipts: MutableMapping[str, JSONObject] = {}
-    for directory in paths:
-        if not directory.is_dir():
-            raise AcceptanceError(f"receipt_directory_missing:{directory}")
-        for name, receipt in _load_receipts(directory).items():
-            if name in receipts:
-                raise AcceptanceError(f"receipt_duplicate:{name}")
-            receipts[name] = receipt
-    if not receipts:
-        raise AcceptanceError("receipts_missing")
-    return receipts
+    revision = receipt.get(TESTED_REVISION_FIELD)
+    if receipt.get(KIND_FIELD) == GITLAB_ACCESS_KIND and revision is None:
+        # Access receipts carry the same verified source under skill.revision.
+        revision = _mapping(_mapping(receipt.get(SKILL_FIELD)).get(REVISION_FIELD)).get(
+            REVISION_VALUE_FIELD
+        )
+    return revision if isinstance(revision, str) else None
 
 
 def _check_source_revision(receipt: JSONObject) -> Sequence[str]:
@@ -1219,15 +1268,12 @@ def _check_source_revision(receipt: JSONObject) -> Sequence[str]:
     """
     skill = _mapping(receipt.get(SKILL_FIELD))
     source = _mapping(skill.get(REVISION_FIELD))
-    revision = receipt.get(TESTED_REVISION_FIELD)
-    if receipt.get(KIND_FIELD) == "gitlab_access" and revision is None:
-        # Access receipts carry the same verified source under skill.revision.
-        revision = source.get("value")
+    revision = _receipt_recorded_revision(receipt)
     if (
-        not isinstance(revision, str)
+        revision is None
         or re.fullmatch(r"[0-9a-f]{40}", revision) is None
         or source.get("verified") is not True
-        or source.get("value") != revision
+        or source.get(REVISION_VALUE_FIELD) != revision
     ):
         return ["candidate_revision_unverified"]
     return []
@@ -1254,6 +1300,126 @@ def check_candidate_identity(receipt: JSONObject, skill_root: Path) -> Sequence[
     return []
 
 
+def _committed_receipt_matches(
+    repo_root: Path,
+    commit: str,
+    rel_path: str,
+    expected_receipt: JSONObject,
+    expected_revision: str,
+    expected_functional_digest: str,
+) -> bool:
+    """Verify the git blob at ``commit:rel_path`` matches ``expected_receipt`` verbatim.
+
+    :param repo_root: Resolved git repository root directory.
+    :param commit: Candidate commit SHA in git history.
+    :param rel_path: Repo-relative POSIX path to the receipt file.
+    :param expected_receipt: Exact decoded receipt under evaluation.
+    :param expected_revision: Pre-squash revision claimed by the receipt.
+    :param expected_functional_digest: Functional digest claimed by the receipt.
+    :returns: True when the committed blob is valid and equals ``expected_receipt``.
+    """
+    try:
+        blob = subprocess.run(
+            [GIT_EXECUTABLE, "-C", str(repo_root), "show", f"{commit}:{rel_path}"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=GIT_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+        if blob.returncode:
+            return False
+        committed = response_decoder().decode(blob.stdout)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return False
+    if not isinstance(committed, dict):
+        return False
+    if _check_source_revision(committed):
+        return False
+    if _receipt_recorded_revision(committed) != expected_revision:
+        return False
+    committed_digest = _mapping(committed.get(SKILL_FIELD)).get(FUNCTIONAL_DIGEST_KEY)
+    if committed_digest != expected_functional_digest:
+        return False
+    return committed == expected_receipt
+
+
+def _squash_commit_for_receipt(
+    skill_root: Path,
+    receipt_path: Path,
+    expected_receipt: JSONObject,
+    expected_revision: str,
+    expected_functional_digest: str,
+    *,
+    hint_commit: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve the squash-merge commit that landed ``receipt_path`` into git history.
+
+    When GitHub squash-merges a PR, the pre-squash ``tested_revision`` recorded
+    inside the receipt is dropped from reachable history while the squash commit
+    retains both the identical ``ci-skills`` tree and the exact receipt file.
+    Fail closed unless the committed receipt equals ``expected_receipt`` verbatim
+    and carries verified source provenance matching ``expected_revision`` and
+    ``expected_functional_digest``.
+
+    :param skill_root: Current repository's installable skill directory.
+    :param receipt_path: Filesystem path to the receipt being verified.
+    :param expected_receipt: Exact decoded receipt under evaluation.
+    :param expected_revision: Pre-squash revision claimed by the receipt.
+    :param expected_functional_digest: Functional digest claimed by the receipt.
+    :param hint_commit: Optional verified squash commit from a sibling receipt,
+        checked via an O(1) ``git show`` before walking ``git log``.
+    :returns: Reachable commit SHA that landed the receipt, or None on mismatch.
+    """
+    try:
+        repo_root = skill_root.parent.resolve()
+        rel_path = receipt_path.resolve().relative_to(repo_root).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if hint_commit is not None and _committed_receipt_matches(
+        repo_root,
+        hint_commit,
+        rel_path,
+        expected_receipt,
+        expected_revision,
+        expected_functional_digest,
+    ):
+        return hint_commit
+    try:
+        log = subprocess.run(
+            [
+                GIT_EXECUTABLE,
+                "-C",
+                str(repo_root),
+                "log",
+                "-n1",
+                "--format=%H",
+                "--",
+                rel_path,
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=GIT_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+        if log.returncode:
+            return None
+        commit = log.stdout.strip()
+        if not commit:
+            return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not _committed_receipt_matches(
+        repo_root,
+        commit,
+        rel_path,
+        expected_receipt,
+        expected_revision,
+        expected_functional_digest,
+    ):
+        return None
+    return commit
+
+
 def _extract_source_snapshot(
     skill_root: Path, revision: str, destination: Path
 ) -> bool:
@@ -1270,7 +1436,7 @@ def _extract_source_snapshot(
             ],
             capture_output=True,
             check=False,
-            timeout=30,
+            timeout=GIT_SUBPROCESS_TIMEOUT_SECONDS,
         )
         if archive.returncode:
             return False
@@ -2389,6 +2555,8 @@ class AcceptanceReview:
         skill_root: Path,
         now: datetime,
         max_age_days: int,
+        *,
+        receipt_paths: Optional[Mapping[str, Path]] = None,
     ) -> None:
         """Retain receipt views and initialize candidate-bound evaluation state.
 
@@ -2397,6 +2565,8 @@ class AcceptanceReview:
         :param skill_root: Candidate skill tree whose current bytes are fingerprinted.
         :param now: Timezone-aware reference time for receipt freshness.
         :param max_age_days: Declared maximum receipt age in whole days.
+        :param receipt_paths: Optional mapping of receipt filenames to on-disk
+            paths for verifying squash-merged carry-forward sources.
         :raises ImportError: If shared provenance code cannot be loaded.
         :raises OSError: If a candidate skill source file cannot be read.
         :raises ValueError: If the candidate source tree cannot be fingerprinted.
@@ -2405,6 +2575,9 @@ class AcceptanceReview:
 
         self.setup = setup
         self.receipts = receipts
+        self.receipt_paths: Mapping[str, Path] = (
+            dict(receipt_paths) if receipt_paths is not None else {}
+        )
         self.skill_root = skill_root
         self.now = now
         self.max_age_days = max_age_days
@@ -2422,6 +2595,10 @@ class AcceptanceReview:
         self._snapshot_root_dirs: dict[str, Optional[Path]] = {}
         self._snapshot_func_digests: dict[str, Optional[str]] = {}
         self._snapshot_cap_digests: dict[tuple[str, str], Optional[str]] = {}
+        self._resolved_sources: dict[
+            tuple[str, int, str, str], tuple[Optional[str], Optional[str]]
+        ] = {}
+        self._squash_commit_hints: dict[tuple[str, str], str] = {}
         self._snapshot_tmpdir = TemporaryDirectory(
             prefix="ci-skills-acceptance-snapshots-"
         )
@@ -2508,6 +2685,64 @@ class AcceptanceReview:
         self._snapshot_cap_digests[key] = digest
         return digest
 
+    def _resolve_source_revision(
+        self,
+        name: str,
+        receipt: JSONObject,
+        revision: str,
+        expected_functional_digest: str,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Resolve ``revision`` or the squash-merge commit that landed ``name``.
+
+        When ``revision`` is directly reachable in git history, its exact
+        ``functional_digest`` is returned without fallback (so a tampered
+        receipt against an existing commit still triggers
+        ``recorded_functional_digest_mismatch``). Only when ``revision`` is
+        unreachable (for example, dropped after a GitHub squash-merge) is the
+        commit that last landed ``self.receipt_paths[name]`` checked, requiring
+        the committed receipt to equal ``receipt`` verbatim and the commit's
+        ``ci-skills`` tree to produce the identical ``expected_functional_digest``.
+
+        :param name: Receipt filename under evaluation.
+        :param receipt: Parsed receipt object under evaluation.
+        :param revision: Verified forty-character ``tested_revision`` from the receipt.
+        :param expected_functional_digest: SHA-256 ``functional_digest`` claimed by the receipt.
+        :returns: Pair of ``(resolved_revision, functional_digest)``, or ``(None, None)``
+            if neither ``revision`` nor a verified squash-merge commit matches.
+        """
+        cache_key = (name, id(receipt), revision, expected_functional_digest)
+        if cache_key in self._resolved_sources:
+            return self._resolved_sources[cache_key]
+        direct = self._source_functional_digest(revision)
+        if direct is not None:
+            resolved: tuple[Optional[str], Optional[str]] = (revision, direct)
+            self._resolved_sources[cache_key] = resolved
+            return resolved
+        receipt_path = self.receipt_paths.get(name)
+        if receipt_path is None:
+            self._resolved_sources[cache_key] = (None, None)
+            return None, None
+        hint_key = (revision, expected_functional_digest)
+        squash_rev = _squash_commit_for_receipt(
+            self.skill_root,
+            receipt_path,
+            receipt,
+            revision,
+            expected_functional_digest,
+            hint_commit=self._squash_commit_hints.get(hint_key),
+        )
+        if squash_rev is None:
+            self._resolved_sources[cache_key] = (None, None)
+            return None, None
+        squash_digest = self._source_functional_digest(squash_rev)
+        if squash_digest != expected_functional_digest:
+            self._resolved_sources[cache_key] = (None, None)
+            return None, None
+        self._squash_commit_hints[hint_key] = squash_rev
+        resolved = (squash_rev, squash_digest)
+        self._resolved_sources[cache_key] = resolved
+        return resolved
+
     def resolve_receipt_digest(
         self, name: str, receipt: JSONObject
     ) -> tuple[str, list[str]]:
@@ -2517,10 +2752,12 @@ class AcceptanceReview:
         ``functional_digest``, that digest is returned directly. When they differ,
         carry-forward succeeds only if the receipt's source revision is verified,
         its ``kind`` maps to a known capability, ``receipt.skill.functional_digest``
-        matches ``functional_digest(R)`` from git history, and
+        matches ``functional_digest(R)`` from git history (either at ``R`` itself
+        or at the verified squash-merge commit that landed the receipt with the
+        identical functional digest), and
         ``capability_digest(HEAD, C) == capability_digest(R, C)``. Otherwise the
-        current candidate's ``functional_digest`` is returned alongside any specific
-        carry-forward failure tokens so callers also preserve
+        current candidate's ``functional_digest`` is returned alongside any
+        specific carry-forward failure tokens so callers also preserve
         ``<name>:functional_digest_mismatch``.
 
         :param name: Receipt file name prefixed to each reported problem.
@@ -2528,22 +2765,24 @@ class AcceptanceReview:
         :returns: Expected digest for ``_check_common`` and carry-forward problems.
         """
         reported = _mapping(receipt.get(SKILL_FIELD)).get(FUNCTIONAL_DIGEST_KEY)
-        if not reported or reported == self.functional_digest:
+        if (
+            not isinstance(reported, str)
+            or not reported
+            or reported == self.functional_digest
+        ):
             return self.functional_digest, []
         if _check_source_revision(receipt):
             return self.functional_digest, []
-        revision = receipt.get(TESTED_REVISION_FIELD)
-        if receipt.get(KIND_FIELD) == "gitlab_access" and revision is None:
-            revision = _mapping(
-                _mapping(receipt.get(SKILL_FIELD)).get(REVISION_FIELD)
-            ).get("value")
-        if not isinstance(revision, str):
+        revision = _receipt_recorded_revision(receipt)
+        if revision is None:
             return self.functional_digest, []
         capability = _receipt_capability(receipt)
         if capability is None:
             return self.functional_digest, [f"{name}:capability_unknown"]
-        original_functional = self._source_functional_digest(revision)
-        if original_functional is None:
+        source_revision, original_functional = self._resolve_source_revision(
+            name, receipt, revision, reported
+        )
+        if source_revision is None or original_functional is None:
             return self.functional_digest, [f"{name}:carry_forward_source_unavailable"]
         if reported != original_functional:
             return self.functional_digest, [
@@ -2553,10 +2792,10 @@ class AcceptanceReview:
             head_cap = self._head_capability_digest(capability)
         except (AcceptanceError, OSError, ValueError):
             return self.functional_digest, [f"{name}:capability_digest_mismatch"]
-        orig_cap = self._source_capability_digest(revision, capability)
+        orig_cap = self._source_capability_digest(source_revision, capability)
         if orig_cap is None or head_cap != orig_cap:
             return self.functional_digest, [f"{name}:capability_digest_mismatch"]
-        return str(reported), []
+        return reported, []
 
     def setup_receipts(self) -> None:
         """Require the full live access receipt and retain each GitLab access context.
@@ -3419,6 +3658,7 @@ def evaluate(
     max_age_days: int,
     aggregate: bool = True,
     required_operations: Optional[Sequence[OperationKey]] = None,
+    receipt_paths: Optional[Mapping[str, Path]] = None,
 ) -> AcceptanceResult:
     """Compare action receipts with the initial authenticated runtime setup.
 
@@ -3430,6 +3670,9 @@ def evaluate(
     :param aggregate: Require the full operation set in addition to policy coverage.
     :param required_operations: Policy keys required in either mode; None preserves
         legacy programmatic evaluation without policy. The CLI always supplies them.
+    :param receipt_paths: Optional on-disk paths for each receipt filename, used
+        to resolve squash-merged commits when a pre-squash ``tested_revision``
+        is no longer directly reachable in git history.
     :returns: Acceptance status, accepted receipts, and stable problem reasons.
     :raises ImportError: If the shared provenance module cannot be loaded.
     :raises OSError: If a candidate source file cannot be read for its digest.
@@ -3442,6 +3685,7 @@ def evaluate(
         skill_root,
         now if now is not None else datetime.now(UTC),
         max_age_days,
+        receipt_paths=receipt_paths,
     )
     try:
         if aggregate:
@@ -3555,7 +3799,7 @@ def main() -> int:
             if args.receipts
             else [root / directory for directory in policy["receipt_directories"]]
         )
-        receipts = _load_receipt_dirs(receipts_paths)
+        receipts, located_paths = _load_receipt_dirs_with_paths(receipts_paths)
         setup = {
             name: receipt
             for name, receipt in receipts.items()
@@ -3581,6 +3825,7 @@ def main() -> int:
                 max_age_days=policy["max_receipt_age_days"],
                 aggregate=args.aggregate,
                 required_operations=policy["required_operations"],
+                receipt_paths=located_paths,
             )
     except (AcceptanceError, OSError, ValueError, TypeError) as exc:
         data = {
