@@ -25,18 +25,22 @@ from pathlib import Path
 from typing import Final, Optional
 
 TOOLS: Final = Path(__file__).resolve().parent
-# The skill's one library locator puts `lib.python` on the path; this tool's
-# own library is the maintenance package next to it.
-runpy.run_path(str(TOOLS.parent / "ci-skills" / "bin" / "_bootstrap.py"))
+# This tool's own library is the maintenance package next to it; the skill's
+# one library locator then puts `lib.python` on the path.
 sys.path.insert(0, str(TOOLS))
+from skillkit.layout import bootstrap_path
+
+runpy.run_path(str(bootstrap_path(TOOLS)))
 
 from lib.python.core.read_tools import ReadExit
-from lib.python.sys.status import BLOCKED, PASS
+from lib.python.sys.status import BLOCKED
+from skillkit.endpoint_gate import Verdict
 from skillkit.schema import check, summary
 
 EPILOG: Final = (
-    "Output: a terminal summary, or the full schema_check record with --json "
-    "or --yaml (same data). Exit: 0 every record passes; 65 a record or "
+    "Audience: agent and human. Output: a terminal summary, or the full "
+    "schema_check record with --json or --yaml (same data), each list cut "
+    "to a bound with its true count kept. Exit: 0 every record passes; 65 a record or "
     "schema is invalid; 69 the root cannot be read. "
     "Example: check_schemas.py --root . --json"
 )
@@ -79,12 +83,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.yaml:
         import yaml
 
-        print(yaml.safe_dump(data, sort_keys=True), end="")
+        # Round-trip through JSON so enum members dump as their plain text.
+        print(yaml.safe_dump(json.loads(json.dumps(data)), sort_keys=True), end="")
     else:
         print("\n".join(summary(data)))
     # CI07-SCHEMA, Validation, At runtime: "An invalid record exits 65 (invalid
     # data; CI02-CLI's table, under D-EXIT)"; D-EXIT itself is still open.
-    return ReadExit.SUCCESS if data["status"] == PASS else ReadExit.DATA
+    return ReadExit.SUCCESS if data["status"] == Verdict.PASS else ReadExit.DATA
 
 
 if __name__ == "__main__":

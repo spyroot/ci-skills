@@ -33,6 +33,7 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
@@ -42,7 +43,9 @@ from typing import TYPE_CHECKING, Final, NotRequired, Optional, TypedDict
 
 from lib.python.core.cli_api import response_decoder
 from lib.python.core.json_types import JSONObject, JSONValue
-from lib.python.sys.status import PASS
+
+from skillkit.endpoint_gate import Verdict
+from skillkit.layout import SKILL_DIRECTORY
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
@@ -51,11 +54,9 @@ if TYPE_CHECKING:
 
 SCHEMA_VERSION: Final = "1.0"
 REPORT_KIND: Final = "schema_check"
-FAIL: Final = "FAIL"
 METASCHEMA: Final = "https://json-schema.org/draft/2020-12/schema"
 SCHEMA_SUFFIX: Final = ".schema.json"
 RECORD_PATTERN: Final = "*.json"
-SKILL_DIRECTORY: Final = "ci-skills"
 ROOT_SCHEMA_TREE: Final = "schemas"
 INSTALLED_SCHEMA_TREE: Final = f"{SKILL_DIRECTORY}/schemas"
 SCHEMA_TREES: Final = (ROOT_SCHEMA_TREE, INSTALLED_SCHEMA_TREE)
@@ -64,6 +65,8 @@ MANIFEST_SCHEMA: Final = f"{ROOT_SCHEMA_TREE}/skill-manifest.schema.json"
 DOCUMENT_ROOT_PATH: Final = "$"
 # Bounded output: one broken record cannot flood an agent's context.
 MAX_FAILURES_PER_RECORD: Final = 20
+# Bounded output: each list prints at most this many entries; counts stay true.
+MAX_LISTED_ENTRIES: Final = 50
 # CI07-SCHEMA, Validation, Gate: the receipts whose results the check validates.
 RECEIPTS_DIRECTORY: Final = "tests/acceptance/receipts"
 GIT_LIST_FAILED: Final = "cannot list committed files"
@@ -87,12 +90,17 @@ class Pairing(StrEnum):
     .. attribute :: RESULT
 
         A result whose kind and operation name a manifest `result_schema`.
+
+    .. attribute :: KIND
+
+        A receipt without a result pairing, checked against its kind's file.
     """
 
     METASCHEMA = "metaschema"
     MANIFEST = "manifest"
     DOCUMENT = "document_schema"
     RESULT = "result_schema"
+    KIND = "kind_schema"
 
 
 class Rule(StrEnum):
@@ -119,6 +127,10 @@ class Rule(StrEnum):
     .. attribute :: TRUNCATED
 
         More failures exist for this record than the output bound allows.
+
+    .. attribute :: RECORD_MISSING
+
+        A record the check requires, the skill manifest, is not committed.
     """
 
     UNPARSABLE = "json_parse"
@@ -126,6 +138,7 @@ class Rule(StrEnum):
     SCHEMA_UNUSABLE = "schema_unusable"
     KIND_UNKNOWN = "kind_unknown"
     TRUNCATED = "failures_truncated"
+    RECORD_MISSING = "record_missing"
 
 
 class Validated(TypedDict):
@@ -206,6 +219,36 @@ class Unpaired(TypedDict):
     kind: str
 
 
+class Counts(TypedDict):
+    """True totals of each list, before the output bound.
+
+    .. attribute :: validated
+        :type: int
+
+        Records checked, with their schema.
+
+    .. attribute :: failures
+        :type: int
+
+        Failing locations.
+
+    .. attribute :: unpaired
+        :type: int
+
+        Records no stated rule pairs.
+
+    .. attribute :: inventory
+        :type: int
+
+        Results listed outside the receipts directory.
+    """
+
+    validated: int
+    failures: int
+    unpaired: int
+    inventory: int
+
+
 class SchemaCheck(TypedDict):
     """The `schema_check` result printed by `tools/check_schemas.py`.
 
@@ -220,9 +263,19 @@ class SchemaCheck(TypedDict):
         Always `schema_check`.
 
     .. attribute :: status
-        :type: str
+        :type: Verdict
 
         `PASS` without failures, otherwise `FAIL`.
+
+    .. attribute :: counts
+        :type: Counts
+
+        True length of each list below, before the output bound.
+
+    .. attribute :: truncated
+        :type: list[str]
+
+        Names of the lists cut to `MAX_LISTED_ENTRIES` entries.
 
     .. attribute :: validated
         :type: list[Validated]
@@ -247,7 +300,9 @@ class SchemaCheck(TypedDict):
 
     schema_version: str
     kind: str
-    status: str
+    status: Verdict
+    counts: Counts
+    truncated: list[str]
     validated: list[Validated]
     failures: list[Failure]
     unpaired: list[Unpaired]
@@ -255,7 +310,23 @@ class SchemaCheck(TypedDict):
 
 
 class SchemaUnusable(ValueError):
-    """A schema cannot be read or compiled into a validator."""
+    """A schema cannot be read or compiled into a validator.
+
+    :param schema: Root-relative path of the schema at fault.
+
+    .. attribute :: schema
+        :type: str
+
+        Root-relative path of the schema at fault.
+    """
+
+    def __init__(self, schema: str) -> None:
+        """Name the schema at fault.
+
+        :param schema: Root-relative path of the schema at fault.
+        """
+        super().__init__(schema)
+        self.schema = schema
 
 
 @dataclass(frozen=True)
@@ -310,11 +381,17 @@ class SchemaStore:
         :type: MutableMapping[str, Draft202012Validator]
 
         Compiled validators keyed by root-relative schema path.
+
+    .. attribute :: broken
+        :type: MutableMapping[str, str]
+
+        Trees that failed to load, keyed by tree, valued by the schema at fault.
     """
 
     root: Path
     registries: MutableMapping[str, Registry] = field(default_factory=dict)
     validators: MutableMapping[str, Draft202012Validator] = field(default_factory=dict)
+    broken: MutableMapping[str, str] = field(default_factory=dict)
 
     def validator(self, schema: str) -> Draft202012Validator:
         """Compile, once, the validator of one root-relative schema path.
@@ -347,25 +424,43 @@ class SchemaStore:
 
         :param tree: Root-relative schema tree.
         :returns: Registry keyed by each schema's `$id`.
-        :raises SchemaUnusable: If a schema in the tree lacks `$id` or cannot load.
+        :raises SchemaUnusable: If a schema in the tree lacks `$id` or cannot
+            load; a failed tree is remembered and refused again without loading.
         """
+        if tree in self.broken:
+            raise SchemaUnusable(self.broken[tree])
         if tree not in self.registries:
-            from referencing import Registry, Resource
-            from referencing.exceptions import CannotDetermineSpecification
-
-            resources = []
-            for schema in schema_files(self.root, (tree,)):
-                document = load_schema(self.root, schema)
-                identifier = document.get("$id")
-                if not isinstance(identifier, str):
-                    raise SchemaUnusable(schema)
-                try:
-                    resource = Resource.from_contents(document)
-                except CannotDetermineSpecification as exc:
-                    raise SchemaUnusable(schema) from exc
-                resources.append((identifier, resource))
-            self.registries[tree] = Registry().with_resources(resources)
+            try:
+                self.registries[tree] = tree_registry(self.root, tree)
+            except SchemaUnusable as exc:
+                self.broken[tree] = exc.schema
+                raise
         return self.registries[tree]
+
+
+def tree_registry(root: Path, tree: str) -> Registry:
+    """Load every committed schema of one tree into one registry.
+
+    :param root: Repository root.
+    :param tree: Root-relative schema tree.
+    :returns: Registry keyed by each schema's `$id`.
+    :raises SchemaUnusable: If a schema in the tree lacks `$id` or cannot load.
+    """
+    from referencing import Registry, Resource
+    from referencing.exceptions import CannotDetermineSpecification
+
+    resources = []
+    for schema in schema_files(root, (tree,)):
+        document = load_schema(root, schema)
+        identifier = document.get("$id")
+        if not isinstance(identifier, str):
+            raise SchemaUnusable(schema)
+        try:
+            resource = Resource.from_contents(document)
+        except CannotDetermineSpecification as exc:
+            raise SchemaUnusable(schema) from exc
+        resources.append((identifier, resource))
+    return Registry().with_resources(resources)
 
 
 def committed_files(root: Path, pattern: str = RECORD_PATTERN) -> list[str]:
@@ -385,7 +480,7 @@ def committed_files(root: Path, pattern: str = RECORD_PATTERN) -> list[str]:
         )
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(GIT_LIST_FAILED) from exc
-    paths = (raw.decode() for raw in result.stdout.split(b"\0") if raw)
+    paths = (os.fsdecode(raw) for raw in result.stdout.split(b"\0") if raw)
     return sorted(path for path in paths if (root / path).is_file())
 
 
@@ -504,7 +599,11 @@ def check_metaschema(root: Path, schema: str) -> list[Failure]:
         document = load_schema(root, schema)
     except SchemaUnusable:
         return [failure(schema, METASCHEMA, Rule.UNPARSABLE)]
-    meta = Draft202012Validator(Draft202012Validator.META_SCHEMA)
+    # The same format checks `check_schema` applies, such as a valid regex.
+    meta = Draft202012Validator(
+        Draft202012Validator.META_SCHEMA,
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
     return failures_of(schema, METASCHEMA, meta.iter_errors(document))
 
 
@@ -520,8 +619,9 @@ def validate_record(store: SchemaStore, record: Record, schema: str) -> list[Fai
         return [failure(record.path, schema, Rule.SCHEMA_MISSING)]
     try:
         validator = store.validator(schema)
-    except SchemaUnusable:
-        return [failure(record.path, schema, Rule.SCHEMA_UNUSABLE)]
+    except SchemaUnusable as exc:
+        # Name the schema at fault, which may be another schema of its tree.
+        return [failure(record.path, exc.schema, Rule.SCHEMA_UNUSABLE)]
     from referencing.exceptions import Unresolvable
 
     try:
@@ -561,12 +661,24 @@ def validate_kind(store: SchemaStore, record: Record) -> list[Failure]:
     :param record: Parsed committed record.
     :returns: Failures; a record whose kind has no schema file is refused.
     """
-    kind = record_kind(record)
+    return check_by_kind(store, record)[1]
+
+
+def check_by_kind(
+    store: SchemaStore, record: Record
+) -> tuple[list[Validated], list[Failure]]:
+    """Check a record against its kind's file, naming what was checked.
+
+    :param store: Schemas of the record's root.
+    :param record: Parsed committed record.
+    :returns: The validated entry, if a schema exists, and the failures.
+    """
     try:
-        schema = schema_for_kind(store.root, kind)
+        schema = schema_for_kind(store.root, record_kind(record))
     except LookupError:
-        return [failure(record.path, "", Rule.KIND_UNKNOWN)]
-    return validate_record(store, record, schema)
+        return [], [failure(record.path, "", Rule.KIND_UNKNOWN)]
+    entry = validated_entry(record, schema, Pairing.KIND)
+    return [entry], validate_record(store, record, schema)
 
 
 def record_kind(record: Record) -> Optional[str]:
@@ -680,12 +792,14 @@ def check(root: Path) -> SchemaCheck:
     failures: list[Failure] = []
     unpaired: list[Unpaired] = []
     inventory: list[Validated] = []
-    for schema in schema_files(root):
+    schemas = schema_files(root)
+    for schema in schemas:
         validated.append(
             {"file": schema, "schema": METASCHEMA, "pairing": Pairing.METASCHEMA.value}
         )
         failures.extend(check_metaschema(root, schema))
     committed = committed_files(root)
+    failures.extend(manifest_presence(committed, schemas))
     manifest = read_record(root, MANIFEST) if MANIFEST in committed else None
     results = result_schemas(manifest.value if manifest else None)
     for path in committed:
@@ -704,9 +818,43 @@ def check(root: Path) -> SchemaCheck:
             else:
                 inventory.append(entry)
         kind = record_kind(record)
-        if not paired and kind is not None:
+        if is_receipt(path) and Pairing.RESULT not in {item[1] for item in paired}:
+            # CI07-SCHEMA, Gate: each receipt validates, by its kind's file
+            # when no manifest verb pairs it.
+            entries, found = check_by_kind(store, record)
+            validated.extend(entries)
+            failures.extend(found)
+        elif not paired and kind is not None:
             unpaired.append({"file": path, "kind": kind})
     return result(validated, failures, unpaired, inventory)
+
+
+def manifest_presence(
+    committed: Sequence[str], schemas: Sequence[str]
+) -> list[Failure]:
+    """Refuse a root whose skill manifest or manifest schema is not committed.
+
+    Without both, no receipt can pair with its result schema.
+
+    :param committed: Committed record paths of the root.
+    :param schemas: Committed schema paths of the root.
+    :returns: One failure per missing file.
+    """
+    found: list[Failure] = []
+    if MANIFEST not in committed:
+        found.append(failure(MANIFEST, MANIFEST_SCHEMA, Rule.RECORD_MISSING))
+    if MANIFEST_SCHEMA not in schemas:
+        found.append(failure(MANIFEST, MANIFEST_SCHEMA, Rule.SCHEMA_MISSING))
+    return found
+
+
+def is_receipt(path: str) -> bool:
+    """Tell whether a record sits under the receipts directory.
+
+    :param path: Root-relative path of the record.
+    :returns: True under `RECEIPTS_DIRECTORY`.
+    """
+    return PurePosixPath(path).is_relative_to(RECEIPTS_DIRECTORY)
 
 
 def counts_toward_status(path: str, pairing: Pairing) -> bool:
@@ -716,9 +864,7 @@ def counts_toward_status(path: str, pairing: Pairing) -> bool:
     :param pairing: Rule that paired it.
     :returns: False for a result paired outside the receipts directory.
     """
-    if pairing != Pairing.RESULT:
-        return True
-    return PurePosixPath(path).is_relative_to(RECEIPTS_DIRECTORY)
+    return pairing != Pairing.RESULT or is_receipt(path)
 
 
 def result(
@@ -733,16 +879,26 @@ def result(
     :param failures: Every failing location.
     :param unpaired: Records no stated rule pairs.
     :param inventory: Results paired outside the receipts directory.
-    :returns: The result with its status.
+    :returns: The result with its status, true counts and bounded lists.
     """
+    counts: Counts = {
+        "validated": len(validated),
+        "failures": len(failures),
+        "unpaired": len(unpaired),
+        "inventory": len(inventory),
+    }
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": REPORT_KIND,
-        "status": FAIL if failures else PASS,
-        "validated": list(validated),
-        "failures": list(failures),
-        "unpaired": list(unpaired),
-        "inventory": list(inventory),
+        "status": Verdict.FAIL if failures else Verdict.PASS,
+        "counts": counts,
+        "truncated": [
+            name for name, total in counts.items() if total > MAX_LISTED_ENTRIES
+        ],
+        "validated": list(validated[:MAX_LISTED_ENTRIES]),
+        "failures": list(failures[:MAX_LISTED_ENTRIES]),
+        "unpaired": list(unpaired[:MAX_LISTED_ENTRIES]),
+        "inventory": list(inventory[:MAX_LISTED_ENTRIES]),
     }
 
 
@@ -750,13 +906,18 @@ def summary(data: SchemaCheck) -> list[str]:
     """Render a short terminal summary of one result.
 
     :param data: The `schema_check` result.
-    :returns: Lines: the status and counts, then one line per failure.
+    :returns: Lines: the status and true counts, the cut lists, then one
+        line per listed failure.
     """
+    totals = data["counts"]
     counts = (
-        f"{len(data['validated'])} validated, {len(data['failures'])} failures, "
-        f"{len(data['unpaired'])} unpaired, {len(data['inventory'])} inventory"
+        f"{totals['validated']} validated, {totals['failures']} failures, "
+        f"{totals['unpaired']} unpaired, {totals['inventory']} inventory"
     )
     lines = [f"Schema check: {data['status']} ({counts})"]
+    if data["truncated"]:
+        cut = ", ".join(data["truncated"])
+        lines.append(f"  listed at most {MAX_LISTED_ENTRIES} each of: {cut}")
     lines.extend(
         f"  {item['file']} {item['path']} {item['rule']}" for item in data["failures"]
     )

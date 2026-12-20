@@ -13,6 +13,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from importlib import import_module
@@ -247,7 +248,7 @@ def test_metaschema_failure_names_file_path_and_rule(tmp_path: Path) -> None:
 
     data = SCHEMA.check(root)
 
-    assert data["status"] == SCHEMA.FAIL
+    assert data["status"] == SCHEMA.Verdict.FAIL
     assert {
         "file": broken,
         "schema": SCHEMA.METASCHEMA,
@@ -285,6 +286,8 @@ def test_tool_output_satisfies_its_own_schema(tmp_path: Path, check_root: Path) 
         "schema_version",
         "kind",
         "status",
+        "counts",
+        "truncated",
         "validated",
         "failures",
         "unpaired",
@@ -303,7 +306,7 @@ def test_schema_check_refuses_each_missing_required_field(
         {
             "file": "candidate.json",
             "schema": CHECK_SCHEMA,
-            "path": "$",
+            "path": SCHEMA.DOCUMENT_ROOT_PATH,
             "rule": "required",
         }
     ]
@@ -317,7 +320,7 @@ def test_schema_check_refuses_an_unknown_field(check_root: Path) -> None:
         {
             "file": "candidate.json",
             "schema": CHECK_SCHEMA,
-            "path": "$",
+            "path": SCHEMA.DOCUMENT_ROOT_PATH,
             "rule": "additionalProperties",
         }
     ]
@@ -345,7 +348,7 @@ def test_record_whose_kind_has_no_schema_file_is_refused(check_root: Path) -> No
     record = SCHEMA.Record("x.json", {"kind": "no_such_kind_for_test"})
 
     assert SCHEMA.validate_kind(store, record) == [
-        {"file": "x.json", "schema": "", "path": "$", "rule": SCHEMA.Rule.KIND_UNKNOWN}
+        SCHEMA.failure("x.json", "", SCHEMA.Rule.KIND_UNKNOWN)
     ]
 
 
@@ -358,7 +361,9 @@ def test_record_kind_loads_its_named_schema(check_root: Path) -> None:
     assert SCHEMA.validate_kind(store, record) == []
 
 
-def test_invalid_record_exits_65_naming_file_path_and_rule(tmp_path: Path) -> None:
+def test_invalid_record_exits_65_naming_file_path_and_rule(
+    tmp_path: Path, check_root: Path
+) -> None:
     """A paired record that breaks its schema makes the main exit 65."""
     root = _fixture_root(tmp_path)
     _write(
@@ -376,7 +381,8 @@ def test_invalid_record_exits_65_naming_file_path_and_rule(tmp_path: Path) -> No
     data = json.loads(completed.stdout)
 
     assert completed.returncode == READ_TOOLS.ReadExit.DATA
-    assert data["status"] == SCHEMA.FAIL
+    assert _validate_check_record(check_root, data) == []
+    assert data["status"] == SCHEMA.Verdict.FAIL
     assert data["failures"] == [
         {
             "file": BROKEN_RECEIPT,
@@ -388,7 +394,9 @@ def test_invalid_record_exits_65_naming_file_path_and_rule(tmp_path: Path) -> No
     assert f"{BROKEN_RECEIPT} $.status enum" in _run(root).stdout
 
 
-def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
+def test_failures_never_carry_the_offending_value(
+    tmp_path: Path, check_root: Path
+) -> None:
     """A failure names location and rule only, so private values stay out."""
     root = _fixture_root(tmp_path)
     secret = "value-that-must-not-appear"
@@ -409,6 +417,7 @@ def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
     )
 
     completed = _run(root, "--json")
+    assert _validate_check_record(check_root, json.loads(completed.stdout)) == []
     rules = {
         (item["file"], item["rule"])
         for item in json.loads(completed.stdout)["failures"]
@@ -450,7 +459,7 @@ def test_unparsable_committed_json_fails(tmp_path: Path) -> None:
     assert {
         "file": "bad.json",
         "schema": "",
-        "path": "$",
+        "path": SCHEMA.DOCUMENT_ROOT_PATH,
         "rule": SCHEMA.Rule.UNPARSABLE,
     } in SCHEMA.check(root)["failures"]
 
@@ -513,7 +522,14 @@ def test_help_exits_zero_with_an_empty_environment_and_lists_every_mode() -> Non
     )
 
     assert completed.returncode == 0
-    for word in ("--root", "--json", "--yaml", str(int(READ_TOOLS.ReadExit.DATA))):
+    words = (
+        "Audience:",
+        "--root",
+        "--json",
+        "--yaml",
+        str(int(READ_TOOLS.ReadExit.DATA)),
+    )
+    for word in words:
         assert word in completed.stdout
 
 
@@ -561,7 +577,7 @@ def test_record_paired_with_a_schema_failing_its_metaschema_is_unusable(
     assert {
         "file": "config/document.json",
         "schema": DOCUMENT_SCHEMA,
-        "path": "$",
+        "path": SCHEMA.DOCUMENT_ROOT_PATH,
         "rule": SCHEMA.Rule.SCHEMA_UNUSABLE,
     } in failures
     assert any(item["file"] == DOCUMENT_SCHEMA for item in failures)
@@ -577,8 +593,8 @@ def test_schema_without_a_draft_makes_its_tree_unusable(tmp_path: Path) -> None:
 
     assert {
         "file": RECEIPT,
-        "schema": f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}",
-        "path": "$",
+        "schema": undrafted,
+        "path": SCHEMA.DOCUMENT_ROOT_PATH,
         "rule": SCHEMA.Rule.SCHEMA_UNUSABLE,
     } in failures
 
@@ -980,28 +996,269 @@ def test_check_keeps_walking_after_an_unparsable_record(tmp_path: Path) -> None:
     assert RECEIPT in [item["file"] for item in data["validated"]]
 
 
-def test_uncommitted_manifest_pairs_no_result(tmp_path: Path) -> None:
-    """A manifest left only on disk pairs nothing, so receipts are unpaired."""
+def test_uncommitted_manifest_fails_and_receipts_fall_back_to_their_kind(
+    tmp_path: Path,
+) -> None:
+    """A manifest left only on disk is missing; its receipt is checked by kind."""
     root = _fixture_root(tmp_path)
     git(root, "rm", "-q", "--cached", SCHEMA.MANIFEST)
 
     data = SCHEMA.check(root)
 
-    assert data["unpaired"] == [{"file": RECEIPT, "kind": FIXTURE_KIND}]
+    assert data["status"] == SCHEMA.Verdict.FAIL
+    assert data["failures"] == [
+        SCHEMA.failure(
+            SCHEMA.MANIFEST, SCHEMA.MANIFEST_SCHEMA, SCHEMA.Rule.RECORD_MISSING
+        ),
+        SCHEMA.failure(RECEIPT, "", SCHEMA.Rule.KIND_UNKNOWN),
+    ]
+    assert data["unpaired"] == []
     assert all(item["pairing"] != SCHEMA.Pairing.RESULT for item in data["validated"])
+
+
+def test_uncommitted_manifest_schema_fails(tmp_path: Path) -> None:
+    """The manifest schema must be committed, not only present on disk."""
+    root = _fixture_root(tmp_path)
+    git(root, "rm", "-q", "--cached", SCHEMA.MANIFEST_SCHEMA)
+
+    assert SCHEMA.check(root)["failures"] == [
+        SCHEMA.failure(
+            SCHEMA.MANIFEST, SCHEMA.MANIFEST_SCHEMA, SCHEMA.Rule.SCHEMA_MISSING
+        )
+    ]
 
 
 def test_summary_counts_each_list_and_names_each_failure() -> None:
     """The terminal summary is the status, four counts and one line per failure."""
-    data = _check_record()
-    data["status"] = SCHEMA.FAIL
-    data["failures"] = [
-        {"file": "a.json", "schema": DOCUMENT_SCHEMA, "path": "$.x", "rule": "enum"},
-        SCHEMA.failure("b.json", "", SCHEMA.Rule.UNPARSABLE),
-    ]
+    base = _check_record()
+    data = SCHEMA.result(
+        base["validated"],
+        [
+            {
+                "file": "a.json",
+                "schema": DOCUMENT_SCHEMA,
+                "path": "$.x",
+                "rule": "enum",
+            },
+            SCHEMA.failure("b.json", "", SCHEMA.Rule.UNPARSABLE),
+        ],
+        base["unpaired"],
+        base["inventory"],
+    )
 
     assert SCHEMA.summary(data) == [
-        f"Schema check: {SCHEMA.FAIL} (1 validated, 2 failures, 1 unpaired, 1 inventory)",
+        f"Schema check: {SCHEMA.Verdict.FAIL} (1 validated, 2 failures, 1 unpaired, 1 inventory)",
         "  a.json $.x enum",
         f"  b.json {SCHEMA.DOCUMENT_ROOT_PATH} {SCHEMA.Rule.UNPARSABLE}",
     ]
+
+
+def test_receipt_without_an_operation_fails_by_its_kind(
+    tmp_path: Path, check_root: Path
+) -> None:
+    """A receipt no manifest verb pairs is checked by kind and fails as 65."""
+    root = _fixture_root(tmp_path)
+    receipt = f"{SCHEMA.RECEIPTS_DIRECTORY}/no-operation.json"
+    _write(root, receipt, {"kind": FIXTURE_KIND, "status": STATUS.PASS})
+
+    completed = _run(root, "--json")
+    data = json.loads(completed.stdout)
+
+    assert completed.returncode == READ_TOOLS.ReadExit.DATA
+    assert _validate_check_record(check_root, data) == []
+    assert data["failures"] == [SCHEMA.failure(receipt, "", SCHEMA.Rule.KIND_UNKNOWN)]
+    assert data["unpaired"] == []
+
+
+def test_receipt_without_an_operation_validates_against_its_kind_file(
+    tmp_path: Path,
+) -> None:
+    """A receipt whose kind names a root schema is validated against it."""
+    root = _fixture_root(tmp_path)
+    kind_schema = f"{SCHEMA.ROOT_SCHEMA_TREE}/{FIXTURE_KIND}{SCHEMA.SCHEMA_SUFFIX}"
+    _write(
+        root,
+        kind_schema,
+        _schema(kind_schema, _closed(["kind"], {"kind": {"const": FIXTURE_KIND}})),
+    )
+    good = f"{SCHEMA.RECEIPTS_DIRECTORY}/good.json"
+    _write(root, good, {"kind": FIXTURE_KIND})
+    bad = f"{SCHEMA.RECEIPTS_DIRECTORY}/bad.json"
+    _write(root, bad, {"kind": FIXTURE_KIND, "extra": 1})
+
+    data = SCHEMA.check(root)
+
+    kind_entries = [
+        item for item in data["validated"] if item["pairing"] == SCHEMA.Pairing.KIND
+    ]
+    assert kind_entries == [
+        {"file": bad, "schema": kind_schema, "pairing": SCHEMA.Pairing.KIND},
+        {"file": good, "schema": kind_schema, "pairing": SCHEMA.Pairing.KIND},
+    ]
+    assert data["failures"] == [
+        {
+            "file": bad,
+            "schema": kind_schema,
+            "path": SCHEMA.DOCUMENT_ROOT_PATH,
+            "rule": "additionalProperties",
+        }
+    ]
+    assert SCHEMA.check_by_kind(
+        SCHEMA.SchemaStore(root), SCHEMA.Record("x.json", {})
+    ) == ([], [SCHEMA.failure("x.json", "", SCHEMA.Rule.KIND_UNKNOWN)])
+
+
+def test_records_outside_the_receipts_directory_are_never_checked_by_kind(
+    tmp_path: Path,
+) -> None:
+    """Only a receipt falls back to its kind; other kinds are listed unpaired."""
+    root = _fixture_root(tmp_path)
+    _write(root, "results/other.json", {"kind": FIXTURE_KIND})
+
+    data = SCHEMA.check(root)
+
+    assert data["failures"] == []
+    assert data["unpaired"] == [{"file": "results/other.json", "kind": FIXTURE_KIND}]
+
+
+@pytest.mark.parametrize(
+    ("path", "receipt"),
+    [
+        (RECEIPT, True),
+        (f"{SCHEMA.RECEIPTS_DIRECTORY}-old/a.json", False),
+        ("results/a.json", False),
+    ],
+)
+def test_is_receipt_matches_the_receipts_directory_only(
+    path: str, receipt: bool
+) -> None:
+    """Only paths under the receipts directory are receipts."""
+    assert SCHEMA.is_receipt(path) is receipt
+
+
+def test_metaschema_pass_applies_format_checks(tmp_path: Path) -> None:
+    """A schema with an invalid regular expression is named by the metaschema."""
+    (tmp_path / "s.schema.json").write_text(
+        json.dumps({"$schema": SCHEMA.METASCHEMA, "pattern": "["}), encoding="utf-8"
+    )
+
+    assert SCHEMA.check_metaschema(tmp_path, "s.schema.json") == [
+        {
+            "file": "s.schema.json",
+            "schema": SCHEMA.METASCHEMA,
+            "path": "$.pattern",
+            "rule": "format",
+        }
+    ]
+
+
+def test_failed_tree_names_its_culprit_and_is_not_loaded_again(
+    tmp_path: Path,
+) -> None:
+    """The record names the schema at fault; a repaired file stays refused."""
+    root = _fixture_root(tmp_path)
+    undrafted = f"{SCHEMA.INSTALLED_SCHEMA_TREE}/undrafted.schema.json"
+    _write(root, undrafted, {"$id": SCHEMA_ID_BASE + undrafted})
+    store = SCHEMA.SchemaStore(root)
+    record = SCHEMA.read_record(root, RECEIPT)
+    installed = f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}"
+
+    first = SCHEMA.validate_record(store, record, installed)
+    _write(root, undrafted, _schema(undrafted, {}))
+    again = SCHEMA.validate_record(store, record, installed)
+
+    expected = [SCHEMA.failure(RECEIPT, undrafted, SCHEMA.Rule.SCHEMA_UNUSABLE)]
+    assert first == again == expected
+    assert store.broken == {SCHEMA.INSTALLED_SCHEMA_TREE: undrafted}
+    with pytest.raises(SCHEMA.SchemaUnusable) as caught:
+        store.registry(SCHEMA.INSTALLED_SCHEMA_TREE)
+    assert caught.value.schema == undrafted
+    assert caught.value.args == (undrafted,)
+
+
+def _entries(count: int) -> list[dict[str, str]]:
+    """Build distinct unpaired entries.
+
+    :param count: How many entries.
+    :returns: Entries with distinct files.
+    """
+    return [
+        {"file": f"r{index:03d}.json", "kind": FIXTURE_KIND} for index in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "cut"),
+    [(SCHEMA.MAX_LISTED_ENTRIES, False), (SCHEMA.MAX_LISTED_ENTRIES + 1, True)],
+)
+def test_each_list_is_bounded_and_its_true_count_kept(count: int, cut: bool) -> None:
+    """Past the bound a list is cut, named in truncated, and counted in full."""
+    entry = {
+        "file": "v.json",
+        "schema": DOCUMENT_SCHEMA,
+        "pairing": SCHEMA.Pairing.MANIFEST.value,
+    }
+    failure = SCHEMA.failure("f.json", "", SCHEMA.Rule.UNPARSABLE)
+    entries = _entries(count)
+
+    data = SCHEMA.result([entry] * count, [failure] * count, entries, [entry] * count)
+
+    names = ["validated", "failures", "unpaired", "inventory"]
+    assert data["counts"] == dict.fromkeys(names, count)
+    assert data["truncated"] == (names if cut else [])
+    assert data["unpaired"] == entries[: SCHEMA.MAX_LISTED_ENTRIES]
+    for name in names:
+        assert len(data[name]) == SCHEMA.MAX_LISTED_ENTRIES
+    assert data["status"] == SCHEMA.Verdict.FAIL
+    assert SCHEMA.result([], [], [], [])["status"] == SCHEMA.Verdict.PASS
+
+
+def test_summary_names_the_cut_lists_and_true_counts() -> None:
+    """A cut list is named once, with the bound, under the true counts."""
+    extra = SCHEMA.MAX_LISTED_ENTRIES + 1
+    entry = {
+        "file": "v.json",
+        "schema": DOCUMENT_SCHEMA,
+        "pairing": SCHEMA.Pairing.RESULT.value,
+    }
+    data = SCHEMA.result([], [], _entries(extra), [entry] * extra)
+
+    counts = f"0 validated, 0 failures, {extra} unpaired, {extra} inventory"
+    assert SCHEMA.summary(data) == [
+        f"Schema check: {SCHEMA.Verdict.PASS} ({counts})",
+        f"  listed at most {SCHEMA.MAX_LISTED_ENTRIES} each of: unpaired, inventory",
+    ]
+
+
+def test_store_refusal_carries_the_schema_attribute() -> None:
+    """The refusal keeps the schema both as its argument and its attribute."""
+    refusal = SCHEMA.SchemaUnusable(DOCUMENT_SCHEMA)
+
+    assert refusal.args == (DOCUMENT_SCHEMA,)
+    assert refusal.schema == DOCUMENT_SCHEMA
+
+
+def test_bootstrap_path_sits_in_the_skill_directory_of_the_same_checkout() -> None:
+    """The bootstrap is found from `tools/` through the one skill directory name."""
+    layout = import_module("skillkit.layout")
+
+    assert layout.bootstrap_path(REPO_ROOT / "tools") == (
+        REPO_ROOT / layout.SKILL_DIRECTORY / layout.BOOTSTRAP
+    )
+    assert layout.bootstrap_path(REPO_ROOT / "tools").is_file()
+    assert SCHEMA.SKILL_DIRECTORY == layout.SKILL_DIRECTORY
+
+
+def test_committed_path_that_is_not_utf_8_is_listed(tmp_path: Path) -> None:
+    """A tracked file name with bytes outside UTF-8 decodes as the OS does."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q")
+    name = os.fsdecode(b"r\xff.json")
+    try:
+        (root / name).write_text("{}", encoding="utf-8")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system refuses names outside UTF-8")
+    git(root, "add", "--", name)
+
+    assert SCHEMA.committed_files(root) == [name]
