@@ -706,21 +706,12 @@ def test_installed_python_entrypoints_import_from_unrelated_directory(
         assert str(REPO_ROOT) not in result.stderr
 
 
-@pytest.mark.parametrize("script_name", ("gitlab_mr.py", "gitlab_pipeline.py"))
-def test_installed_gitlab_discovery_without_kubernetes(
-    tmp_path: Path, script_name: str
-) -> None:
-    """Exercise offline discovery even when Conda normally provides Kubernetes.
+CATALOG = import_script_module("lib.python.core.catalog")
 
-    :param tmp_path: Isolated installation and unrelated command working directory.
-    :param script_name: Installed GitLab merge request or pipeline command.
-    :returns: None; assertions verify installed help and description results.
-    """
-    installed = _install_skill(tmp_path)
-    unrelated = tmp_path / "unrelated"
-    unrelated.mkdir()
-    entrypoint = installed / "bin" / script_name
-    no_kubernetes = """
+DISCOVERY_FAMILIES = {Path(name).name: name for name in CATALOG.HELP_VERB_OPTIONS}
+"""Installed entrypoint of each command family with compact help, keyed to its catalogue name."""
+
+NO_KUBERNETES_RUNNER = """
 import runpy
 import sys
 from pathlib import Path
@@ -742,32 +733,153 @@ sys.argv = sys.argv[1:]
 sys.path.insert(0, str(Path(sys.argv[0]).parent))
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
-    validator = Draft202012Validator(
+"""Run one installed entrypoint with Kubernetes unimportable and no socket or child process."""
+
+
+def _run_without_kubernetes(
+    entrypoint: Path, cwd: Path, *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """Run an installed entrypoint offline from an unrelated directory.
+
+    :param entrypoint: Installed command file.
+    :param cwd: Unrelated working and home directory without credentials.
+    :param arguments: Command-line arguments passed to the entrypoint.
+    :returns: Completed process with captured text streams.
+    """
+    return subprocess.run(
+        [sys.executable, "-I", "-c", NO_KUBERNETES_RUNNER, str(entrypoint), *arguments],
+        check=False,
+        capture_output=True,
+        cwd=cwd,
+        env={"HOME": str(cwd), "PATH": ""},
+        text=True,
+        timeout=10,
+    )
+
+
+def _flat(text: str) -> str:
+    """Collapse whitespace so wrapped human help compares with one-line values.
+
+    :param text: Help text or one record value.
+    :returns: The words of ``text`` joined by single spaces.
+    """
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("script_name", tuple(DISCOVERY_FAMILIES))
+def test_installed_gitlab_discovery_without_kubernetes(
+    tmp_path: Path, script_name: str
+) -> None:
+    """Exercise offline discovery even when Conda normally provides Kubernetes.
+
+    Every scope's compact help must validate, match in both flag orders, write no
+    stderr, carry values that the same scope's human help shows, and advertise the
+    per-verb options that the catalogue declares in ``HELP_VERB_OPTIONS``.
+
+    :param tmp_path: Isolated installation and unrelated command working directory.
+    :param script_name: Installed entrypoint of one low-context command family.
+    :returns: None; assertions verify installed help, machine help and description.
+    """
+    installed = _install_skill(tmp_path)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    entrypoint = installed / "bin" / script_name
+    schemas = REPO_ROOT / "schemas"
+    contract_validator = Draft202012Validator(
         json.loads(
-            (REPO_ROOT / "schemas" / "command-contract.schema.json").read_text(
-                encoding="utf-8"
-            )
+            (schemas / "command-contract.schema.json").read_text(encoding="utf-8")
         )
     )
-    for option in ("--help", "--describe"):
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", no_kubernetes, str(entrypoint), option],
-            check=False,
-            capture_output=True,
-            cwd=unrelated,
-            env={"HOME": str(unrelated), "PATH": ""},
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0, result.stderr
-        assert result.stderr == ""
-        if option == "--help":
-            assert "--describe" in result.stdout
-        else:
-            contract = json.loads(result.stdout)
-            validator.validate(contract)
-            assert contract["kind"] == "command_contract"
-            assert contract["command"] == script_name
+    help_validator = Draft202012Validator(
+        json.loads((schemas / "command-help.schema.json").read_text(encoding="utf-8"))
+    )
+
+    described = _run_without_kubernetes(entrypoint, unrelated, "--describe")
+    assert described.returncode == 0, described.stderr
+    assert described.stderr == ""
+    contract = json.loads(described.stdout)
+    contract_validator.validate(contract)
+    assert contract["kind"] == "command_contract"
+    assert contract["command"] == DISCOVERY_FAMILIES[script_name]
+
+    root = _run_without_kubernetes(entrypoint, unrelated, "-h", "--json")
+    assert root.returncode == 0, root.stderr
+    verbs = tuple(json.loads(root.stdout)["subcommands"])
+    verb_options = CATALOG.HELP_VERB_OPTIONS[DISCOVERY_FAMILIES[script_name]]
+    assert set(verbs) == set(verb_options)
+    for verb in (None, *verbs):
+        scope = (verb,) if verb else ()
+        human = _run_without_kubernetes(entrypoint, unrelated, *scope, "--help")
+        assert human.returncode == 0, human.stderr
+        assert human.stderr == ""
+        assert "--describe" in human.stdout
+        shown = _flat(human.stdout)
+        first = _run_without_kubernetes(entrypoint, unrelated, *scope, "-h", "--json")
+        second = _run_without_kubernetes(entrypoint, unrelated, *scope, "--json", "-h")
+        for machine in (first, second):
+            assert machine.returncode == 0, machine.stderr
+            assert machine.stderr == ""
+        assert first.stdout == second.stdout
+        record = json.loads(first.stdout)
+        help_validator.validate(record)
+        assert _flat(_record_string(record, "summary")) in shown
+        assert _flat(_record_string(record, "description")) in shown
+        assert _flat(_record_string(record, "usage")) in shown
+        for example in record["examples"]:
+            assert _flat(example["description"]) in shown
+            assert _flat(example["command"]) in shown
+        for name, explanation in {
+            **record["options"],
+            **record["output_modes"],
+        }.items():
+            assert name in shown
+            assert _flat(explanation) in shown
+        if verb:
+            accepted = record["subcommands"][verb]
+            advertised = {*accepted["required_options"], *accepted["optional_options"]}
+            assert set(verb_options[verb]) <= advertised
+            assert set(verb_options[verb]) <= set(record["options"])
+
+
+def _record_string(record: Mapping[str, object], key: str) -> str:
+    """Return one string field of a decoded help record.
+
+    :param record: Decoded compact help record.
+    :param key: Field that the help schema declares as a string.
+    :returns: The field value.
+    """
+    value = record[key]
+    assert isinstance(value, str)
+    return value
+
+
+def test_installed_api_usage_failure_names_missing_inputs_without_kubernetes(
+    tmp_path: Path,
+) -> None:
+    """Name the absent verb and provider when the installed API command lacks them.
+
+    :param tmp_path: Isolated installation and unrelated command working directory.
+    :returns: None; assertions verify the blocked record and its exit code.
+    """
+    installed = _install_skill(tmp_path)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    read_cli = import_script_module("lib.python.core.read_cli")
+    read_tools = import_script_module("lib.python.core.read_tools")
+    contract = CATALOG.describe("bin/ci-api")
+    verb_action = next(
+        item for item in read_cli.build_api_parser()._actions if item.dest == "action"
+    )
+    verb_choice = "{" + ",".join(verb_action.choices) + "}"
+    result = _run_without_kubernetes(installed / "bin" / "ci-api", unrelated, "--json")
+    assert result.returncode == read_tools.ReadExit.USAGE
+    record = json.loads(result.stdout)
+    assert record["exit_code"] == read_tools.ReadExit.USAGE
+    assert record["reason"] == read_tools.REASON_INVALID_ARGUMENTS
+    assert record[read_cli.MISSING_FIELD] == [
+        verb_choice,
+        *contract["required_options"],
+    ]
 
 
 def test_installed_read_entrypoints_describe_json_yaml_and_help_without_target(
