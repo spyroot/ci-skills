@@ -312,7 +312,7 @@ Per kind and verb:
   entry (`Surface.as_dict` in `access/shared.py`) holds `name`, `status` (`PASS` or `BLOCKED`) and `target` (strings),
   `identity`, `next_step`, `reason` and `credential_source` (string or null), `observed_capability` (array of strings:
   literals appended in `access/github.py`, `access/gitlab.py` and `access/kubernetes.py`, one with a `cilium_namespace:`
-  prefix) and `details` (object or null). The records' `details` hold `required_checks` (array) for GitHub, and for
+  prefix) and `details` (object or null). The receipts' `details` hold `required_checks` (array) for GitHub, and for
   Kubernetes `context`, `user_entry`, `api_server` and `cilium_health_pod` (strings), `kubeconfig_files` (array) and
   `auth_mechanism` (object: `type` and `source`, strings; the `type` literals are in `_auth_mechanism`). `targets` holds
   `github` and `gitlab` (strings) and `kubernetes` (object: `context` and `server`, strings). `live_checks` (code
@@ -327,12 +327,12 @@ Per kind and verb:
   `target_selection`, `routing` and `surfaces` keyed by authority, each with `target` (string) and `probes` (array of
   strings).
 - `gitlab_access` (the 8 committed receipts, among them `tests/acceptance/receipts/gitlab-access.json`; code
-  `check_gitlab_operation_access` in `access/gitlab.py`): `identity` (object or null: `id`, integer, and
-  `username` and `web_url`, strings), `target` (object or null: `kind`, `project` or `group`, `id`, integer, and
-  `full_path` and `web_url`, strings), `observed_capability` (`identity_read`, `target_read`) and `errors` (`source`
-  `user` or `target`; `reason` a lowercase token or `provider_request_failed`, from `_gitlab_safe_reason`). A dry
-  run (`_dry_run` in `ci-skills/bin/gitlab_access.py`) sets `target` to `kind` and `reference` (strings) and the
-  credential fields to null. Its `_failure` record may carry `safe_next_step` from `NEXT_STEPS` there.
+  `check_gitlab_operation_access` in `access/gitlab.py`): `identity` (object or null: `id`, integer, and `username` and
+  `web_url`, strings), `target` (object or null: `kind`, `project` or `group`, `id`, integer, and `full_path` and
+  `web_url`, strings), `observed_capability` (`identity_read`, `target_read`) and `errors` (`source` `user` or `target`;
+  `reason` a lowercase token or `provider_request_failed`, from `_gitlab_safe_reason`). A dry run (`_dry_run` in
+  `ci-skills/bin/gitlab_access.py`) sets `target` to `kind` and `reference` (strings) and `identity` and the credential
+  fields to null. Its `_failure` record may carry `safe_next_step` from `NEXT_STEPS` there.
 - `ceph_kernel` (record `06.json`, with empty `records` and `actions`; code `JournalObservation.record` and
   `collect_ceph_kernel` in `core/kubernetes/node_local.py`): `records` items hold `timestamp`, `message` and
   `classification` (strings), `priority` (integer, 0 to 7) and `action` (string or null). `classification` is one
@@ -366,7 +366,8 @@ Per kind and verb:
   `command` (array of strings, `HEALTH_COMMAND`), `status` (`PASS` or `UNKNOWN`), `exit_status` (integer or null)
   and `health` (the provider's health object as returned, or null), and when set `reason` (string),
   `health_detail` (object, as in `cilium_node`) and `findings` (health findings). With no matching agent the one
-  item is named `cilium-agent` with the reason `no_matching_agent_pods`. `daemonsets` items hold `namespace` and
+  item is named `cilium-agent` with the reason `no_matching_agent_pods` and holds only `namespace`, `name`, `node`,
+  `pod_uid`, `status`, `reason`, `command` and `exit_status`. `daemonsets` items hold `namespace` and
   `name` (strings) and the provider values `desired` and `ready` (`replica_counts` in
   `core/kubernetes/objects.py`); `operators` items hold `namespace` and `name` (strings) and the provider value
   `ready`; `ciliumnodes` items hold the provider value `name` and `status` (the provider's object as returned).
@@ -445,24 +446,23 @@ Per kind and verb:
 Refused records (code):
 
 - `_failure` in `core/cli.py`: `schema_version`, `kind`, `status` (`BLOCKED`), `captured_at` and `execution_host`
-  (strings), `tested_revision` (string or null; null when no `--revision` reached it, as in the parser's error
-  path), `errors` (items: `source` and `reason`, strings, plus any cleanup error items), `summary` (object:
-  `record_count`, 0, and `error_count`, integers), `cleanup` (object: `status`, `BLOCKED`) with cleanup errors,
-  `safe_next_step` (string) when set, and the keys of `extra`. No caller for these kinds passes `extra` or
-  cleanup errors. In human mode it writes to stderr only. `_execute_report` gives `source` as `arguments`,
-  `target`, `access_check`, the kind or `output`; `run` in `core/kubernetes/mtu_consistency.py` adds `logging`,
-  `credential_source`, `plan` and `collect_mtu_consistency` to `arguments`, `target` and `access_check`.
-- The node runner in `core/kubernetes/node_local_cli.py`: `schema_version`, `kind`, `captured_at` and
-  `execution_host` (strings), `target` (null before `selection`, then the node name, string), `records` (empty
-  array), `errors` (one item: `source`, the stage `target`, `access_check`, `pod_selection`, the kind or `output`,
-  and `reason`, strings), `summary` (`record_count` 0 and `error_count` 1), `status` (`BLOCKED`) and
-  `safe_next_step` (string); after `selection`, `target_file` and `target_source` (strings), `kubernetes`
-  (object: `context`, `server`) and `pod_selection` (object: `node`, `namespace`, `selector` and `container`,
-  strings); after
-  the access check, `access` and, when refused, `access_failures` (items: `surface`, string, and `reason` and
-  `safe_next_step`, string or null). An argument error (`NodeParser.error`) sets `target` to the host name and
-  `errors` to `arguments` / `invalid_arguments`. A dry run sets `status` to `DRY_RUN` and adds `probes` (array of
-  strings).
+  (strings), `tested_revision` (string or null; null when no `--revision` reached it, as in the parser's error path),
+  `errors` (items: `source` and `reason`, strings, plus any cleanup error items), `summary` (object: `record_count`, 0,
+  and `error_count`, integers), `cleanup` (object: `status`, `BLOCKED`) when cleanup errors are passed, `safe_next_step`
+  (string) when set, and the keys of `extra`. No caller for these kinds passes `extra` or cleanup errors. In human mode
+  it writes to stderr only. `_execute_report` gives `source` as `arguments`, `target`, `access_check`, the kind or
+  `output`; `run` in `core/kubernetes/mtu_consistency.py` adds `logging`, `credential_source`, `plan` and
+  `collect_mtu_consistency` to `arguments`, `target` and `access_check`.
+- The node runner in `core/kubernetes/node_local_cli.py`: `schema_version`, `kind`, `captured_at` and `execution_host`
+  (strings), `target` (null before `selection`, then the node name, string), `records` (empty array), `errors` (one
+  item: `source`, the stage `target`, `access_check`, `pod_selection`, the kind or `output`, and `reason`, strings),
+  `summary` (`record_count` 0 and `error_count` 1), `status` (`BLOCKED`) and `safe_next_step` (string); after
+  `selection`, `target_file` and `target_source` (strings), `kubernetes` (object: `context`, `server`) and
+  `pod_selection` (object: `node`, `namespace`, `selector` and `container`, strings); after the access check, `access`
+  and, when refused, `access_failures` (items: `surface`, string, and `reason` and `safe_next_step`, string or null);
+  and, with `--search` or `--classification`, `filters` and, for `ceph_kernel`, `actions` from `_apply_filters`. An
+  argument error (`NodeParser.error`) sets `target` to the host name and `errors` to `arguments` / `invalid_arguments`.
+  A dry run sets `status` to `DRY_RUN` and adds `probes` (array of strings).
 
 Open at this depth: the code copies these provider values without checking their type, and no committed record
 holds them, so only a run against a live provider shows their type: `ceph_cluster` `records[].namespace`,
