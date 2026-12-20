@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spyroot/ci-skills/schemas/schema_check.schema.json",
+  "title": "schema_check",
+  "description": "The schema_check record that tools/check_schemas.py writes: every committed record it validated with its schema, every failing file, JSON path and rule, and every record whose kind no stated rule pairs with a schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "status", "validated", "failures", "unpaired"],
+  "properties": {
+    "schema_version": {"type": "string", "pattern": "^1\\.[0-9]+$"},
+    "kind": {"const": "schema_check"},
+    "status": {"enum": ["PASS", "FAIL"]},
+    "validated": {"type": "array", "items": {"$ref": "#/$defs/validated"}},
+    "failures": {"type": "array", "items": {"$ref": "#/$defs/failure"}},
+    "unpaired": {"type": "array", "items": {"$ref": "#/$defs/unpaired"}}
+  },
+  "$defs": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "(^/|(^|/)\\.\\.(/|$))"}
+    },
+    "validated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "schema", "pairing"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "schema": {"type": "string", "minLength": 1},
+        "pairing": {"enum": ["metaschema", "manifest", "document_schema", "result_schema"]},
+        "schema_version": {"type": "string"}
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "schema", "path", "rule"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "schema": {"type": "string"},
+        "path": {"type": "string", "pattern": "^\\$"},
+        "rule": {"type": "string", "minLength": 1}
+      }
+    },
+    "unpaired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "kind"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "kind": {"type": "string"}
+      }
+    }
+  }
+}

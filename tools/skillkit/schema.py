@@ -1,0 +1,715 @@
+"""Pair committed records with their schemas and validate them offline.
+
+The requirement owner is docs/phases/CI07-SCHEMA.md, section Validation: this
+module loads a schema, validates one record, and names the file, the JSON path
+and the rule on failure. Each operation is one callable; `check` composes them
+and `tools/check_schemas.py` is its thin main.
+
+A record is paired with a schema only by a rule the repository already states:
+
+- every schema file under a schema tree is checked against the 2020-12
+  metaschema (`bless_check_schemas` in `lib/bash/automation/bless.bash`);
+- `ci-skills/tools.json` against `schemas/skill-manifest.schema.json`
+  (CI07-SCHEMA, Schemas table);
+- a JSON document whose `"$schema"` key names a local file, resolved from the
+  document's directory (`bless_check_json` in the same library);
+- a result whose `kind` and `operation` name a verb with a `result_schema` in
+  `ci-skills/tools.json`; the result schemas declare `operation` as that verb.
+
+A record that carries `kind` but matches none of these is listed as unpaired.
+Diagnostics name the file, the JSON path and the validator keyword only, never
+the offending value, as `lib.python.core.schema.validate_specification` does.
+
+Author Mustafa Bayramov
+mbayramo@cisco.com
+spyroot@gmail.com
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Final, NotRequired, Optional, TypedDict
+
+from lib.python.core.cli_api import response_decoder
+from lib.python.core.json_types import JSONObject, JSONValue
+from lib.python.sys.status import PASS
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import ValidationError
+    from referencing import Registry
+
+SCHEMA_VERSION: Final = "1.0"
+REPORT_KIND: Final = "schema_check"
+FAIL: Final = "FAIL"
+METASCHEMA: Final = "https://json-schema.org/draft/2020-12/schema"
+SCHEMA_SUFFIX: Final = ".schema.json"
+RECORD_PATTERN: Final = "*.json"
+SKILL_DIRECTORY: Final = "ci-skills"
+ROOT_SCHEMA_TREE: Final = "schemas"
+INSTALLED_SCHEMA_TREE: Final = f"{SKILL_DIRECTORY}/schemas"
+SCHEMA_TREES: Final = (ROOT_SCHEMA_TREE, INSTALLED_SCHEMA_TREE)
+MANIFEST: Final = f"{SKILL_DIRECTORY}/tools.json"
+MANIFEST_SCHEMA: Final = f"{ROOT_SCHEMA_TREE}/skill-manifest.schema.json"
+DOCUMENT_ROOT_PATH: Final = "$"
+# Bounded output: one broken record cannot flood an agent's context.
+MAX_FAILURES_PER_RECORD: Final = 20
+
+
+class Pairing(StrEnum):
+    """Stated rule that paired a record with its schema.
+
+    .. attribute :: METASCHEMA
+
+        A schema file checked against the 2020-12 metaschema.
+
+    .. attribute :: MANIFEST
+
+        `ci-skills/tools.json` checked against the skill-manifest schema.
+
+    .. attribute :: DOCUMENT
+
+        A document that names its local schema in its `"$schema"` key.
+
+    .. attribute :: RESULT
+
+        A result whose kind and operation name a manifest `result_schema`.
+    """
+
+    METASCHEMA = "metaschema"
+    MANIFEST = "manifest"
+    DOCUMENT = "document_schema"
+    RESULT = "result_schema"
+
+
+class Rule(StrEnum):
+    """Failure rules raised before any schema keyword is evaluated.
+
+    A schema violation reports the failing JSON Schema keyword instead.
+
+    .. attribute :: UNPARSABLE
+
+        The committed JSON file does not parse as one JSON value.
+
+    .. attribute :: SCHEMA_MISSING
+
+        The paired schema file does not exist inside the root.
+
+    .. attribute :: SCHEMA_UNUSABLE
+
+        The paired schema cannot be read, lacks `$id`, or fails its metaschema.
+
+    .. attribute :: KIND_UNKNOWN
+
+        No schema file exists for the record's kind.
+
+    .. attribute :: TRUNCATED
+
+        More failures exist for this record than the output bound allows.
+    """
+
+    UNPARSABLE = "json_parse"
+    SCHEMA_MISSING = "schema_missing"
+    SCHEMA_UNUSABLE = "schema_unusable"
+    KIND_UNKNOWN = "kind_unknown"
+    TRUNCATED = "failures_truncated"
+
+
+class Validated(TypedDict):
+    """One record checked against one schema.
+
+    .. attribute :: file
+        :type: str
+
+        Root-relative POSIX path of the record.
+
+    .. attribute :: schema
+        :type: str
+
+        Root-relative schema path, or the metaschema URI.
+
+    .. attribute :: pairing
+        :type: str
+
+        Stated rule that paired the two.
+
+    .. attribute :: schema_version
+        :type: str
+
+        The record's own `schema_version`, when it carries one.
+    """
+
+    file: str
+    schema: str
+    pairing: str
+    schema_version: NotRequired[str]
+
+
+class Failure(TypedDict):
+    """One failing location of one record.
+
+    .. attribute :: file
+        :type: str
+
+        Root-relative POSIX path of the record.
+
+    .. attribute :: schema
+        :type: str
+
+        Schema the record was checked against, or empty when none applies.
+
+    .. attribute :: path
+        :type: str
+
+        JSON path of the failing value, `$` for the whole document.
+
+    .. attribute :: rule
+        :type: str
+
+        JSON Schema keyword that failed, or a `Rule` value.
+    """
+
+    file: str
+    schema: str
+    path: str
+    rule: str
+
+
+class Unpaired(TypedDict):
+    """A committed record with a kind that no stated rule pairs.
+
+    .. attribute :: file
+        :type: str
+
+        Root-relative POSIX path of the record.
+
+    .. attribute :: kind
+        :type: str
+
+        The record's `kind` value.
+    """
+
+    file: str
+    kind: str
+
+
+class SchemaCheck(TypedDict):
+    """The `schema_check` result printed by `tools/check_schemas.py`.
+
+    .. attribute :: schema_version
+        :type: str
+
+        Version of this result's schema.
+
+    .. attribute :: kind
+        :type: str
+
+        Always `schema_check`.
+
+    .. attribute :: status
+        :type: str
+
+        `PASS` without failures, otherwise `FAIL`.
+
+    .. attribute :: validated
+        :type: list[Validated]
+
+        Every record checked, with its schema.
+
+    .. attribute :: failures
+        :type: list[Failure]
+
+        Every failing file, JSON path and rule.
+
+    .. attribute :: unpaired
+        :type: list[Unpaired]
+
+        Records with a kind that no stated rule pairs with a schema.
+    """
+
+    schema_version: str
+    kind: str
+    status: str
+    validated: list[Validated]
+    failures: list[Failure]
+    unpaired: list[Unpaired]
+
+
+class SchemaUnusable(ValueError):
+    """A schema cannot be read or compiled into a validator."""
+
+
+@dataclass(frozen=True)
+class Record:
+    """One committed JSON file read from the root.
+
+    :param path: Root-relative POSIX path.
+    :param value: Parsed JSON value, or None when it did not parse.
+    :param parsed: Whether the file parsed as one JSON value.
+
+    .. attribute :: path
+        :type: str
+
+        Root-relative POSIX path.
+
+    .. attribute :: value
+        :type: JSONValue
+
+        Parsed JSON value, or None when it did not parse.
+
+    .. attribute :: parsed
+        :type: bool
+
+        Whether the file parsed as one JSON value.
+    """
+
+    path: str
+    value: JSONValue
+    parsed: bool = True
+
+
+@dataclass
+class SchemaStore:
+    """Schemas of one root, one registry per schema tree.
+
+    The root and installed trees hold copies with equal `$id`s, so each tree
+    resolves its own `$ref`s through its own registry and never the network.
+
+    :param root: Repository root that holds the schema trees.
+
+    .. attribute :: root
+        :type: Path
+
+        Repository root that holds the schema trees.
+
+    .. attribute :: registries
+        :type: MutableMapping[str, Registry]
+
+        Built registries keyed by tree.
+
+    .. attribute :: validators
+        :type: MutableMapping[str, Draft202012Validator]
+
+        Compiled validators keyed by root-relative schema path.
+    """
+
+    root: Path
+    registries: MutableMapping[str, Registry] = field(default_factory=dict)
+    validators: MutableMapping[str, Draft202012Validator] = field(default_factory=dict)
+
+    def validator(self, schema: str) -> Draft202012Validator:
+        """Compile, once, the validator of one root-relative schema path.
+
+        :param schema: Root-relative POSIX path of the schema.
+        :returns: Draft 2020-12 validator resolving references in its tree.
+        :raises SchemaUnusable: If the schema or its tree cannot be loaded.
+        """
+        if schema not in self.validators:
+            from jsonschema import Draft202012Validator
+
+            document = load_schema(self.root, schema)
+            tree = schema_tree(schema)
+            registry = self.registry(tree) if tree else None
+            if registry is None:
+                self.validators[schema] = Draft202012Validator(document)
+            else:
+                self.validators[schema] = Draft202012Validator(
+                    document, registry=registry
+                )
+        return self.validators[schema]
+
+    def registry(self, tree: str) -> Registry:
+        """Build, once, the registry of every schema in one tree.
+
+        :param tree: Root-relative schema tree.
+        :returns: Registry keyed by each schema's `$id`.
+        :raises SchemaUnusable: If a schema in the tree lacks `$id` or cannot load.
+        """
+        if tree not in self.registries:
+            from referencing import Registry, Resource
+
+            resources = []
+            for schema in schema_files(self.root, (tree,)):
+                document = load_schema(self.root, schema)
+                identifier = document.get("$id")
+                if not isinstance(identifier, str):
+                    raise SchemaUnusable(schema)
+                resources.append((identifier, Resource.from_contents(document)))
+            self.registries[tree] = Registry().with_resources(resources)
+        return self.registries[tree]
+
+
+def committed_files(root: Path, pattern: str = RECORD_PATTERN) -> list[str]:
+    """List committed paths matching one pattern, as Git's index holds them.
+
+    :param root: Repository root.
+    :param pattern: Git pathspec glob of the files to list.
+    :returns: Sorted root-relative POSIX paths that exist in the working tree.
+    :raises RuntimeError: If Git cannot list the index.
+    :raises OSError: If the Git executable cannot start.
+    """  # noqa: DOC503 - Starting the Git process can raise OSError.
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--", pattern],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("cannot list committed files")
+    paths = (raw.decode() for raw in result.stdout.split(b"\0") if raw)
+    return sorted(path for path in paths if (root / path).is_file())
+
+
+def schema_files(root: Path, trees: Iterable[str] = SCHEMA_TREES) -> list[str]:
+    """List every schema file under the selected trees.
+
+    :param root: Repository root.
+    :param trees: Root-relative schema trees to walk.
+    :returns: Sorted root-relative POSIX schema paths.
+    """
+    found = []
+    for tree in trees:
+        base = root / tree
+        if base.is_dir():
+            found.extend(
+                path.relative_to(root).as_posix()
+                for path in base.rglob(f"*{SCHEMA_SUFFIX}")
+                if path.is_file()
+            )
+    return sorted(found)
+
+
+def schema_tree(schema: str) -> Optional[str]:
+    """Name the deepest schema tree that holds one schema path.
+
+    :param schema: Root-relative POSIX schema path.
+    :returns: The tree, or None for a schema outside every tree.
+    """
+    holders = [tree for tree in SCHEMA_TREES if schema.startswith(f"{tree}/")]
+    return max(holders, key=len) if holders else None
+
+
+def read_record(root: Path, path: str) -> Record:
+    """Read and parse one committed JSON file.
+
+    :param root: Repository root.
+    :param path: Root-relative POSIX path.
+    :returns: The parsed record, or one marked unparsed.
+    """
+    try:
+        text = (root / path).read_text(encoding="utf-8")
+        return Record(path, response_decoder().decode(text))
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return Record(path, None, parsed=False)
+
+
+def load_schema(root: Path, schema: str) -> JSONObject:
+    """Read one schema object by its root-relative path.
+
+    :param root: Repository root.
+    :param schema: Root-relative POSIX schema path.
+    :returns: The schema object.
+    :raises SchemaUnusable: If the file cannot be read or is not a JSON object.
+    """
+    record = read_record(root, schema)
+    if not record.parsed or not isinstance(record.value, Mapping):
+        raise SchemaUnusable(schema)
+    return record.value
+
+
+def json_path(error: ValidationError) -> str:
+    """Render where a validation error sits, without its value.
+
+    :param error: One error from a JSON Schema validator.
+    :returns: JSON path such as `$.records[0].status`.
+    """
+    return str(error.json_path)
+
+
+def failures_of(
+    file: str, schema: str, errors: Iterable[ValidationError]
+) -> list[Failure]:
+    """Turn validator errors into bounded, value-free failures.
+
+    :param file: Root-relative path of the record.
+    :param schema: Schema path the record was checked against.
+    :param errors: Errors from one validation pass.
+    :returns: Failures ordered by path and rule, at most the bound plus one.
+    """
+    found = sorted(
+        {(json_path(error), str(error.validator)) for error in errors},
+    )
+    failures: list[Failure] = [
+        {"file": file, "schema": schema, "path": path, "rule": rule}
+        for path, rule in found[:MAX_FAILURES_PER_RECORD]
+    ]
+    if len(found) > MAX_FAILURES_PER_RECORD:
+        failures.append(failure(file, schema, Rule.TRUNCATED))
+    return failures
+
+
+def failure(file: str, schema: str, rule: str) -> Failure:
+    """Build a whole-document failure.
+
+    :param file: Root-relative path of the record.
+    :param schema: Schema involved, or empty when none applies.
+    :param rule: Rule that failed.
+    :returns: One failure at the document root.
+    """
+    return {
+        "file": file,
+        "schema": schema,
+        "path": DOCUMENT_ROOT_PATH,
+        "rule": str(rule),
+    }
+
+
+def check_metaschema(root: Path, schema: str) -> list[Failure]:
+    """Check one schema file against the 2020-12 metaschema.
+
+    :param root: Repository root.
+    :param schema: Root-relative POSIX schema path.
+    :returns: Failures; empty when the schema is valid.
+    """
+    from jsonschema import Draft202012Validator
+
+    try:
+        document = load_schema(root, schema)
+    except SchemaUnusable:
+        return [failure(schema, METASCHEMA, Rule.UNPARSABLE)]
+    meta = Draft202012Validator(Draft202012Validator.META_SCHEMA)
+    return failures_of(schema, METASCHEMA, meta.iter_errors(document))
+
+
+def validate_record(store: SchemaStore, record: Record, schema: str) -> list[Failure]:
+    """Validate one parsed record against one root-relative schema.
+
+    :param store: Schemas of the record's root.
+    :param record: Parsed committed record.
+    :param schema: Root-relative POSIX schema path.
+    :returns: Failures; empty when the record is valid.
+    """
+    if not inside_root(schema) or not (store.root / schema).is_file():
+        return [failure(record.path, schema, Rule.SCHEMA_MISSING)]
+    try:
+        validator = store.validator(schema)
+    except SchemaUnusable:
+        return [failure(record.path, schema, Rule.SCHEMA_UNUSABLE)]
+    from referencing.exceptions import Unresolvable
+
+    try:
+        return failures_of(record.path, schema, validator.iter_errors(record.value))
+    except Unresolvable:
+        return [failure(record.path, schema, Rule.SCHEMA_UNUSABLE)]
+
+
+def inside_root(path: str) -> bool:
+    """Tell whether a root-relative path stays inside the root.
+
+    :param path: POSIX path as a pairing rule resolved it.
+    :returns: False for an absolute path or one that climbs out with `..`.
+    """
+    pure = PurePosixPath(path)
+    return not pure.is_absolute() and ".." not in pure.parts
+
+
+def schema_for_kind(root: Path, kind: str) -> str:
+    """Name the root schema of one record kind, `schemas/<kind>.schema.json`.
+
+    :param root: Repository root.
+    :param kind: The record's `kind` value.
+    :returns: Root-relative schema path.
+    :raises LookupError: If no file exists for the kind.
+    """
+    schema = f"{ROOT_SCHEMA_TREE}/{kind}{SCHEMA_SUFFIX}"
+    if not (root / schema).is_file():
+        raise LookupError(kind)
+    return schema
+
+
+def validate_kind(store: SchemaStore, record: Record) -> list[Failure]:
+    """Validate a record against the schema its own `kind` names.
+
+    :param store: Schemas of the record's root.
+    :param record: Parsed committed record.
+    :returns: Failures; a record whose kind has no schema file is refused.
+    """
+    kind = record_kind(record)
+    try:
+        schema = schema_for_kind(store.root, kind or "")
+    except LookupError:
+        return [failure(record.path, "", Rule.KIND_UNKNOWN)]
+    return validate_record(store, record, schema)
+
+
+def record_kind(record: Record) -> Optional[str]:
+    """Read a record's `kind` when it is an object carrying a text kind.
+
+    :param record: Parsed committed record.
+    :returns: The kind, or None.
+    """
+    value = record.value
+    if isinstance(value, Mapping) and isinstance(value.get("kind"), str):
+        return value["kind"]
+    return None
+
+
+def result_schemas(manifest: JSONValue) -> Mapping[tuple[str, str], str]:
+    """Map each (report kind, verb) the manifest declares to its result schema.
+
+    :param manifest: Parsed `ci-skills/tools.json`.
+    :returns: Root-relative result schema paths keyed by kind and verb.
+    """
+    pairs: dict[tuple[str, str], str] = {}
+    commands = manifest.get("commands") if isinstance(manifest, Mapping) else None
+    for command in (commands or {}).values():
+        if not isinstance(command, Mapping):
+            continue
+        kind, verbs = command.get("report_kind"), command.get("subcommands")
+        if not isinstance(kind, str) or not isinstance(verbs, Mapping):
+            continue
+        for verb, entry in verbs.items():
+            schema = entry.get("result_schema") if isinstance(entry, Mapping) else None
+            if isinstance(schema, str):
+                pairs[(kind, verb)] = f"{SKILL_DIRECTORY}/{schema}"
+    return pairs
+
+
+def document_schema(record: Record) -> Optional[str]:
+    """Resolve the local schema a document names in its `"$schema"` key.
+
+    A URL is a draft identifier, not a pairing (`bless_check_json`).
+
+    :param record: Parsed committed record.
+    :returns: Root-relative schema path, `..` collapsed, or None.
+    """
+    value = record.value
+    named = value.get("$schema") if isinstance(value, Mapping) else None
+    if not isinstance(named, str) or named.startswith("http"):
+        return None
+    parts: list[str] = []
+    for part in (PurePosixPath(record.path).parent / named).parts:
+        if part == ".." and parts and parts[-1] != "..":
+            parts.pop()
+        elif part != ".":
+            parts.append(part)
+    return str(PurePosixPath(*parts))
+
+
+def pairings(
+    record: Record, results: Mapping[tuple[str, str], str]
+) -> list[tuple[str, Pairing]]:
+    """Every schema one record pairs with under the stated rules.
+
+    :param record: Parsed committed record.
+    :param results: Result schemas keyed by kind and verb.
+    :returns: Schema paths with the rule that paired each.
+    """
+    found: list[tuple[str, Pairing]] = []
+    if record.path == MANIFEST:
+        found.append((MANIFEST_SCHEMA, Pairing.MANIFEST))
+    named = document_schema(record)
+    if named is not None:
+        found.append((named, Pairing.DOCUMENT))
+    value = record.value
+    if isinstance(value, Mapping):
+        key = (value.get("kind"), value.get("operation"))
+        if key in results:
+            found.append((results[key], Pairing.RESULT))
+    return found
+
+
+def validated_entry(record: Record, schema: str, pairing: Pairing) -> Validated:
+    """Describe one record checked against one schema.
+
+    :param record: Parsed committed record.
+    :param schema: Root-relative schema path.
+    :param pairing: Stated rule that paired them.
+    :returns: Entry carrying the record's own `schema_version` when present.
+    """
+    entry: Validated = {
+        "file": record.path,
+        "schema": schema,
+        "pairing": pairing.value,
+    }
+    value = record.value
+    if isinstance(value, Mapping) and isinstance(value.get("schema_version"), str):
+        entry["schema_version"] = value["schema_version"]
+    return entry
+
+
+def check(root: Path) -> SchemaCheck:
+    """Walk the committed records of one root and validate every pairing.
+
+    :param root: Repository root.
+    :returns: The `schema_check` result.
+    :raises RuntimeError: If Git cannot list the committed files.
+    :raises OSError: If the Git executable cannot start.
+    """  # noqa: DOC502 - committed_files propagates Git failures.
+    store = SchemaStore(root)
+    validated: list[Validated] = []
+    failures: list[Failure] = []
+    unpaired: list[Unpaired] = []
+    for schema in schema_files(root):
+        validated.append(
+            {"file": schema, "schema": METASCHEMA, "pairing": Pairing.METASCHEMA.value}
+        )
+        failures.extend(check_metaschema(root, schema))
+    results = result_schemas(read_record(root, MANIFEST).value)
+    for path in committed_files(root):
+        if path.endswith(SCHEMA_SUFFIX) and schema_tree(path):
+            continue
+        record = read_record(root, path)
+        if not record.parsed:
+            failures.append(failure(path, "", Rule.UNPARSABLE))
+            continue
+        paired = pairings(record, results)
+        for schema, pairing in paired:
+            validated.append(validated_entry(record, schema, pairing))
+            failures.extend(validate_record(store, record, schema))
+        kind = record_kind(record)
+        if not paired and kind is not None:
+            unpaired.append({"file": path, "kind": kind})
+    return result(validated, failures, unpaired)
+
+
+def result(
+    validated: Sequence[Validated],
+    failures: Sequence[Failure],
+    unpaired: Sequence[Unpaired],
+) -> SchemaCheck:
+    """Assemble the `schema_check` result from its three lists.
+
+    :param validated: Every record checked.
+    :param failures: Every failing location.
+    :param unpaired: Records no stated rule pairs.
+    :returns: The result with its status.
+    """
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": REPORT_KIND,
+        "status": FAIL if failures else PASS,
+        "validated": list(validated),
+        "failures": list(failures),
+        "unpaired": list(unpaired),
+    }
+
+
+def summary(data: SchemaCheck) -> list[str]:
+    """Render a short terminal summary of one result.
+
+    :param data: The `schema_check` result.
+    :returns: Lines: the status and counts, then one line per failure.
+    """
+    counts = (
+        f"{len(data['validated'])} validated, {len(data['failures'])} failures, "
+        f"{len(data['unpaired'])} unpaired"
+    )
+    lines = [f"Schema check: {data['status']} ({counts})"]
+    lines.extend(
+        f"  {item['file']} {item['path']} {item['rule']}" for item in data["failures"]
+    )
+    return lines
