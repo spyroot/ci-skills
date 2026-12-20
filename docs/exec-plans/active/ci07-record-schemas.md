@@ -320,12 +320,12 @@ Per kind and verb:
   (string), `record_count` and `error_count` (integers), `errors` (array), `readback_sha256` (string or null) and
   `access_proven` (boolean), plus per collector: `resource_counts` (object of integers keyed by `STORAGE_RESOURCES`),
   `agent_health` (object: `passed`, `total`, integers) and `ciliumnode_count`, `job_url` and `job_readback` (object:
-  `job_id`, `pipeline_id`, `runner_id` and `trace_line_count`, integers in the records), or `namespace` and `health`
-  (strings) and `osd_count`, `inactive_pg_count` and `pod_count` (integers). `blocking_live_checks` holds collector
-  names. `core/live.py` defines `COMPONENT_STATE_REASONS`, `DENIAL_REASONS` and `CILIUM_REPORT_SOURCES`; a failed
+  `job_id`, `pipeline_id`, `runner_id` and `trace_line_count`, integers in the records), or `namespace` (string),
+  `health` (string or null), `osd_count` and `inactive_pg_count` (integers) and `pod_count` (integer or null).
+  `blocking_live_checks` holds collector names. `core/live.py` defines `COMPONENT_STATE_REASONS`, `DENIAL_REASONS` and `CILIUM_REPORT_SOURCES`; a failed
   collector gets the reason `collector_runtime_failure`. A dry run (`dry_run_access`) holds `status`, `publication`,
-  `target_selection`, `routing` and `surfaces` keyed by authority, each with `target` (string) and `probes` (array of
-  strings).
+  `target_selection` and `surfaces` keyed by authority, each with `target` (string) and `probes` (array of strings),
+  and `routing` when the target routes.
 - `gitlab_access` (the 8 committed receipts, among them `tests/acceptance/receipts/gitlab-access.json`; code
   `check_gitlab_operation_access` in `access/gitlab.py`): `identity` (object or null: `id`, integer, and `username` and
   `web_url`, strings), `target` (object or null: `kind`, `project` or `group`, `id`, integer, and `full_path` and
@@ -411,8 +411,8 @@ Per kind and verb:
   records), plus, from code only (the records predate them), `target_file`, `target_source` and `target_selection`
   (string or null) and `credential_sources` (object keyed by provider). `get` prints the provider's response as
   selected, whose shape is the provider's. A dry run prints `mode` (`dry-run`), `operation` (`get` or `check`),
-  `provider` (a `GitProvider` value), `host`, `endpoint` and `field` (strings), `lines` (integer or empty string) and
-  `raw`, `decodeBase64` and `paginate` (booleans), plus the same selection keys. In the blocked record `exit_code` is a
+  `provider` (a `GitProvider` value), `host`, `endpoint`, `field` and `lines` (strings; `lines` is a `start:end`
+  range or empty) and `raw`, `decodeBase64` and `paginate` (booleans), plus the same selection keys. In the blocked record `exit_code` is a
   `ReadExit` value; `reason` is a classification (the `REASON_` constants and `READ_FAILURE_MESSAGES` keys of
   `core/read_tools.py`, or an `APIError` reason raised in `core/cli_api.py`), an exception name or the failure's text;
   `error` is `read_failure_message` of it, `ERROR_INVALID_ARGUMENTS` for a usage failure, or the text.
