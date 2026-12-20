@@ -309,21 +309,22 @@ Per kind and verb:
 
 - `access_check` (the 33 committed receipts, among them `tests/acceptance/receipts/access-check.json`; code
   `check_access` and `_bound_metadata` in `access/access.py`): no `records`. `surfaces` is keyed by authority; each
-  entry (`Surface.as_dict` in `access/shared.py`) holds `name`, `status` (`PASS` or `BLOCKED`) and `target` (strings),
-  `identity`, `next_step`, `reason` and `credential_source` (string or null), `observed_capability` (array of strings:
-  literals appended in `access/github.py`, `access/gitlab.py` and `access/kubernetes.py`, one with a `cilium_namespace:`
-  prefix) and `details` (object or null). The receipts' `details` hold `required_checks` (array) for GitHub, and for
-  Kubernetes `context`, `user_entry`, `api_server` and `cilium_health_pod` (strings), `kubeconfig_files` (array) and
-  `auth_mechanism` (object: `type` and `source`, strings; the `type` literals are in `_auth_mechanism`). `targets` holds
-  `github` and `gitlab` (strings) and `kubernetes` (object: `context` and `server`, strings). `live_checks` (code
-  `collect_live_checks` and `_evidence` in `core/live.py`) is keyed by collector name; each entry holds `status`
-  (string), `record_count` and `error_count` (integers), `errors` (array), `readback_sha256` (string or null) and
-  `access_proven` (boolean), plus per collector: `resource_counts` (object of integers keyed by `STORAGE_RESOURCES`),
-  `agent_health` (object: `passed`, `total`, integers) and `ciliumnode_count`, `job_url` and `job_readback` (object:
-  `job_id`, `pipeline_id`, `runner_id` and `trace_line_count`, integers in the records), or `namespace` (string),
-  `health` (string or null), `osd_count` and `inactive_pg_count` (integers) and `pod_count` (integer or null).
-  `blocking_live_checks` holds collector names. `core/live.py` defines `COMPONENT_STATE_REASONS`, `DENIAL_REASONS` and `CILIUM_REPORT_SOURCES`; a failed
-  collector gets the reason `collector_runtime_failure`. A dry run (`dry_run_access`) holds `status`, `publication`,
+  entry (`Surface.as_dict` in `access/shared.py`) holds `name`, `status` (`PASS` or `BLOCKED`) and `target`
+  (strings), `identity`, `next_step`, `reason` and `credential_source` (string or null), `observed_capability`
+  (array of strings: literals appended in `access/github.py`, `access/gitlab.py` and `access/kubernetes.py`, one
+  with a `cilium_namespace:` prefix) and `details` (object or null). The receipts' `details` hold `required_checks`
+  (array) for GitHub, and for Kubernetes `context`, `user_entry`, `api_server` and `cilium_health_pod` (strings),
+  `kubeconfig_files` (array) and `auth_mechanism` (object: `type` and `source`, strings; the `type` literals are in
+  `_auth_mechanism`). `targets` holds `github` and `gitlab` (strings) and `kubernetes` (object: `context` and
+  `server`, strings). `live_checks` (code `collect_live_checks` and `_evidence` in `core/live.py`) is keyed by
+  collector name; each entry holds `status` (string), `record_count` and `error_count` (integers), `errors` (array),
+  `readback_sha256` (string or null) and `access_proven` (boolean), plus per collector: `resource_counts` (object of
+  integers keyed by `STORAGE_RESOURCES`), `agent_health` (object: `passed`, `total`, integers) and
+  `ciliumnode_count`, `job_url` and `job_readback` (object: `job_id`, `pipeline_id`, `runner_id` and
+  `trace_line_count`, integers in the records), or `namespace` (string), `health` (string or null), `osd_count` and
+  `inactive_pg_count` (integers) and `pod_count` (integer or null). `blocking_live_checks` holds collector names.
+  `core/live.py` defines `COMPONENT_STATE_REASONS`, `DENIAL_REASONS` and `CILIUM_REPORT_SOURCES`; a failed collector
+  gets the reason `collector_runtime_failure`. A dry run (`dry_run_access`) holds `status`, `publication`,
   `target_selection` and `surfaces` keyed by authority, each with `target` (string) and `probes` (array of strings),
   and `routing` when the target routes.
 - `gitlab_access` (the 8 committed receipts, among them `tests/acceptance/receipts/gitlab-access.json`; code
@@ -405,17 +406,18 @@ Per kind and verb:
   strings). Error sources are `node/` plus the node name, `run`, `access` and `plan`. When access does not pass, `run`
   prints the envelope with `status` `BLOCKED`, the error `access` / `kubernetes_access_not_pass` and `access`, without
   the run fields.
-- `ci_api` (records `02-github.json` and `02-gitlab.json` under `tests/acceptance/evidence/results/`; code `CheckAPI`,
-  `PlanAPI` and `PlanAPICheck` in `core/api_read.py`): success carries no kind. `check` prints
-  `ApiIdentitySelector.select`: `provider`, `host` and `user` (strings), `authenticated` (true) and `id` (integer in the
-  records), plus, from code only (the records predate them), `target_file`, `target_source` and `target_selection`
-  (string or null) and `credential_sources` (object keyed by provider). `get` prints the provider's response as
-  selected, whose shape is the provider's. A dry run prints `mode` (`dry-run`), `operation` (`get` or `check`),
-  `provider` (a `GitProvider` value), `host`, `endpoint`, `field` and `lines` (strings; `lines` is a `start:end`
-  range or empty) and `raw`, `decodeBase64` and `paginate` (booleans), plus the same selection keys. In the blocked record `exit_code` is a
-  `ReadExit` value; `reason` is a classification (the `REASON_` constants and `READ_FAILURE_MESSAGES` keys of
-  `core/read_tools.py`, or an `APIError` reason raised in `core/cli_api.py`), an exception name or the failure's text;
-  `error` is `read_failure_message` of it, `ERROR_INVALID_ARGUMENTS` for a usage failure, or the text.
+- `ci_api` (records `02-github.json` and `02-gitlab.json` under `tests/acceptance/evidence/results/`; code
+  `CheckAPI`, `PlanAPI` and `PlanAPICheck` in `core/api_read.py`): success carries no kind. `check` prints
+  `ApiIdentitySelector.select`: `provider`, `host` and `user` (strings), `authenticated` (true) and `id` (integer in
+  the records), plus, from code only (the records predate them), `target_file`, `target_source` and
+  `target_selection` (string or null) and `credential_sources` (object keyed by provider). `get` prints the
+  provider's response as selected, whose shape is the provider's. A dry run prints `mode` (`dry-run`), `operation`
+  (`get` or `check`), `provider` (a `GitProvider` value), `host`, `endpoint`, `field` and `lines` (strings; `lines`
+  is a `start:end` range or empty) and `raw`, `decodeBase64` and `paginate` (booleans), plus the same selection
+  keys. In the blocked record `exit_code` is a `ReadExit` value; `reason` is a classification (the `REASON_`
+  constants and `READ_FAILURE_MESSAGES` keys of `core/read_tools.py`, or an `APIError` reason raised in
+  `core/cli_api.py`), an exception name or the failure's text; `error` is `read_failure_message` of it,
+  `ERROR_INVALID_ARGUMENTS` for a usage failure, or the text.
 - `ci_binary_build` (record `04.json` under `tests/acceptance/evidence/results/`; code `BinaryBuildPlan.document` and
   `BinaryBuildPlanner.plan` in `core/binary_build.py`): success prints `mode` (`dry-run`), `fingerprint` (string) and
   `plan` (object: `manifest`, the supplied BuildConfig as parsed, and `sourceRepo`, `sourceCommit`, `sourceTree`,
