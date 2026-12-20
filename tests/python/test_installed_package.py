@@ -776,7 +776,8 @@ def test_installed_gitlab_discovery_without_kubernetes(
     """Exercise offline discovery even when Conda normally provides Kubernetes.
 
     Every scope's compact help must validate, match in both flag orders, write no
-    stderr, and carry values that the same scope's human help shows.
+    stderr, carry values that the same scope's human help shows, and advertise the
+    per-verb options that the catalogue declares in ``HELP_VERB_OPTIONS``.
 
     :param tmp_path: Isolated installation and unrelated command working directory.
     :param script_name: Installed entrypoint of one low-context command family.
@@ -807,7 +808,10 @@ def test_installed_gitlab_discovery_without_kubernetes(
     root = _run_without_kubernetes(entrypoint, unrelated, "-h", "--json")
     assert root.returncode == 0, root.stderr
     verbs = tuple(json.loads(root.stdout)["subcommands"])
-    assert verbs
+    verb_options = import_script_module("lib.python.core.catalog").HELP_VERB_OPTIONS[
+        DISCOVERY_FAMILIES[script_name]
+    ]
+    assert set(verbs) == set(verb_options)
     for verb in (None, *verbs):
         scope = (verb,) if verb else ()
         human = _run_without_kubernetes(entrypoint, unrelated, *scope, "--help")
@@ -835,6 +839,11 @@ def test_installed_gitlab_discovery_without_kubernetes(
         }.items():
             assert name in shown
             assert _flat(explanation) in shown
+        if verb:
+            accepted = record["subcommands"][verb]
+            advertised = {*accepted["required_options"], *accepted["optional_options"]}
+            assert set(verb_options[verb]) <= advertised
+            assert set(verb_options[verb]) <= set(record["options"])
 
 
 def _record_string(record: Mapping[str, object], key: str) -> str:
