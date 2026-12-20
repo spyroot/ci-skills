@@ -15,15 +15,19 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 
 import pytest
 import yaml
-from conftest import REPO_ROOT, git, import_script_module, load_module
+from conftest import REPO_ROOT, git, import_script_module
 
-SCHEMA = load_module("skillkit_schema", REPO_ROOT / "tools" / "skillkit" / "schema.py")
 READ_TOOLS = import_script_module("lib.python.core.read_tools")
 STATUS = import_script_module("lib.python.sys.status")
+# Imported by its package name, as `tools/check_schemas.py` imports it, so the
+# focused mutation job attributes test hits to the `skillkit.schema` module.
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+SCHEMA = import_module("skillkit.schema")
 TOOL = REPO_ROOT / "tools" / "check_schemas.py"
 CHECK_SCHEMA = f"{SCHEMA.ROOT_SCHEMA_TREE}/{SCHEMA.REPORT_KIND}{SCHEMA.SCHEMA_SUFFIX}"
 FIXTURE_KIND = "fixture_result"
