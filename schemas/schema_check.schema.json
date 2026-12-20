@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spyroot/ci-skills/schemas/schema_check.schema.json",
+  "title": "schema_check",
+  "description": "The schema_check record that tools/check_schemas.py writes: every committed record it validated with its schema, every failing file, JSON path and rule, and every record whose kind no stated rule pairs with a schema, and every result paired outside tests/acceptance/receipts/, listed without validation. Each list holds at most 50 entries; counts keeps the true totals and truncated names the lists that were cut.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "kind", "status", "counts", "truncated", "validated", "failures", "unpaired", "inventory"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "pattern": "^1\\.[0-9]+$"},
+    "kind": {"const": "schema_check"},
+    "status": {"enum": ["PASS", "FAIL"]},
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["validated", "failures", "unpaired", "inventory"],
+      "properties": {
+        "validated": {"$ref": "#/$defs/total"},
+        "failures": {"$ref": "#/$defs/total"},
+        "unpaired": {"$ref": "#/$defs/total"},
+        "inventory": {"$ref": "#/$defs/total"}
+      }
+    },
+    "truncated": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["validated", "failures", "unpaired", "inventory"]}
+    },
+    "validated": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/validated"}},
+    "failures": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/failure"}},
+    "unpaired": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/unpaired"}},
+    "inventory": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/validated"}}
+  },
+  "$defs": {
+    "total": {"type": "integer", "minimum": 0},
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "(^/|(^|/)\\.\\.(/|$))"}
+    },
+    "validated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "schema", "pairing"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "schema": {"type": "string", "minLength": 1},
+        "pairing": {"enum": ["metaschema", "manifest", "document_schema", "result_schema", "kind_schema"]},
+        "schema_version": {"type": "string"}
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "schema", "path", "rule"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "schema": {"type": "string"},
+        "path": {"type": "string", "pattern": "^\\$"},
+        "rule": {"type": "string", "minLength": 1}
+      }
+    },
+    "unpaired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "kind"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"},
+        "kind": {"type": "string"}
+      }
+    }
+  }
+}
