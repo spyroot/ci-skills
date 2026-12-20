@@ -66,6 +66,7 @@ DOCUMENT_ROOT_PATH: Final = "$"
 MAX_FAILURES_PER_RECORD: Final = 20
 # CI07-SCHEMA, Validation, Gate: the receipts whose results the check validates.
 RECEIPTS_DIRECTORY: Final = "tests/acceptance/receipts"
+GIT_LIST_FAILED: Final = "cannot list committed files"
 
 
 class Pairing(StrEnum):
@@ -326,6 +327,7 @@ class SchemaStore:
         if schema not in self.validators:
             from jsonschema import Draft202012Validator
             from jsonschema.exceptions import SchemaError
+            from referencing import Registry
 
             document = load_schema(self.root, schema)
             try:
@@ -335,13 +337,9 @@ class SchemaStore:
             except SchemaError as exc:
                 raise SchemaUnusable(schema) from exc
             tree = schema_tree(schema)
-            registry = self.registry(tree) if tree else None
-            if registry is None:
-                self.validators[schema] = Draft202012Validator(document)
-            else:
-                self.validators[schema] = Draft202012Validator(
-                    document, registry=registry
-                )
+            # A schema outside the trees resolves only its own `$ref`s, offline.
+            registry = self.registry(tree) if tree else Registry()
+            self.validators[schema] = Draft202012Validator(document, registry=registry)
         return self.validators[schema]
 
     def registry(self, tree: str) -> Registry:
@@ -379,13 +377,14 @@ def committed_files(root: Path, pattern: str = RECORD_PATTERN) -> list[str]:
     :raises RuntimeError: If Git cannot list the index.
     :raises OSError: If the Git executable cannot start.
     """  # noqa: DOC503 - Starting the Git process can raise OSError.
-    result = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "--", pattern],
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        raise RuntimeError("cannot list committed files")
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", pattern],
+            capture_output=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(GIT_LIST_FAILED) from exc
     paths = (raw.decode() for raw in result.stdout.split(b"\0") if raw)
     return sorted(path for path in paths if (root / path).is_file())
 
@@ -408,13 +407,13 @@ def schema_files(root: Path, trees: Iterable[str] = SCHEMA_TREES) -> list[str]:
 
 
 def schema_tree(schema: str) -> Optional[str]:
-    """Name the deepest schema tree that holds one schema path.
+    """Name the schema tree that holds one schema path.
 
     :param schema: Root-relative POSIX schema path.
     :returns: The tree, or None for a schema outside every tree.
     """
-    holders = [tree for tree in SCHEMA_TREES if schema.startswith(f"{tree}/")]
-    return max(holders, key=len) if holders else None
+    # No tree is a prefix of another, so at most one tree holds a path.
+    return next((tree for tree in SCHEMA_TREES if schema.startswith(f"{tree}/")), None)
 
 
 def read_record(root: Path, path: str) -> Record:
@@ -425,7 +424,7 @@ def read_record(root: Path, path: str) -> Record:
     :returns: The parsed record, or one marked unparsed.
     """
     try:
-        text = (root / path).read_text(encoding="utf-8")
+        text = (root / path).read_bytes().decode()
         return Record(path, response_decoder().decode(text))
     except (OSError, UnicodeError, ValueError, RecursionError):
         return Record(path, None, parsed=False)
@@ -541,13 +540,13 @@ def inside_root(path: str) -> bool:
     return not pure.is_absolute() and ".." not in pure.parts
 
 
-def schema_for_kind(root: Path, kind: str) -> str:
+def schema_for_kind(root: Path, kind: Optional[str]) -> str:
     """Name the root schema of one record kind, `schemas/<kind>.schema.json`.
 
     :param root: Repository root.
-    :param kind: The record's `kind` value.
+    :param kind: The record's `kind` value, or None when it has none.
     :returns: Root-relative schema path.
-    :raises LookupError: If no file exists for the kind.
+    :raises LookupError: If the kind is missing, has a `/`, or names no file.
     """
     schema = f"{ROOT_SCHEMA_TREE}/{kind}{SCHEMA_SUFFIX}"
     if not kind or "/" in kind or not (root / schema).is_file():
@@ -564,7 +563,7 @@ def validate_kind(store: SchemaStore, record: Record) -> list[Failure]:
     """
     kind = record_kind(record)
     try:
-        schema = schema_for_kind(store.root, kind or "")
+        schema = schema_for_kind(store.root, kind)
     except LookupError:
         return [failure(record.path, "", Rule.KIND_UNKNOWN)]
     return validate_record(store, record, schema)
@@ -621,7 +620,7 @@ def document_schema(record: Record) -> Optional[str]:
     for part in (PurePosixPath(record.path).parent / named).parts:
         if part == ".." and parts and parts[-1] != "..":
             parts.pop()
-        elif part != ".":
+        else:
             parts.append(part)
     return str(PurePosixPath(*parts))
 
@@ -699,11 +698,11 @@ def check(root: Path) -> SchemaCheck:
         paired = pairings(record, results)
         for schema, pairing in paired:
             entry = validated_entry(record, schema, pairing)
-            if not counts_toward_status(path, pairing):
+            if counts_toward_status(path, pairing):
+                validated.append(entry)
+                failures.extend(validate_record(store, record, schema))
+            else:
                 inventory.append(entry)
-                continue
-            validated.append(entry)
-            failures.extend(validate_record(store, record, schema))
         kind = record_kind(record)
         if not paired and kind is not None:
             unpaired.append({"file": path, "kind": kind})
