@@ -129,8 +129,11 @@ class CommandHelp:
         :param arguments: Original arguments before the end-of-options marker.
         :returns: The explicitly selected verb, or None for command help.
         """
+        raw_verbs = self.document.get("subcommands")
+        if not raw_verbs:
+            return None
         tokens = iter(arguments)
-        verbs = json_object(self.document["subcommands"])
+        verbs = json_object(raw_verbs)
         for token in tokens:
             action = parser._option_string_actions.get(token)
             if action is not None and action.nargs != 0:
@@ -150,8 +153,9 @@ class CommandHelp:
         """
         command = self.text("command")
         program = command.rpartition("/")[2]
-        verbs = json_object(self.document["subcommands"])
-        specific = HELP_VERB_OPTIONS[command]
+        raw_verbs = self.document.get("subcommands")
+        verbs = json_object(raw_verbs) if raw_verbs else {}
+        specific = HELP_VERB_OPTIONS.get(command)
         required = {
             name: json_strings(json_object(fields).get("required_options", []))
             for name, fields in verbs.items()
@@ -163,12 +167,20 @@ class CommandHelp:
             for flag in action.option_strings
             if action.help != argparse.SUPPRESS
         }
-        common = set(options).difference(*required.values(), *specific.values())
+        common = (
+            set(options).difference(*required.values(), *specific.values())
+            if specific is not None
+            else set(options)
+        )
+        declared_examples = list(json_objects(self.document.get("examples", [])))
         examples: dict[str, JSONObject] = {}
-        for row in json_objects(self.document.get("examples", [])):
-            examples.setdefault(json_string(row["command"]).split()[1], row)
+        for row in declared_examples:
+            parts = json_string(row["command"]).split()
+            if len(parts) > 1:
+                examples.setdefault(parts[1], row)
         commands: dict[str, JSONObject] = {}
         selected_examples: list[JSONObject] = []
+        default_mutates = bool(self.document.get("mutates"))
         for name in (verb,) if verb else verbs:
             fields = json_object(verbs[name])
             arguments = [program, name]
@@ -176,14 +188,15 @@ class CommandHelp:
                 variable = flag.removeprefix("--").replace("-", "_").upper()
                 arguments.extend((flag, f'"${variable}"'))
             invocation = " ".join(arguments)
-            mutates = fields.get("mutates", False)
+            mutates = fields.get("mutates", default_mutates)
             purpose = json_string(fields.get("purpose", self.text("purpose")))
             example = examples.get(name) or {
                 "description": purpose,
                 "command": invocation + (" --dry-run --json" if mutates else " --json"),
             }
             selected_examples.append(example)
-            optional = common.union(specific[name]).difference(required[name])
+            verb_specific = specific[name] if specific is not None else ()
+            optional = common.union(verb_specific).difference(required[name])
             commands[name] = {
                 "purpose": fields.get("purpose", example["description"]),
                 "usage": invocation + " [options]",
@@ -192,10 +205,18 @@ class CommandHelp:
                 "optional_options": [flag for flag in options if flag in optional],
                 "mutates": mutates,
             }
-        usage = self.text("usage", f"{program} {{{','.join(verbs)}}} [options]")
         summary = self.text("summary", self.text("purpose"))
+        if not verbs:
+            selected_examples = declared_examples or [
+                {"description": summary, "command": f"{program} --describe --json"}
+            ]
+            default_usage = f"{program} [options]"
+        else:
+            default_usage = f"{program} {{{','.join(verbs)}}} [options]"
+        usage = self.text("usage", default_usage)
         if verb:
-            allowed = common.union(required[verb], specific[verb])
+            verb_specific = specific[verb] if specific is not None else ()
+            allowed = common.union(required[verb], verb_specific)
             options = {key: value for key, value in options.items() if key in allowed}
             summary = json_string(commands[verb]["purpose"])
             usage = json_string(commands[verb]["usage"])

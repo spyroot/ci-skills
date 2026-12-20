@@ -708,8 +708,12 @@ def test_installed_python_entrypoints_import_from_unrelated_directory(
 
 CATALOG = import_script_module("lib.python.core.catalog")
 
-DISCOVERY_FAMILIES = {Path(name).name: name for name in CATALOG.HELP_VERB_OPTIONS}
-"""Installed entrypoint of each command family with compact help, keyed to its catalogue name."""
+DISCOVERY_FAMILIES = {
+    Path(name).name: name
+    for name in CATALOG.HELP_VERB_OPTIONS
+    if name != "nvidia_gpu_operator.py"
+}
+"""Installed entrypoint of each GitLab/API command family with compact help, keyed to its catalogue name."""
 
 NO_KUBERNETES_RUNNER = """
 import runpy
@@ -839,6 +843,39 @@ def test_installed_gitlab_discovery_without_kubernetes(
             advertised = {*accepted["required_options"], *accepted["optional_options"]}
             assert set(verb_options[verb]) <= advertised
             assert set(verb_options[verb]) <= set(record["options"])
+
+
+def test_installed_nvidia_gpu_operator_help_without_kubernetes(tmp_path: Path) -> None:
+    """Exercise offline -h --json help for nvidia_gpu_operator.py without Kubernetes.
+
+    :param tmp_path: Isolated installation and unrelated command working directory.
+    :returns: None; assertions verify compact help schema and per-verb options.
+    """
+    installed = _install_skill(tmp_path)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    entrypoint = installed / "bin" / "nvidia_gpu_operator.py"
+    schemas = REPO_ROOT / "schemas"
+    help_validator = Draft202012Validator(
+        json.loads((schemas / "command-help.schema.json").read_text(encoding="utf-8"))
+    )
+
+    root = _run_without_kubernetes(entrypoint, unrelated, "-h", "--json")
+    assert root.returncode == 0, root.stderr
+    assert root.stderr == ""
+    root_doc = json.loads(root.stdout)
+    help_validator.validate(root_doc)
+    verbs = tuple(root_doc["subcommands"])
+    assert set(verbs) == set(CATALOG.HELP_VERB_OPTIONS["nvidia_gpu_operator.py"])
+    for verb in verbs:
+        scoped = _run_without_kubernetes(entrypoint, unrelated, verb, "-h", "--json")
+        assert scoped.returncode == 0, scoped.stderr
+        assert scoped.stderr == ""
+        scoped_doc = json.loads(scoped.stdout)
+        help_validator.validate(scoped_doc)
+        assert set(scoped_doc["subcommands"]) == {verb}
+        for flag in CATALOG.HELP_VERB_OPTIONS["nvidia_gpu_operator.py"][verb]:
+            assert flag in scoped_doc["options"]
 
 
 def _record_string(record: Mapping[str, object], key: str) -> str:

@@ -1232,7 +1232,7 @@ def test_command_help_render_covers_all_sections_and_fallbacks(
 
 
 def test_command_help_schema_immutability_and_independent_verb_contracts() -> None:
-    """Validate command-help schema, HELP_VERB_OPTIONS immutability, and all 4 commands."""
+    """Validate command-help schema, HELP_VERB_OPTIONS immutability, and all 34 CLIs."""
     from copy import deepcopy
 
     from jsonschema import Draft202012Validator, ValidationError
@@ -1240,9 +1240,41 @@ def test_command_help_schema_immutability_and_independent_verb_contracts() -> No
     # 1. HELP_VERB_OPTIONS and its inner per-command verb mappings are immutable.
     with pytest.raises(TypeError):
         CATALOG.HELP_VERB_OPTIONS["injected.py"] = {}  # type: ignore[index]
-    for verb_map in CATALOG.HELP_VERB_OPTIONS.values():
+
+    skill_bin = REPO_ROOT / "ci-skills" / "bin"
+    read_cli = import_script_module("lib.python.core.read_cli")
+    node_local_cli = import_script_module("lib.python.core.kubernetes.node_local_cli")
+
+    def _parser_for(command_name: str) -> argparse.ArgumentParser:
+        if command_name == "bin/ci-api":
+            return read_cli.build_api_parser()
+        if command_name == "bin/ci-binary-build":
+            return read_cli.build_binary_parser()
+        if command_name in CATALOG.NODE_LOCAL_COMMANDS:
+            return node_local_cli.parser(command_name.removesuffix(".py"))
+        mod = load_module(
+            f"help_test_{command_name.removesuffix('.py').replace('-', '_')}",
+            skill_bin / command_name,
+        )
+        builder = getattr(mod, "build_parser", None) or mod.parser
+        return builder()
+
+    for command_name, verb_map in CATALOG.HELP_VERB_OPTIONS.items():
         with pytest.raises(TypeError):
             verb_map["injected"] = ()  # type: ignore[index]
+        contract = CATALOG.describe(command_name)
+        assert set(verb_map) == set(contract["subcommands"])
+        parser_flags = {
+            flag
+            for action in _parser_for(command_name)._actions
+            for flag in action.option_strings
+        }
+        for verb_name, specific_flags in verb_map.items():
+            assert set(specific_flags) <= parser_flags
+            required_flags = set(
+                contract["subcommands"][verb_name].get("required_options", [])
+            )
+            assert set(specific_flags).isdisjoint(required_flags)
 
     # 2. Metaschema check and negative fixture checks on schemas/command-help.schema.json.
     schema = json.loads(
@@ -1251,28 +1283,27 @@ def test_command_help_schema_immutability_and_independent_verb_contracts() -> No
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema)
 
-    # 3. Validate all 4 real commands + every verb in-memory AND via -h --json / --json -h.
-    skill_bin = REPO_ROOT / "ci-skills" / "bin"
-    command_parsers = {
-        "bin/ci-api": import_script_module("lib.python.core.read_cli").build_api_parser,
-        "gitlab_mr.py": load_module(
-            "gitlab_mr_help_test", skill_bin / "gitlab_mr.py"
-        ).build_parser,
-        "gitlab_pipeline.py": load_module(
-            "gitlab_pipeline_help_test", skill_bin / "gitlab_pipeline.py"
-        ).build_parser,
-        "gitlab_job.py": load_module(
-            "gitlab_job_help_test", skill_bin / "gitlab_job.py"
-        ).build_parser,
-    }
-    assert set(command_parsers) == set(CATALOG.HELP_VERB_OPTIONS)
+    # 3. Validate ALL 34 real commands + every verb in-memory AND via -h --json / --json -h.
+
+    all_commands = (
+        *CATALOG.COMMANDS,
+        *CATALOG.NODE_LOCAL_COMMANDS,
+        *CATALOG.READ_COMMANDS,
+        *CATALOG.DISCOVERY_COMMANDS,
+    )
+    assert len(all_commands) == 34
 
     sample_valid: dict[str, object] | None = None
-    for command_name, builder in command_parsers.items():
-        contract = CATALOG.describe(command_name)
+    for command_name in all_commands:
+        contract = (
+            CATALOG.describe_node(command_name)
+            if command_name in CATALOG.NODE_LOCAL_COMMANDS
+            else CATALOG.describe(command_name)
+        )
         helper = HELP.CommandHelp(contract)
-        for verb in (None, *CATALOG.HELP_VERB_OPTIONS[command_name]):
-            cli = builder()
+        verbs = tuple(contract.get("subcommands") or ())
+        for verb in (None, *verbs):
+            cli = _parser_for(command_name)
             if cli.help_contract is None:
                 cli.prog = Path(command_name).name
             # In-memory discovery document must validate directly against schema.
@@ -1289,11 +1320,13 @@ def test_command_help_schema_immutability_and_independent_verb_contracts() -> No
             out_b = cli.format_help()
             assert out_a == out_b
             assert "\n" not in out_a.strip()
-            validator.validate(json.loads(out_a))
+            parsed = json.loads(out_a)
+            validator.validate(parsed)
+            assert parsed == record
 
-    # 4. Independent option membership & primary example assertions.
+    # 4. Independent option membership, mutates inheritance, & primary example assertions.
     mr_update = HELP.CommandHelp(CATALOG.describe("gitlab_mr.py")).discovery(
-        command_parsers["gitlab_mr.py"](), "update"
+        _parser_for("gitlab_mr.py"), "update"
     )
     assert "--mr-iid" in mr_update["subcommands"]["update"]["required_options"]
     assert "--description-file" in mr_update["options"]
@@ -1307,14 +1340,122 @@ def test_command_help_schema_immutability_and_independent_verb_contracts() -> No
     assert "--milestone-id" in mr_update["subcommands"]["update"]["example"]["command"]
 
     pipe_help = HELP.CommandHelp(CATALOG.describe("gitlab_pipeline.py"))
-    pipe_start = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "start")
-    pipe_get = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "get")
-    pipe_watch = pipe_help.discovery(command_parsers["gitlab_pipeline.py"](), "watch")
+    pipe_start = pipe_help.discovery(_parser_for("gitlab_pipeline.py"), "start")
+    pipe_get = pipe_help.discovery(_parser_for("gitlab_pipeline.py"), "get")
+    pipe_watch = pipe_help.discovery(_parser_for("gitlab_pipeline.py"), "watch")
     assert "--file-variable" in pipe_start["options"]
     assert "--file-variable" in pipe_start["subcommands"]["start"]["optional_options"]
     assert "--file-variable" not in pipe_get["options"]
     assert "--file-variable" not in pipe_watch["options"]
     assert "--live-plan" in pipe_start["subcommands"]["start"]["example"]["command"]
+
+    bp_get = HELP.CommandHelp(
+        CATALOG.describe("gitlab_branch_protection.py")
+    ).discovery(_parser_for("gitlab_branch_protection.py"), "get")
+    assert bp_get["subcommands"]["get"]["mutates"] is False
+    assert "--push-access-level" not in bp_get["options"]
+    assert "--apply" not in bp_get["options"]
+
+    gpu_help = HELP.CommandHelp(CATALOG.describe("nvidia_gpu_operator.py"))
+    gpu_hc = gpu_help.discovery(_parser_for("nvidia_gpu_operator.py"), "health-check")
+    gpu_pause = gpu_help.discovery(_parser_for("nvidia_gpu_operator.py"), "pause")
+    gpu_resume = gpu_help.discovery(_parser_for("nvidia_gpu_operator.py"), "resume")
+    assert gpu_hc["subcommands"]["health-check"]["mutates"] is False
+    assert "--node" in gpu_hc["options"]
+    assert "--node" in gpu_pause["options"]
+    assert "--node" in gpu_resume["options"]
+    assert "--scope" not in gpu_hc["options"]
+    assert "--apply" not in gpu_hc["options"]
+
+    runner_help = HELP.CommandHelp(CATALOG.describe("gitlab_runner.py"))
+    for runner_verb in CATALOG.HELP_VERB_OPTIONS["gitlab_runner.py"]:
+        runner_scoped = runner_help.discovery(
+            _parser_for("gitlab_runner.py"), runner_verb
+        )
+        assert "--project" in runner_scoped["options"]
+        if runner_verb in {"bind-project", "rename-tag", "set-name", "set-protected"}:
+            assert "--group" not in runner_scoped["options"]
+        else:
+            assert "--group" in runner_scoped["options"]
+
+    var_help = HELP.CommandHelp(CATALOG.describe("gitlab_variable.py"))
+    var_get = var_help.discovery(_parser_for("gitlab_variable.py"), "get")
+    var_list = var_help.discovery(_parser_for("gitlab_variable.py"), "list")
+    var_update = var_help.discovery(_parser_for("gitlab_variable.py"), "update")
+    assert "--environment-scope" in var_get["options"]
+    assert "--environment-scope" in var_update["options"]
+    assert "--environment-scope" not in var_list["options"]
+    assert "--value" not in var_get["options"]
+    assert "--apply" not in var_get["options"]
+
+    milestone_help = HELP.CommandHelp(
+        CATALOG.describe("gitlab_milestone.py")
+    ).discovery(_parser_for("gitlab_milestone.py"), None)
+    assert milestone_help["subcommands"]["create"]["mutates"] is True
+    assert milestone_help["subcommands"]["update"]["mutates"] is True
+    assert milestone_help["subcommands"]["adjust-time"]["mutates"] is True
+
+    # Two-token examples (program + verb) must still match the verb.
+    two_token_doc = {
+        "command": "two_token.py",
+        "purpose": "Two-token test.",
+        "use_when": "Testing two-token example matching.",
+        "examples": [
+            {"description": "Single token skipped", "command": "two_token.py"},
+            {"description": "Exact two-token ping", "command": "two_token.py ping"},
+        ],
+        "subcommands": {"ping": {"purpose": "Ping verb."}},
+    }
+    two_token_parser = argparse.ArgumentParser(prog="two_token.py", add_help=False)
+    two_token_help = HELP.CommandHelp(two_token_doc).discovery(two_token_parser, None)
+    assert two_token_help["subcommands"]["ping"]["example"] == {
+        "description": "Exact two-token ping",
+        "command": "two_token.py ping",
+    }
+
+    agent_view = HELP.CommandHelp(CATALOG.describe("gitlab_agent.py"))
+    agent_help = agent_view.discovery(_parser_for("gitlab_agent.py"), None)
+    assert agent_help["subcommands"]["connect"]["mutates"] is True
+    assert agent_help["subcommands"]["verify"]["mutates"] is False
+    assert agent_help["subcommands"]["delete"]["mutates"] is True
+    for agent_verb in ("connect", "verify", "delete"):
+        scoped = agent_view.discovery(_parser_for("gitlab_agent.py"), agent_verb)
+        assert "--run-id" in scoped["options"]
+        assert "--namespace" in scoped["options"]
+
+    # Uncurated multi-verb CLIs preserve flags required by another verb when optional here.
+    wiki_update = HELP.CommandHelp(CATALOG.describe("gitlab_wiki.py")).discovery(
+        _parser_for("gitlab_wiki.py"), "update"
+    )
+    assert "--title" in wiki_update["options"]
+    assert "--title" in wiki_update["subcommands"]["update"]["optional_options"]
+    runner_create = HELP.CommandHelp(
+        CATALOG.describe("create_selfhosted_runner.py")
+    ).discovery(_parser_for("create_selfhosted_runner.py"), "create")
+    assert "--name" in runner_create["options"]
+    assert "--namespace" in runner_create["options"]
+    pod_prepare = HELP.CommandHelp(CATALOG.describe("prepare_tool_pod.py")).discovery(
+        _parser_for("prepare_tool_pod.py"), "prepare"
+    )
+    assert "--run-id" in pod_prepare["options"]
+
+    ref_help = HELP.CommandHelp(CATALOG.describe("reference.py")).discovery(
+        _parser_for("reference.py"), None
+    )
+    assert ref_help["subcommands"] == {}
+    assert any(row["command"] == "reference.py" for row in ref_help["examples"])
+
+    node_help = HELP.CommandHelp(CATALOG.describe_node("ceph_kernel.py")).discovery(
+        _parser_for("ceph_kernel.py"), None
+    )
+    assert node_help["subcommands"] == {}
+    assert "--classification" in node_help["options"]
+    assert node_help["examples"] == [
+        {
+            "description": node_help["summary"],
+            "command": "ceph_kernel.py --describe --json",
+        }
+    ]
 
     # 5. Negative schema fixtures: missing required field, unknown property, wrong type, dupes.
     assert sample_valid is not None

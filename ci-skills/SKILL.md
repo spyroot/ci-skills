@@ -17,8 +17,10 @@ selected; invoke commands under `$CI_SKILLS_ROOT/bin/`.
 
 - **Do not scan `bin/` or `lib/` source code** to learn flags, verbs, or
   output shapes. Discover commands offline with:
+  - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/<cmd>" -h --json`
+    (compact JSON help; append `<verb> -h --json` for verb-scoped options)
   - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/<cmd>" --describe --json`
-    (machine contract) or `--help` (human help)
+    (full machine contract) or `--help` (human help)
   - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/reference.py" <cmd-or-topic>`
 - **Interpreter:** Default to `"${CI_SKILLS_PYTHON:-python3}"` (Python 3.11+).
   Avoid hardcoding `conda run` inside sandboxed shells where external Conda
@@ -28,9 +30,12 @@ selected; invoke commands under `$CI_SKILLS_ROOT/bin/`.
   `--describe` under `required_tools`.
 - **Streams:** Parse `--json` / `--yaml` from **stdout only**. Diagnostics go
   to **stderr** — never redirect `2>&1` into a JSON parser.
-- **No ad-hoc credential hunting:** Commands resolve targets and credentials
-  automatically and report `credential_sources`, `safe_next_step`, and surface
-  `next_step`.
+- **No ad-hoc credential hunting or custom API scripts:** Commands resolve
+  targets and credentials automatically and report `credential_sources`,
+  `safe_next_step`, and surface `next_step`. Never write ad-hoc scripts that
+  open `~/.ci-skills/*.token.env` directly; if a GitLab or GitHub GET endpoint
+  lacks a dedicated domain verb, call
+  `"$CI_SKILLS_ROOT/bin/ci-api" get --provider gitlab|github --endpoint PATH --json`.
 
 ## Target Selection
 
