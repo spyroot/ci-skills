@@ -87,6 +87,13 @@ items inside a plan stay in that plan; this list does not repeat them.
   Rationale: The decisions listed under Concrete Steps belong to the phases, and choosing them here would change a
   phase contract.
   Governing Ref: the CI01, CI02, CI08 and CI15 plans and phases, their open decisions.
+- Decision DEC-PC-05: A slice that adds or changes an operation delivers it as one atomic callback behind a thin
+  command main, with state as the only hand-off, so a later combo chains it without a rewrite.
+  Status: ACCEPTED
+  Rationale: A combo is one main that composes atomic callbacks. An operation whose logic sits in a command main, or
+  that hands data on outside state, cannot join a chain, and its slice would be reopened when a combo needs it.
+  Governing Ref: sections 2 and 3 of the [contribution guide][contrib]; the Combos section of the
+  [CI11 phase][ci11-phase]; How to add one in [Combos][combos].
 
 ## Outcomes & Retrospective
 
@@ -219,8 +226,9 @@ evidence.
 ### Deliver one slice
 
 Work from the repository root. Read the owning plan's milestone for the slice first; it states the files, the
-behavior and the acceptance. Cut a branch from `main`, make the change, and stage it. Run the static check on the
-staged files before every commit:
+behavior and the acceptance. Cut a branch from `main`, make the change, and stage it. Where the slice adds or changes
+an operation, write it as one atomic callback behind a thin main, as DEC-PC-05 requires and sections 2 and 3 of the
+[contribution guide][contrib] show. Run the static check on the staged files before every commit:
 
     ./bless.sh --staged
 
@@ -359,9 +367,11 @@ record them and add no requirement.
 ## Validation and Acceptance
 
 A slice is accepted when its pull request merges with a passing `ci-skills/required` status on its exact head, the
-proof named in its row is recorded, and its item in the owning plan is ticked. A plan is accepted as closed when it
-has no unticked item, its Outcomes section records the evidence, and it sits in `docs/exec-plans/completed/` with
-its index row set to completed. This plan is complete when its eleven closing items are ticked; it then moves too.
+proof named in its row is recorded, and its item in the owning plan is ticked. A slice that adds or changes an
+operation is accepted only when that operation is an atomic callback a combo can compose, as DEC-PC-05 states. A plan
+is accepted as closed when it has no unticked item, its Outcomes section records the evidence, and it sits in
+`docs/exec-plans/completed/` with its index row set to completed. This plan is complete when its eleven closing items
+are ticked; it then moves too.
 
 The work is bounded as follows. The mutation job mutates each changed module whole and stops at 60 minutes, so a pull
 request keeps its change in the smallest owning module that delivers its behavior. A bench run stays inside the total
@@ -413,6 +423,9 @@ the [live-smoke guideline][guideline]. It introduces no module, schema, command,
 [guideline]: ../../2026-11-28/live-smoke-guideline.md
 [inventory]: ../../2026-10-31/live-smoke-inventory.md
 [reruns]: ../../../README.md#live-acceptance-reruns
+[contrib]: ../../contribution_guide.md
+[ci11-phase]: ../../phases/CI11-TOOLS.md#combos
+[combos]: ../../combos.md#how-to-add-one
 [lc]: low-context-ci-commands.md
 [p01]: ci01-skill-catalog.md
 [p02]: ci02-command-line-contract.md
