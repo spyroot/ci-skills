@@ -18,8 +18,10 @@ A successful machine read should spend its output budget on the requested data.
 - [x] REPLAY. Recorded a paired consumer-guide trial on installed revision `12ddee80`.
   See [replay results](#paired-consumer-replay).
 - [ ] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help.
-  #178 merged compact JSON help into #174’s topic branch (`917e1d3`). #174 closed before the combined
-  change reached main. Main at `3d868ac` still lacks the compact-help schema and deferred imports.
+  On main, `fecc7a5` added `schemas/command-help.schema.json` and compact `-h --json` help for the four families,
+  and `9c3a9da` removed the eager third-party imports from all 34 commands under `ci-skills/bin`.
+  Still missing: bare `ci-api --json` exits 64 with reason `invalid_arguments` but names no missing verb or provider,
+  and the installed no-Kubernetes case in `tests/python/test_installed_package.py` covers two of the four families.
 - [ ] H2. Deliver quiet machine reads, actionable errors and the target migration procedure.
 - [ ] H3. Deliver packaged commands and native client lookup in a non-interactive shell.
 - [ ] H4. Deliver callback-backed job and pipeline reads with their existing output and exit behavior.
@@ -27,6 +29,8 @@ A successful machine read should spend its output budget on the requested data.
 - [ ] H6. Deliver per-job queue visibility and failed-job trace retrieval.
 - [ ] H7. Deliver a head-checked MR merge using the existing confirmation and read-back workflow.
 - [ ] H8. Finish the short skill guide and replay the consumer tasks against the installed candidate.
+  The short guide is delivered: `ci-skills/SKILL.md` is 101 lines on main. The consumer replay on the installed
+  candidate is still owed.
 
 ## Surprises & Discoveries
 
@@ -49,6 +53,14 @@ The baseline skill guide is 418 lines and 23,958 bytes. Consumers reported about
 15–20 seconds to inspect four or five MRs, and one 900-second watch timeout. Those figures describe the incident.
 The [context-load study][study] measured a separate workload and found that wrong command guesses cost extra calls.
 
+The statement above that `ci-api -h --json` prints human help no longer holds on main. In a checkout of `bd4e779`,
+with the Kubernetes package made unimportable, all 34 commands under `ci-skills/bin` answer `--help` and
+`--describe --json` with exit 0; at `7b2f606` the same probe stopped 18 of them at an import error. `-h --json`
+returns one JSON record with zero stderr bytes, identical in either flag order, for `ci-api`, `gitlab_mr.py`,
+`gitlab_pipeline.py` and `gitlab_job.py`; the other 30 commands print human help. With an unknown flag and `--json`,
+33 commands write a JSON failure to stdout (exit 2, or 64 for `ci-api` and `ci-binary-build`) and `reference.py`
+exits 1 with a Python traceback.
+
 ## Decision Log
 
 - DEC-01, existing contract. Discovery reads the catalog offline. A live verb builds a typed action and runs
@@ -70,6 +82,9 @@ The [context-load study][study] measured a separate workload and found that wron
 
 The [paired consumer replay](#paired-consumer-replay) measures the effect of revising the guide on the installed
 baseline. The candidate still needs the runtime changes, the same consumer replay, remote checks and live receipts.
+Offline help and the compact help record for H1 are on main; H1 still lacks the named missing input on bare
+`ci-api --json` and installed coverage of all four families. The short guide for H8 is delivered and its consumer
+replay is still owed.
 
 ## Context and Orientation
 
@@ -596,6 +611,8 @@ Revision BASE recorded the consumer reports and source baseline. The November 25
 for each incident and the measured guide comparison.
 The November 25 review added the exact-head,
 destination, install-recovery and offline-help cases, observable queue progress, proof owners and replay criteria.
+A later revision recorded what of H1 reached main in `fecc7a5` and `9c3a9da`, what H1 still lacks, and that the H8
+short guide is delivered, because the H1 Progress line still described that work as absent from main.
 
 [cli]: ../../phases/CI02-CLI.md
 [ref]: ../../phases/CI09-REFERENCE.md
