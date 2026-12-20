@@ -176,20 +176,42 @@ def _check_record() -> dict[str, object]:
     )
 
 
-def _validate_check_record(value: object) -> list[dict[str, str]]:
-    """Validate a value against the repository's `schema_check` schema.
+@pytest.fixture
+def check_root(tmp_path: Path) -> Path:
+    """Build a Git root holding a copy of the committed `schema_check` schema.
 
+    The mutation sandbox is an archive without Git, so no test lists the
+    repository's own index.
+
+    :param tmp_path: Directory owned by the test.
+    :returns: Root whose only schema is the real `schema_check` schema.
+    """
+    root = tmp_path / "check-root"
+    root.mkdir()
+    git(root, "init", "-q")
+    _write(root, CHECK_SCHEMA, json.loads((REPO_ROOT / CHECK_SCHEMA).read_text()))
+    return root
+
+
+def _validate_check_record(root: Path, value: object) -> list[dict[str, str]]:
+    """Validate a value against the committed `schema_check` schema.
+
+    :param root: Root from the `check_root` fixture.
     :param value: Candidate record.
     :returns: Failures the module reports.
     """
-    store = SCHEMA.SchemaStore(REPO_ROOT)
+    store = SCHEMA.SchemaStore(root)
     record = SCHEMA.Record("candidate.json", value)
     return SCHEMA.validate_record(store, record, CHECK_SCHEMA)
 
 
 def test_every_repository_schema_satisfies_the_2020_12_metaschema() -> None:
     """Every file under both schema trees passes the 2020-12 metaschema."""
-    schemas = SCHEMA.schema_files(REPO_ROOT)
+    schemas = sorted(
+        path.relative_to(REPO_ROOT).as_posix()
+        for tree in SCHEMA.SCHEMA_TREES
+        for path in (REPO_ROOT / tree).rglob(f"*{SCHEMA.SCHEMA_SUFFIX}")
+    )
     assert CHECK_SCHEMA in schemas
     failures = [
         found for path in schemas for found in SCHEMA.check_metaschema(REPO_ROOT, path)
@@ -229,24 +251,26 @@ def test_fixture_root_pairs_each_stated_rule_and_passes(tmp_path: Path) -> None:
     assert result["schema_version"] == SCHEMA.SCHEMA_VERSION
 
 
-def test_tool_output_satisfies_its_own_schema(tmp_path: Path) -> None:
+def test_tool_output_satisfies_its_own_schema(tmp_path: Path, check_root: Path) -> None:
     """The printed `schema_check` record is valid against its committed schema."""
     completed = _run(_fixture_root(tmp_path), "--json")
 
     assert completed.returncode == READ_TOOLS.ReadExit.SUCCESS
-    assert _validate_check_record(json.loads(completed.stdout)) == []
+    assert _validate_check_record(check_root, json.loads(completed.stdout)) == []
 
 
 @pytest.mark.parametrize(
     "field", ["schema_version", "kind", "status", "validated", "failures", "unpaired"]
 )
-def test_schema_check_refuses_each_missing_required_field(field: str) -> None:
+def test_schema_check_refuses_each_missing_required_field(
+    check_root: Path, field: str
+) -> None:
     """Removing one required field fails at the document root with `required`."""
     value = _check_record()
-    assert _validate_check_record(value) == []
+    assert _validate_check_record(check_root, value) == []
     del value[field]
 
-    assert _validate_check_record(value) == [
+    assert _validate_check_record(check_root, value) == [
         {
             "file": "candidate.json",
             "schema": CHECK_SCHEMA,
@@ -256,11 +280,11 @@ def test_schema_check_refuses_each_missing_required_field(field: str) -> None:
     ]
 
 
-def test_schema_check_refuses_an_unknown_field() -> None:
+def test_schema_check_refuses_an_unknown_field(check_root: Path) -> None:
     """The generated record is closed: an unknown field fails."""
     value = {**_check_record(), "extra": True}
 
-    assert _validate_check_record(value) == [
+    assert _validate_check_record(check_root, value) == [
         {
             "file": "candidate.json",
             "schema": CHECK_SCHEMA,
@@ -270,11 +294,13 @@ def test_schema_check_refuses_an_unknown_field() -> None:
     ]
 
 
-def test_schema_check_refuses_a_value_breaking_a_declared_rule() -> None:
+def test_schema_check_refuses_a_value_breaking_a_declared_rule(
+    check_root: Path,
+) -> None:
     """A status outside the declared values fails at that field."""
     value = {**_check_record(), "status": STATUS.BLOCKED}
 
-    assert _validate_check_record(value) == [
+    assert _validate_check_record(check_root, value) == [
         {
             "file": "candidate.json",
             "schema": CHECK_SCHEMA,
@@ -284,9 +310,9 @@ def test_schema_check_refuses_a_value_breaking_a_declared_rule() -> None:
     ]
 
 
-def test_record_whose_kind_has_no_schema_file_is_refused() -> None:
+def test_record_whose_kind_has_no_schema_file_is_refused(check_root: Path) -> None:
     """Loading by kind refuses a kind without `schemas/<kind>.schema.json`."""
-    store = SCHEMA.SchemaStore(REPO_ROOT)
+    store = SCHEMA.SchemaStore(check_root)
     record = SCHEMA.Record("x.json", {"kind": "no_such_kind_for_test"})
 
     assert SCHEMA.validate_kind(store, record) == [
@@ -294,12 +320,12 @@ def test_record_whose_kind_has_no_schema_file_is_refused() -> None:
     ]
 
 
-def test_record_kind_loads_its_named_schema() -> None:
+def test_record_kind_loads_its_named_schema(check_root: Path) -> None:
     """A kind with its own file is validated against that file."""
-    store = SCHEMA.SchemaStore(REPO_ROOT)
+    store = SCHEMA.SchemaStore(check_root)
     record = SCHEMA.Record("x.json", _check_record())
 
-    assert SCHEMA.schema_for_kind(REPO_ROOT, SCHEMA.REPORT_KIND) == CHECK_SCHEMA
+    assert SCHEMA.schema_for_kind(check_root, SCHEMA.REPORT_KIND) == CHECK_SCHEMA
     assert SCHEMA.validate_kind(store, record) == []
 
 
