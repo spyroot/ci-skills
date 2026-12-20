@@ -685,7 +685,7 @@ def test_action_plan_public_uses_canonical_body_digest() -> None:
             READ_TOOLS.ReadExit.BLOCKED,
             "RESOURCE_NOT_FOUND",
             "provider_404",
-            "--gitlab private|public",
+            f"{ENDPOINTS.GITLAB_TARGET_OPTION} {'|'.join(ENDPOINTS.GITLAB_SELECTORS)}",
         ),
         (
             lambda: CLI_API.APIError("authentication"),
@@ -878,7 +878,8 @@ def test_read_cli_requested_read_output_detects_mode_and_boundaries(
             "ci-api",
             (
                 "Verify the endpoint path, project ID, and target selection "
-                "(--gitlab private|public or --host)."
+                f"({ENDPOINTS.GITLAB_TARGET_OPTION} "
+                f"{'|'.join(ENDPOINTS.GITLAB_SELECTORS)} or --host)."
             ),
         ),
         (
@@ -1110,9 +1111,9 @@ def test_read_cli_parsers_configure_options_defaults_and_exclusivity() -> None:
             "gitlab",
             "--host",
             "gitlab.example.test",
-            "--gitlab",
+            ENDPOINTS.GITLAB_TARGET_OPTION,
             "private",
-            "--gitlab-profile",
+            CATALOG.GITLAB_PROFILE_OPTION,
             "ops",
             "--token-file",
             "/tmp/tok",
@@ -1510,9 +1511,9 @@ def test_read_cli_api_callbacks_constructs_check_and_get_workflows() -> None:
             "gitlab",
             "--host",
             "gitlab.example.test",
-            "--gitlab",
+            ENDPOINTS.GITLAB_TARGET_OPTION,
             "private",
-            "--gitlab-profile",
+            CATALOG.GITLAB_PROFILE_OPTION,
             "ops",
             "--token-file",
             "/tmp/tok",
@@ -1569,9 +1570,9 @@ def test_read_cli_api_callbacks_constructs_check_and_get_workflows() -> None:
             "github",
             "--host",
             "api.github.com",
-            "--gitlab",
+            ENDPOINTS.GITLAB_TARGET_OPTION,
             "public",
-            "--gitlab-profile",
+            CATALOG.GITLAB_PROFILE_OPTION,
             "pub",
             "--token-file",
             "/tmp/gh",

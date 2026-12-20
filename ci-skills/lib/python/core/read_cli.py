@@ -30,6 +30,7 @@ from lib.python.core.api_read import (
 from lib.python.core.catalog import SCHEMA_VERSION, describe
 from lib.python.core.cli import MachineArgumentParser, add_gitlab_selection_arguments
 from lib.python.core.cli_api import APIError
+from lib.python.core.endpoints import GITLAB_SELECTORS, GITLAB_TARGET_OPTION
 from lib.python.core.executor import WorkflowExecutor
 from lib.python.core.json_types import JSONObject, JSONValue, json_string
 from lib.python.core.logging import add_log_arguments, log_event
@@ -93,9 +94,10 @@ def _failure_next_step(reason: str, code: int, program: str) -> str:
     if code == ReadExit.USAGE:
         return _usage_next_step(program)
     if reason == REASON_PROVIDER_404:
+        selectors = "|".join(GITLAB_SELECTORS)
         return (
             "Verify the endpoint path, project ID, and target selection "
-            "(--gitlab private|public or --host)."
+            f"({GITLAB_TARGET_OPTION} {selectors} or --host)."
         )
     if reason in {REASON_AUTHENTICATION, REASON_AUTHORIZATION}:
         return (
