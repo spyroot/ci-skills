@@ -19,11 +19,11 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 | TD-11 | Legacy `[gitlab]`, `[gitlab.NAME]` and `--gitlab-profile` read for one release | [GitLab targets][t-dec] |
 | TD-12 | `routing` not yet in `gitlab_job` and `gitlab_pipeline` read and watch results | [GitLab targets][t-dec] |
 | TD-13 | Schema vs `catalog.py` `subcommands.*.requires_authorities` conflict | [Command schema][cmd-schema] |
-| TD-14 | `ocp-node-image.md` unregistered, `SKILL.md` above 4 KB, four references | [CI09][ci09-plan], [study][study] |
+| TD-14 | `ocp-node-image.md` unregistered, `SKILL.md` above 4 KB; four references unchecked | [CI09][ci09-plan] |
 | TD-15 | Runtime reliability (5 defects), `#167` smoke fixes, `#180–#182, #184` backlog | [Open PR plan][pr-plan] |
 | TD-16 | Unproven live proofs (`G-005`, `G-CI17-02..04`, `G-003`) & runner create flags | [Toolbelt][toolbelt-7] |
 | TD-17 | `reference.py` answers an unknown flag with `--json` by a traceback | [CI02 contract][ci02-contract] |
-| TD-18 | `--receipt-out` text says shareable; receipts name the GitLab instance | [CI02 contract][ci02-contract] |
+| TD-18 | `--receipt-out` text says shareable; committed receipts carry URL fields | [CI02 contract][ci02-contract] |
 | TD-19 | A missing and an unreadable credential file give the same reason | `access/sources.py` |
 | TD-20 | Two TOML blocks in `podman-in-pod.md` are fenced as `conf` | `ci-skills/references/` |
 
@@ -55,10 +55,10 @@ TD-14: on main `reference.py get ocp-node-image --json` still answers `reference
 review on a branch not yet on main, and the [CI09 plan][ci09-plan] owns it. `ci-skills/SKILL.md` is 101 lines and
 6,225 bytes, above the 4 KB router that the [context-load study][study] recommends; low-context H8 owns the guide.
 The stale descriptions in `gitlab-runner-helm.md`, `gitlab-runner-manager.md`, `gitlab-agent.md` and `tool-pod.md`
-were not re-verified, because the row names no passage. Two earlier gaps are closed: all 34 commands answer `--help`
-and `--describe` without the Kubernetes package, and the top-level `--job-url` of `gitlab_job.py` belongs to its
-default verb `get`, while `list` declares no required option (`missing_required_options`, tested in
-`tests/python/test_catalog.py`).
+were not re-verified, because the row names no passage. Two earlier gaps are closed: all 34 commands exit 0 for
+`--help` and `--describe --json` without the Kubernetes package, and the top-level `--job-url` of `gitlab_job.py` is
+the requirement of its default verb `get`, while `list` declares no required option (`missing_required_options`,
+tested in `tests/python/test_catalog.py`).
 TD-15: runtime reliability backlog (`cli_api.py` `RequestDeadline.sub_deadline` + K8s `timeout=`,
 `cluster_agent/cli.py:193` uncaught `HelmError`, `gitlab_agent.py delete` `PENDING` journal reconciliation,
 `tools/qualify_agent_cleanup.py` atomic write/`--overwrite`, `access_check.py`/`event_trace` lookback bound), `#167`
@@ -73,13 +73,13 @@ the usage failure reaches `navigate_render.human`, which rejects the failure rec
 with argparse usage. The other 33 commands under `ci-skills/bin` answer the same probe with a JSON failure on stdout.
 TD-18: the `--receipt-out` text of `gitlab_access.py`, `gitlab_milestone.py`, `gitlab_issue.py`, `gitlab_wiki.py`
 and `gitlab_runner.py` reads "sanitized, shareable". Their committed receipts under `tests/acceptance/receipts/`
-carry `origin` and `identity.web_url`, which name the GitLab instance. The text does not say which identifiers a
-receipt keeps; changing the text or the content is a maintainer decision.
-TD-19: `read_token_file` in `ci-skills/lib/python/access/sources.py` raises `credential_file_unavailable` when the
-file is absent and when reading it fails with an `OSError` such as a permission error. `core/read_cli.py` maps that
-reason to one exit code, so the caller cannot tell a missing file from an unreadable one.
+carry the URL fields `origin` and `identity.web_url`. The text does not say which identifiers a receipt keeps;
+changing the text or the content is a maintainer decision.
+TD-19: `read_token_file` in `ci-skills/lib/python/access/sources.py` raises `credential_file_unavailable` for an
+absent file, a file above 4096 bytes, and an `OSError` or `UnicodeError` while reading, such as a permission error.
+`core/read_cli.py` maps that reason to one exit code, so the caller cannot tell these cases apart.
 TD-20: the `[storage]` example and the `[containers]` and `[engine]` example in `podman-in-pod.md` are TOML and are
-fenced as `conf`; the other references fence TOML as `toml`. Only highlighting differs.
+fenced as `conf`; the other references fence TOML as `toml`. The fence tag is the only difference recorded.
 
 [ci13-plan]: completed/ci13-image-build-readiness.md#progress
 [ci13-phase]: ../phases/CI13-IMAGE-BUILD-READINESS.md#implementation-plan
