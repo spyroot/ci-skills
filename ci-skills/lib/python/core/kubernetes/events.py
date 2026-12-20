@@ -10,7 +10,7 @@ from __future__ import annotations
 from argparse import Namespace
 from collections.abc import Mapping, MutableMapping, MutableSequence, Sequence
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Final, Optional
 
 from lib.python.access.kubernetes import kubectl_argv, kubernetes_env
 from lib.python.core.collection import CommandReadError, _read_json, _search
@@ -21,6 +21,34 @@ from lib.python.core.report import report
 from lib.python.core.runtime import sanitize
 from lib.python.core.target import Target, kubernetes_label
 from lib.python.core.time_window import DEFAULT_WINDOW, _timestamp, parse_window
+
+EVENT_LIST_CHUNK_SIZE: Final[str] = "5000"
+EVENT_LIST_TIMEOUT_SECONDS: Final[int] = 300
+
+
+def _read_event_list(target: Target, resource: str) -> JSONValue:
+    """List one Kubernetes event resource cluster-wide using bounded pagination.
+
+    :param target: Bound Kubernetes target for the event list query.
+    :param resource: Kubernetes event resource name (for example, ``events.events.k8s.io``).
+    :returns: Decoded JSON payload returned by ``kubectl get``.
+    :raises CommandReadError: If ``kubectl`` fails or returns unreadable JSON.
+    :raises TargetError: If pinned kubeconfig sources changed or are unreadable.
+    :raises OSError: If a native process cannot be started.
+    """  # noqa: DOC502 - Target/query helpers and worker reads propagate failures.
+    return _read_json(
+        kubectl_argv(
+            target,
+            "get",
+            resource,
+            "-A",
+            f"--chunk-size={EVENT_LIST_CHUNK_SIZE}",
+            "-o",
+            "json",
+        ),
+        env=kubernetes_env(target),
+        timeout=EVENT_LIST_TIMEOUT_SECONDS,
+    )
 
 
 def _event_data(
@@ -40,10 +68,7 @@ def _event_data(
     """  # noqa: DOC502 - Target/query helpers and worker reads propagate failures.
     preferred_key = "events_v1"
     try:
-        preferred = _read_json(
-            kubectl_argv(target, "get", "events.events.k8s.io", "-A", "-o", "json"),
-            env=kubernetes_env(target),
-        )
+        preferred = _read_event_list(target, "events.events.k8s.io")
         return {preferred_key: _items(preferred)}, [], None
     except (CommandReadError, TypeError) as exc:
         preferred_reason = str(exc)
@@ -55,10 +80,7 @@ def _event_data(
         )
     core_key = "core_events"
     try:
-        core = _read_json(
-            kubectl_argv(target, "get", "events", "-A", "-o", "json"),
-            env=kubernetes_env(target),
-        )
+        core = _read_event_list(target, "events")
         return (
             {core_key: _items(core)},
             [{"source": preferred_key, "reason": "compatibility_fallback"}],
@@ -87,7 +109,7 @@ def _event_parts(
     """
     meta = _meta(event)
     obj = event["regarding"] if "regarding" in event else event.get("involvedObject")
-    series = event.get("series", {})
+    series = event.get("series")
     if series is None:
         series = {}
     if (
@@ -101,7 +123,7 @@ def _event_parts(
     # still identifies the record for the filters and report below.
     for container, fields in (
         (meta, ("namespace", "creationTimestamp")),
-        (obj, ("kind", "namespace", "name", "uid")),
+        (obj, ("kind", "namespace", "uid")),
         (series, ("lastObservedTime",)),
         (
             event,
@@ -220,7 +242,7 @@ class EventInventory:
             "reason": reason,
             "type": event_view.text("type"),
             "message": sanitize(
-                event_view.text("note") or event_view.text("message") or "", 1000
+                event_view.text("note") or event_view.text("message") or ""
             ),
             "count": series.get("count")
             or event.get("deprecatedCount")
@@ -266,7 +288,7 @@ class EventInventory:
             key=lambda item: (
                 str(item["timestamp"]),
                 str(item["namespace"] or ""),
-                str(item["name"] or ""),
+                str(item["name"]),
             ),
         )
 
