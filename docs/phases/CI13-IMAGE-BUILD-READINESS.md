@@ -27,7 +27,7 @@ This document plans from:
 - the project motivation in [`README.md`](../../README.md#motivation): one combo instead of many hand-rolled
   calls, less context, the same result in one go;
 - the six-row evidence model in
-  [`docs/exec-plans/active/gitlab-toolbelt-plan.md`](../exec-plans/active/gitlab-toolbelt-plan.md) block 7, which
+  [`docs/exec-plans/completed/gitlab-toolbelt-plan.md`](../exec-plans/completed/gitlab-toolbelt-plan.md) block 7, which
   defines how a chain is proven through runner registration and an external test job, and the owner's rule that
   only a live-tested head merges;
 - the [contribution guide](../contribution_guide.md), sections 2 (one atomic callback), 3 (compose a thin
