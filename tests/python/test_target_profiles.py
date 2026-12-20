@@ -1968,7 +1968,11 @@ def test_api_blocked_result_names_the_selected_token_file(
     event = result_event(result.stderr)
 
     assert result.returncode == ReadExit.MISSING
-    assert result.stdout == ""
+    payload = json.loads(result.stdout)
+    assert payload["kind"] == "ci_api"
+    assert payload["status"] == STATUS.BLOCKED
+    assert payload["exit_code"] == int(ReadExit.MISSING)
+    assert payload["reason"] == "credential_file_unavailable"
     assert event["result"] == STATUS.BLOCKED
     assert_target_report(event["details"], placed, f"file:{missing.resolve()}")
     assert read_journal(call_journal) == []
