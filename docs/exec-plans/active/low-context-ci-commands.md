@@ -17,11 +17,15 @@ A successful machine read should spend its output budget on the requested data.
 - [x] BASE. Mapped the reported calls to source at `fd757b83bbe3e664216b145446f37615f562c536` and existing issues.
 - [x] REPLAY. Recorded a paired consumer-guide trial on installed revision `12ddee80`.
   See [replay results](#paired-consumer-replay).
-- [ ] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help.
-  On main, `fecc7a5` added `schemas/command-help.schema.json` and compact `-h --json` help for the four families,
-  and `9c3a9da` removed the eager third-party imports from all 34 commands under `ci-skills/bin`.
-  Still missing: bare `ci-api --json` exits 64 with reason `invalid_arguments` but names no missing verb or provider,
-  and the installed no-Kubernetes case in `tests/python/test_installed_package.py` covers two of the four families.
+- [ ] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help
+  (completed: `fecc7a5` made merge-request and pipeline discovery offline and added
+  `schemas/command-help.schema.json` with compact `-h --json` help for the four families; since `9c3a9da` all 34
+  commands under `ci-skills/bin` answer `--help` and `--describe --json` without third-party packages; `1e17bef`
+  names the missing verb and provider on bare `ci-api --json` and extends the installed no-Kubernetes case to the
+  four families, both flag orders and the `watch` flags; remaining: parse each verb's examples with its parser and
+  check option membership against the parser for every verb of the four families, navigate one version 3 reference
+  node through the installed package, and repeat the installed cases with the short names once H3 delivers them).
+  Each acceptance sentence and its evidence is under [H1 acceptance evidence](#h1-acceptance-evidence).
 - [ ] H2. Deliver quiet machine reads, actionable errors and the target migration procedure.
 - [ ] H3. Deliver packaged commands and native client lookup in a non-interactive shell.
 - [ ] H4. Deliver callback-backed job and pipeline reads with their existing output and exit behavior.
@@ -29,8 +33,8 @@ A successful machine read should spend its output budget on the requested data.
 - [ ] H6. Deliver per-job queue visibility and failed-job trace retrieval.
 - [ ] H7. Deliver a head-checked MR merge using the existing confirmation and read-back workflow.
 - [ ] H8. Finish the short skill guide and replay the consumer tasks against the installed candidate.
-  The short guide is delivered: `ci-skills/SKILL.md` is 101 lines on main. The consumer replay on the installed
-  candidate is still owed.
+  `ci-skills/SKILL.md` is 101 lines on main; its target selection section still precedes the command index, and
+  the consumer replay on the installed candidate is still owed.
 
 ## Surprises & Discoveries
 
@@ -53,7 +57,10 @@ The baseline skill guide is 418 lines and 23,958 bytes. Consumers reported about
 15–20 seconds to inspect four or five MRs, and one 900-second watch timeout. Those figures describe the incident.
 The [context-load study][study] measured a separate workload and found that wrong command guesses cost extra calls.
 
-The statement above that `ci-api -h --json` prints human help no longer holds on main. In a checkout of `bd4e779`,
+The statements above that `ci-api -h --json` prints human help and that bare `ci-api --json` writes only generic
+usage no longer hold on main: bare `ci-api --json` also writes a JSON record to stdout, and since `1e17bef` that
+record names the missing verb and provider. The probe conditions are under
+[H1 acceptance evidence](#h1-acceptance-evidence). In a checkout of `bd4e779`,
 with the Kubernetes package made unimportable, all 34 commands under `ci-skills/bin` answer `--help` and
 `--describe --json` with exit 0; at `7b2f606` the same probe stopped 18 of them at an import error. `-h --json`
 returns one JSON record with zero stderr bytes, identical in either flag order, for `ci-api`, `gitlab_mr.py`,
@@ -82,9 +89,10 @@ exits 1 with a Python traceback.
 
 The [paired consumer replay](#paired-consumer-replay) measures the effect of revising the guide on the installed
 baseline. The candidate still needs the runtime changes, the same consumer replay, remote checks and live receipts.
-Offline help and the compact help record for H1 are on main; H1 still lacks the named missing input on bare
-`ci-api --json` and installed coverage of all four families. The short guide for H8 is delivered and its consumer
-replay is still owed.
+Most of H1 is on main: offline help, the compact help record, the named missing input on bare `ci-api --json` and
+installed coverage of the four families, with the evidence under [H1 acceptance evidence](#h1-acceptance-evidence).
+H1 still lacks per-verb example parsing, an installed reference-node navigation and the short-name repeat. For H8
+the guide is 101 lines and its consumer replay is still owed.
 
 ## Context and Orientation
 
@@ -528,6 +536,49 @@ pre-change MR evidence ends in `ModuleNotFoundError: No module named 'kubernetes
 with the installed revision, command, exit, stream sizes, request count and the bounded observed fact.
 Record old/new catalog or schema diffs in their owning capability PR.
 
+### H1 acceptance evidence
+
+Each sentence of the H1 acceptance and what shows it on main. Test names are in
+`tests/python/test_installed_package.py` unless another file is named.
+
+- Installed subprocess case with Kubernetes unavailable, proven by an import probe:
+  `test_installed_gitlab_discovery_without_kubernetes`, whose runner blocks the import, sockets and child processes.
+- The old merge-request help failing and the candidate passing under identical conditions: a probe that runs each
+  checkout's `ci-skills/bin` entrypoints with the project's Python 3.11 interpreter from an unrelated directory,
+  under `env -i` with an empty home and `PATH=/usr/bin:/bin`, network not blocked. The import shim is a directory
+  holding a `kubernetes` package whose `__init__.py` raises `ImportError`, put first through `PYTHONPATH`; with it
+  `import kubernetes` raises `ImportError`. At `c840c96`, the parent of `fecc7a5`, `gitlab_mr.py` and
+  `gitlab_pipeline.py` exit 1 on `--help` and on `--describe` with zero stdout bytes and 1,693 (MR) or 1,464
+  (pipeline) stderr bytes ending in that `ImportError`. On main the same four calls exit 0 with zero stderr bytes and
+  5,315 and 5,933 (MR `--help` and `--describe`) or 6,020 and 6,711 (pipeline) stdout bytes. Python 3.9 runs
+  neither revision, because both import `datetime.UTC`.
+- `--help` and `--describe` for each family: the same test, over `ci-api`, `gitlab_mr.py`, `gitlab_pipeline.py` and
+  `gitlab_job.py`.
+- Both JSON-help flag orders identical, schema-valid and silent on stderr: the same test runs `-h --json` and
+  `--json -h` for every scope.
+- All six keys compared with the same scope's human help: the same test, for every scope.
+- A missing required key fails validation: the `missing_usage` fixture of
+  `test_command_help_schema_immutability_and_independent_verb_contracts` in `tests/python/test_catalog.py`.
+- Bare `ci-api --json` exits 64 and names the missing verb and provider:
+  `test_installed_api_usage_failure_names_missing_inputs_without_kubernetes`, and
+  `test_read_cli_api_usage_failure_names_missing_inputs` in `tests/python/test_boundary_contracts.py`.
+- The installed legacy paths before H3: the installed tests run the entrypoints under `ci-skills/bin`. The repeat
+  with the short names is still open and stays with H1 until H3 delivers the short names.
+- `--describe` validated against the command schema: the same installed test, against
+  `schemas/command-contract.schema.json`.
+- One version 3 reference node navigated: from the checkout only, by
+  `test_reference_cli_expands_nodes_without_fetching_optional_references` in `tests/python/test_propositions.py`,
+  which selects the `gitlab_runner.py` node under the `validate` job.
+  `test_installed_reference_schema_validates_v3_and_resolves_watch_pointers` checks the version 3 schema and its
+  `watch` pointers but selects no node, so the navigation through the installed package is still open.
+- `watch` advertises its timeout, interval and related-name flags: the same installed test reads
+  `HELP_VERB_OPTIONS` from `core/catalog.py` and checks each verb's declared options in its compact help.
+
+Still open from the H1 plan of work: each example as a parser test, and option membership checked against the parser
+for every verb. Only the `gitlab_repository.py` and `gitlab_milestone.py` examples are parsed, by
+`test_pre_use_examples_plan_without_files_and_apply_with_live_evidence` in `tests/python/test_cli_contract.py`; the
+four families' examples are matched as text against their human help.
+
 ### Paired consumer replay
 
 On 2026-11-25, `gpt-6-luna` replayed ten incident tasks and the two later discovery examples. Each pair used
@@ -613,6 +664,9 @@ The November 25 review added the exact-head,
 destination, install-recovery and offline-help cases, observable queue progress, proof owners and replay criteria.
 A later revision recorded what of H1 reached main in `fecc7a5` and `9c3a9da`, what H1 still lacks, and that the H8
 short guide is delivered, because the H1 Progress line still described that work as absent from main.
+A further revision recorded what `1e17bef` added to H1 and the evidence for each acceptance sentence, kept H1 open
+for the per-verb example parsing, the installed reference-node navigation and the short-name repeat, and corrected
+the H8 sub-line, because the guide's target selection still precedes its command index.
 
 [cli]: ../../phases/CI02-CLI.md
 [ref]: ../../phases/CI09-REFERENCE.md
