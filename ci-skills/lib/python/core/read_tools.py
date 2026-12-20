@@ -45,12 +45,20 @@ class ReadExit(IntEnum):
 MAX_READ_BYTES: Final = 1024 * 1024
 MAX_READ_LINES: Final = 200
 MAX_READ_RETRY_AFTER: Final = 5
+REASON_AUTHENTICATION: Final = "authentication"
+REASON_AUTHORIZATION: Final = "authorization"
+REASON_PROVIDER_404: Final = "provider_404"
+REASON_CREDENTIAL_FILE_UNAVAILABLE: Final = "credential_file_unavailable"
+REASON_CREDENTIAL_FILE_INVALID: Final = "credential_file_invalid"
+REASON_RESPONSE_TOO_LARGE: Final = "response_too_large"
+REASON_INVALID_ARGUMENTS: Final = "invalid_arguments"
+ERROR_INVALID_ARGUMENTS: Final = "INVALID_ARGUMENTS"
 
 READ_FAILURE_MESSAGES: Final[Mapping[str, str]] = MappingProxyType(
     {
-        "authentication": "AUTHORIZATION_FAILED",
-        "authorization": "AUTHORIZATION_FAILED",
-        "provider_404": "RESOURCE_NOT_FOUND",
+        REASON_AUTHENTICATION: "AUTHORIZATION_FAILED",
+        REASON_AUTHORIZATION: "AUTHORIZATION_FAILED",
+        REASON_PROVIDER_404: "RESOURCE_NOT_FOUND",
         "transport": "CONNECTIVITY_FAILED",
         "timeout": "PROVIDER_UNAVAILABLE",
         "provider_408": "PROVIDER_UNAVAILABLE",

@@ -16,9 +16,11 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Optional
 
+from lib.python.core.cli_api import RequestDeadline
 from lib.python.core.json_types import JSONObject, copy_json_object
 from lib.python.core.kubernetes.kubernetes import KubernetesError, KubernetesService
 from lib.python.core.kubernetes.nvidia_gpu.models import (
+    ALL_NODES,
     ALLOCATION_CONFLICT,
     ALLOCATION_DEVICE_PLUGIN,
     ALLOCATION_DRA,
@@ -27,6 +29,15 @@ from lib.python.core.kubernetes.nvidia_gpu.models import (
     COMPLETED_VALIDATOR_PREFIXES,
     DAEMONSETS,
     DEVICE_CLASSES,
+    ERR_K8S_LIST_FAILED,
+    FINDING_DAEMONSET_UNHEALTHY,
+    FINDING_DRIVER_CR_UNMATCHED,
+    FINDING_DRIVER_DRIFT,
+    FINDING_DRIVER_POD_UNHEALTHY,
+    FINDING_DRIVER_POOL_NOT_READY,
+    FINDING_DRIVER_SELECTOR_OVERLAP,
+    FINDING_MCP_DEGRADED,
+    FINDING_UPGRADE_FAILED,
     GPU_CLUSTERS,
     LABEL_CUDA_DRIVER_FULL,
     LABEL_CUDA_RUNTIME_FULL,
@@ -59,6 +70,7 @@ from lib.python.core.kubernetes.nvidia_gpu.models import (
     MachineConfigPoolInfo,
     PodHealth,
 )
+from lib.python.core.runtime import error_class
 
 NVIDIA_MC_KEYWORDS: tuple[str, ...] = ("nvidia", "gpu", "mok", "cdi", "iommu", "vfio")
 DRIVER_ERROR_TOKENS: tuple[str, ...] = (
@@ -71,50 +83,118 @@ DRIVER_ERROR_TOKENS: tuple[str, ...] = (
 )
 
 
+def _optional_get(
+    service: KubernetesService,
+    resource: str,
+    output_format: str,
+    namespace: Optional[str] = None,
+    deadline: Optional[RequestDeadline] = None,
+) -> Optional[str]:
+    """Run one optional ``kubectl get`` and return stdout, or ``None`` when absent.
+
+    :param service: Verified Kubernetes service.
+    :param resource: Qualified Kubernetes resource name.
+    :param output_format: ``kubectl -o`` format (such as ``json`` or ``name``).
+    :param namespace: Optional namespace scope.
+    :param deadline: Optional shared operation deadline bounding the call.
+    :returns: Command stdout when the resource exists, or ``None`` if absent.
+    :raises KubernetesError: If an unexpected API or transport error occurs.
+    """
+    argv = ["get", resource, "-o", output_format]
+    if namespace is not None:
+        argv = ["get", resource, "-n", namespace, "-o", output_format]
+    result = (
+        service.command(*argv, timeout=deadline.remaining())
+        if deadline is not None
+        else service.command(*argv)
+    )
+    if result.returncode:
+        detail = f"{result.stdout}\n{result.stderr}".casefold()
+        if (
+            error_class(result) == "resource_unavailable"
+            or "not found" in detail
+            or "notfound" in detail
+            or "404" in detail
+        ):
+            return None
+        raise KubernetesError(f"{ERR_K8S_LIST_FAILED}:{resource}")
+    return result.stdout
+
+
 def _optional_list(
     service: KubernetesService,
     resource: str,
     namespace: Optional[str] = None,
+    deadline: Optional[RequestDeadline] = None,
 ) -> list[JSONObject]:
     """List one Kubernetes resource, returning empty when the API/CRD is absent.
 
     :param service: Verified Kubernetes service.
     :param resource: Qualified Kubernetes resource name.
     :param namespace: Optional namespace scope.
+    :param deadline: Optional shared operation deadline bounding the call.
     :returns: List of object mappings, or empty when the CRD/API is absent.
     :raises KubernetesError: If an unexpected API or transport error occurs.
     """
-    argv = ["get", resource, "-o", "json"]
-    if namespace is not None:
-        argv = ["get", resource, "-n", namespace, "-o", "json"]
-    result = service.command(*argv)
-    if result.returncode:
-        detail = f"{result.stdout}\n{result.stderr}".casefold()
-        if (
-            "the server doesn't have a resource type" in detail
-            or "not found" in detail
-            or "404" in detail
-        ):
-            return []
-        raise KubernetesError(f"k8s_list_failed:{resource}")
+    stdout = _optional_get(
+        service, resource, "json", namespace=namespace, deadline=deadline
+    )
+    if stdout is None:
+        return []
     try:
-        document = json.loads(result.stdout) if result.stdout.strip() else {}
+        document = json.loads(stdout) if stdout.strip() else {}
     except json.JSONDecodeError as exc:
         raise KubernetesError(f"k8s_list_parse_failed:{resource}") from exc
     items = document.get("items", []) if isinstance(document, dict) else []
     return [item for item in items if isinstance(item, dict)]
 
 
+def _optional_names(
+    service: KubernetesService,
+    resource: str,
+    namespace: Optional[str] = None,
+    deadline: Optional[RequestDeadline] = None,
+) -> list[str]:
+    """List only object names for one resource without fetching full payloads.
+
+    Uses ``kubectl get <resource> -o name`` so large cluster-scoped objects
+    (such as OpenShift ``MachineConfig`` Ignition bundles) do not transfer
+    multi-megabyte JSON bodies when only ``metadata.name`` is inspected.
+
+    :param service: Verified Kubernetes service.
+    :param resource: Qualified Kubernetes resource name.
+    :param namespace: Optional namespace scope.
+    :param deadline: Optional shared operation deadline bounding the call.
+    :returns: Object names with any ``<kind>/`` prefix stripped, or empty when absent.
+    :raises KubernetesError: If an unexpected API or transport error occurs.
+    """  # noqa: DOC502 - Delegates KubernetesError propagation to _optional_get.
+    stdout = _optional_get(
+        service, resource, "name", namespace=namespace, deadline=deadline
+    )
+    if stdout is None:
+        return []
+    names: list[str] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        _, slash, remainder = line.partition("/")
+        names.append(remainder if slash else line)
+    return names
+
+
 def _list_items(
     service: KubernetesService,
     resource: str,
     namespace: Optional[str] = None,
+    deadline: Optional[RequestDeadline] = None,
 ) -> list[JSONObject]:
     """List one core Kubernetes resource required for GPU health inspection.
 
     :param service: Verified Kubernetes service.
     :param resource: Qualified Kubernetes resource name.
     :param namespace: Optional namespace scope.
+    :param deadline: Optional shared operation deadline bounding the call.
     :returns: List of object mappings.
     """
     argv = (
@@ -122,7 +202,11 @@ def _list_items(
         if namespace is not None
         else ["get", resource, "-o", "json"]
     )
-    document = service.json(*argv)
+    document = (
+        service.json(*argv, timeout=deadline.remaining())
+        if deadline is not None
+        else service.json(*argv)
+    )
     items = document.get("items", []) if isinstance(document, dict) else []
     return [item for item in items if isinstance(item, dict)]
 
@@ -212,15 +296,16 @@ def _parse_cluster_policy(item: JSONObject) -> JSONObject:
         if isinstance(driver.get("usePrecompiled"), bool)
         else None
     )
+    service_monitor = dcgm_exp.get("serviceMonitor")
     return {
         "name": str(metadata.get("name", "")),
         "uid": str(metadata.get("uid", "")),
         "state": str(status["state"]) if status.get("state") else None,
-        "use_nvidia_driver_crd": bool(driver.get("useNvidiaDriverCRD", False)),
-        "use_ocp_driver_toolkit": bool(operator.get("use_ocp_driver_toolkit", False)),
+        "use_nvidia_driver_crd": bool(driver.get("useNvidiaDriverCRD")),
+        "use_ocp_driver_toolkit": bool(operator.get("use_ocp_driver_toolkit")),
         "runtime_class": operator.get("runtimeClass"),
         "driver": {
-            "enabled": bool(driver.get("enabled", False)),
+            "enabled": bool(driver.get("enabled")),
             "repository": repository,
             "image": driver.get("image"),
             "version": driver.get("version"),
@@ -230,22 +315,19 @@ def _parse_cluster_policy(item: JSONObject) -> JSONObject:
             "upgrade_policy": copy_json_object(driver.get("upgradePolicy") or {}),
         },
         "toolkit": {
-            "enabled": bool(toolkit.get("enabled", False)),
+            "enabled": bool(toolkit.get("enabled")),
             "version": toolkit.get("version"),
         },
         "cdi": {
-            "enabled": bool(cdi.get("enabled", False)),
-            "default": bool(cdi.get("default", False)),
+            "enabled": bool(cdi.get("enabled")),
+            "default": bool(cdi.get("default")),
         },
         "gfd": {
-            "enabled": bool(gfd.get("enabled", False)),
+            "enabled": bool(gfd.get("enabled")),
             "version": gfd.get("version"),
         },
-        "dcgm_exporter_service_monitor": bool(
-            (dcgm_exp.get("serviceMonitor") or {}).get("enabled", False)
-            if isinstance(dcgm_exp.get("serviceMonitor"), dict)
-            else False
-        ),
+        "dcgm_exporter_service_monitor": isinstance(service_monitor, dict)
+        and bool(service_monitor.get("enabled")),
     }
 
 
@@ -274,11 +356,11 @@ def _parse_daemonsets(items: Sequence[JSONObject]) -> list[DaemonSetHealth]:
     for item in items:
         metadata = item.get("metadata") or {}
         status = item.get("status") or {}
-        desired = int(status.get("desiredNumberScheduled", 0) or 0)
-        current = int(status.get("currentNumberScheduled", 0) or 0)
-        ready = int(status.get("numberReady", 0) or 0)
-        updated = int(status.get("updatedNumberScheduled", 0) or 0)
-        available = int(status.get("numberAvailable", 0) or 0)
+        desired = int(status.get("desiredNumberScheduled") or 0)
+        current = int(status.get("currentNumberScheduled") or 0)
+        ready = int(status.get("numberReady") or 0)
+        updated = int(status.get("updatedNumberScheduled") or 0)
+        available = int(status.get("numberAvailable") or 0)
         healthy = desired == current == ready == updated == available
         results.append(
             DaemonSetHealth(
@@ -312,24 +394,32 @@ def _pod_failure_reason(pod: JSONObject) -> Optional[str]:
             terminated = state.get("terminated")
             if (
                 isinstance(terminated, dict)
-                and int(terminated.get("exitCode", 0) or 0) != 0
+                and int(terminated.get("exitCode") or 0) != 0
             ):
                 return str(terminated.get("reason") or f"exit:{terminated['exitCode']}")
     return None
 
 
-def _parse_pods(items: Sequence[JSONObject]) -> tuple[list[PodHealth], list[str]]:
+def _parse_pods(
+    items: Sequence[JSONObject],
+    node_filter: str = ALL_NODES,
+) -> tuple[list[PodHealth], list[str]]:
     """Classify controller, validator, and unhealthy driver/operand pods.
 
     :param items: Raw Kubernetes Pod objects in the GPU Operator namespace.
+    :param node_filter: ``*`` for all nodes or an exact node name scoping
+        non-controller pods and driver errors.
     :returns: Tuple of summarized pods and detected non-standard/driver error findings.
     """
     summaries: list[PodHealth] = []
     driver_errors: list[str] = []
     for pod in items:
         metadata = pod.get("metadata") or {}
+        spec = pod.get("spec") or {}
         status = pod.get("status") or {}
         name = str(metadata.get("name", ""))
+        raw_node = spec.get("nodeName")
+        node_name = str(raw_node) if raw_node else None
         phase = str(status.get("phase", ""))
         reason = _pod_failure_reason(pod)
         containers = status.get("containerStatuses") or []
@@ -348,12 +438,18 @@ def _parse_pods(items: Sequence[JSONObject]) -> tuple[list[PodHealth], list[str]
         elif "driver" in name:
             role = "driver"
             ready = phase == "Running" and all_ready
-            if not ready:
-                detail = reason or phase or "not_ready"
-                driver_errors.append(f"{name}:{detail}")
         else:
             role = "operand"
             ready = (phase == "Running" and all_ready) or phase == "Succeeded"
+        if (
+            node_filter != ALL_NODES
+            and role != "controller"
+            and node_name != node_filter
+        ):
+            continue
+        if role == "driver" and not ready:
+            detail = reason or phase or "not_ready"
+            driver_errors.append(f"{name}:{detail}")
         if role in {"controller", "validator"} or not ready:
             summaries.append(
                 PodHealth(
@@ -362,6 +458,7 @@ def _parse_pods(items: Sequence[JSONObject]) -> tuple[list[PodHealth], list[str]
                     phase=phase,
                     ready=ready,
                     reason=reason,
+                    node_name=node_name,
                 )
             )
     return sorted(summaries, key=lambda entry: entry.name), sorted(driver_errors)
@@ -387,12 +484,12 @@ def _parse_mcps(items: Sequence[JSONObject]) -> list[MachineConfigPoolInfo]:
             MachineConfigPoolInfo(
                 name=str(metadata.get("name", "")),
                 uid=str(metadata.get("uid", "")),
-                paused=bool(spec.get("paused", False)),
+                paused=bool(spec.get("paused")),
                 updated=conditions.get("Updated") == "True",
                 updating=conditions.get("Updating") == "True",
                 degraded=conditions.get("Degraded") == "True",
-                machine_count=int(status.get("machineCount", 0) or 0),
-                ready_machine_count=int(status.get("readyMachineCount", 0) or 0),
+                machine_count=int(status.get("machineCount") or 0),
+                ready_machine_count=int(status.get("readyMachineCount") or 0),
             )
         )
     return sorted(pools, key=lambda entry: entry.name)
@@ -405,8 +502,11 @@ def _node_allocatable_gpus(item: JSONObject) -> int:
     :returns: Integer allocatable GPU count, or zero when absent or invalid.
     """
     allocatable = (item.get("status") or {}).get("allocatable") or {}
+    raw = allocatable.get(NVIDIA_GPU_RESOURCE)
+    if raw is None:
+        return 0
     try:
-        return int(str(allocatable.get(NVIDIA_GPU_RESOURCE, "0")))
+        return int(str(raw))
     except ValueError:
         return 0
 
@@ -519,19 +619,21 @@ def _parse_gpu_nodes(
 def collect_health_snapshot(
     service: KubernetesService,
     namespace: str,
-    node_filter: str = "*",
+    node_filter: str = ALL_NODES,
+    deadline: Optional[RequestDeadline] = None,
 ) -> tuple[JSONObject, list[GPUNeed]]:
     """Collect a full read-only NVIDIA GPU Operator health snapshot on OpenShift.
 
     :param service: Verified Kubernetes service.
     :param namespace: NVIDIA GPU Operator namespace.
     :param node_filter: ``*`` for all GPU nodes or one exact Node name.
+    :param deadline: Optional shared operation deadline bounding all reads.
     :returns: Tuple of JSON-safe health snapshot and discovered ``GPUNeed`` items.
     """
     needs: list[GPUNeed] = []
-    policies = _optional_list(service, CLUSTER_POLICIES)
-    gpu_clusters = _optional_list(service, GPU_CLUSTERS)
-    driver_items = _optional_list(service, NVIDIA_DRIVERS)
+    policies = _optional_list(service, CLUSTER_POLICIES, deadline=deadline)
+    gpu_clusters = _optional_list(service, GPU_CLUSTERS, deadline=deadline)
+    driver_items = _optional_list(service, NVIDIA_DRIVERS, deadline=deadline)
     driver_pools = sorted(
         (_parse_driver_pool(item) for item in driver_items),
         key=lambda pool: pool.name,
@@ -556,39 +658,41 @@ def collect_health_snapshot(
         allocation_mode = ALLOCATION_NONE
 
     # DRA resources (DeviceClass and ResourceSlices) when available.
-    device_classes = _optional_list(service, DEVICE_CLASSES)
+    device_classes = _optional_list(service, DEVICE_CLASSES, deadline=deadline)
     has_nvidia_device_class = any(
         (dc.get("metadata") or {}).get("name") == NVIDIA_DRA_DEVICE_CLASS
         for dc in device_classes
     )
-    slices = _optional_list(service, RESOURCE_SLICES)
+    slices = _optional_list(service, RESOURCE_SLICES, deadline=deadline)
     dra_nodes = sorted(
         {
             str((sl.get("spec") or {}).get("nodeName"))
             for sl in slices
-            if str((sl.get("spec") or {}).get("driver", "")).startswith("gpu.nvidia")
+            if str((sl.get("spec") or {}).get("driver")).startswith("gpu.nvidia")
             and (sl.get("spec") or {}).get("nodeName")
         }
     )
 
-    # OpenShift MachineConfigs and MachineConfigPools.
-    raw_mcs = _optional_list(service, MACHINE_CONFIGS)
+    # OpenShift MachineConfigs (names only to avoid multi-MB Ignition payloads) and MCPs.
+    raw_mc_names = _optional_names(service, MACHINE_CONFIGS, deadline=deadline)
     nvidia_mcs = sorted(
-        str((mc.get("metadata") or {}).get("name", ""))
-        for mc in raw_mcs
-        if any(
-            kw in str((mc.get("metadata") or {}).get("name", "")).casefold()
-            for kw in NVIDIA_MC_KEYWORDS
-        )
+        mc_name
+        for mc_name in raw_mc_names
+        if any(kw in mc_name.casefold() for kw in NVIDIA_MC_KEYWORDS)
     )
-    mcps = _parse_mcps(_optional_list(service, MACHINE_CONFIG_POOLS))
+    mcps = _parse_mcps(_optional_list(service, MACHINE_CONFIG_POOLS, deadline=deadline))
 
     # Workloads in GPU Operator namespace.
-    daemonsets = _parse_daemonsets(_optional_list(service, DAEMONSETS, namespace))
-    pods, driver_pod_errors = _parse_pods(_optional_list(service, PODS, namespace))
+    daemonsets = _parse_daemonsets(
+        _optional_list(service, DAEMONSETS, namespace, deadline=deadline)
+    )
+    pods, driver_pod_errors = _parse_pods(
+        _optional_list(service, PODS, namespace, deadline=deadline),
+        node_filter=node_filter,
+    )
 
     # GPU nodes + driver drift + overlap detection.
-    node_items = _list_items(service, NODES)
+    node_items = _list_items(service, NODES, deadline=deadline)
     gpu_nodes = _parse_gpu_nodes(node_items, node_filter, cluster_policy, driver_pools)
 
     findings: list[str] = []
@@ -599,6 +703,8 @@ def collect_health_snapshot(
     for pool in driver_pools:
         if pool.non_standard_driver:
             findings.append(f"non_standard_driver_pool:{pool.name}")
+        if pool.state and pool.state.casefold() != "ready":
+            findings.append(f"{FINDING_DRIVER_POOL_NOT_READY}{pool.name}:{pool.state}")
     for mc_name in nvidia_mcs:
         if "mok" in mc_name.casefold():
             findings.append(f"secure_boot_mok_machine_config:{mc_name}")
@@ -606,28 +712,28 @@ def collect_health_snapshot(
         if pool.paused:
             findings.append(f"mcp_paused:{pool.name}")
         if pool.degraded:
-            findings.append(f"mcp_degraded:{pool.name}")
+            findings.append(f"{FINDING_MCP_DEGRADED}{pool.name}")
         if pool.updating:
             findings.append(f"mcp_updating:{pool.name}")
     for ds in daemonsets:
         if not ds.healthy:
-            findings.append(f"daemonset_unhealthy:{ds.name}")
+            findings.append(f"{FINDING_DAEMONSET_UNHEALTHY}{ds.name}")
     for err in driver_pod_errors:
-        findings.append(f"driver_pod_unhealthy:{err}")
+        findings.append(f"{FINDING_DRIVER_POD_UNHEALTHY}{err}")
     for node in gpu_nodes:
         if node.driver_drift:
             findings.append(
-                f"driver_drift:{node.name}:desired={node.desired_driver_version}:observed={node.cuda_driver_version}"
+                f"{FINDING_DRIVER_DRIFT}{node.name}:desired={node.desired_driver_version}:observed={node.cuda_driver_version}"
             )
         if node.upgrade_state == "upgrade-failed":
-            findings.append(f"upgrade_failed:{node.name}")
+            findings.append(f"{FINDING_UPGRADE_FAILED}{node.name}")
         if node.upgrade_skip:
             findings.append(f"upgrade_skip:{node.name}")
         if node.operands_paused:
             findings.append(f"operands_paused:{node.name}")
         if len(node.matched_driver_crs) > 1:
             findings.append(
-                f"driver_selector_overlap:{node.name}:{','.join(node.matched_driver_crs)}"
+                f"{FINDING_DRIVER_SELECTOR_OVERLAP}{node.name}:{','.join(node.matched_driver_crs)}"
             )
         if (
             cluster_policy
@@ -635,7 +741,7 @@ def collect_health_snapshot(
             and node.gpu_present
             and not node.matched_driver_crs
         ):
-            findings.append(f"driver_cr_unmatched:{node.name}")
+            findings.append(f"{FINDING_DRIVER_CR_UNMATCHED}{node.name}")
 
     snapshot: JSONObject = {
         "namespace": namespace,
@@ -695,6 +801,7 @@ def collect_health_snapshot(
                 "phase": pod.phase,
                 "ready": pod.ready,
                 "reason": pod.reason,
+                "node_name": pod.node_name,
             }
             for pod in pods
         ],

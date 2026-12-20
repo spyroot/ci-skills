@@ -227,6 +227,7 @@ jobs:
           python tools/render_manifest.py --check
           check-jsonschema --check-metaschema \
             schemas/ci-result.schema.json \
+            schemas/command-help.schema.json \
             ci-skills/schemas/tool-pod.schema.json \
             ci-skills/schemas/results/tool-pod.schema.json \
             ci-skills/schemas/artifact-destination.schema.json \

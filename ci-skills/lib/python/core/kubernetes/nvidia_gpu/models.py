@@ -11,11 +11,13 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final, Optional
 
 from lib.python.core.abstract.skill_action import SkillAction
 from lib.python.core.action_modes import ActionMode, ActionModePolicy
+from lib.python.core.cli_api import RequestDeadline
 from lib.python.core.delivery_state import DeliveryState
 from lib.python.core.json_types import JSONObject
 from lib.python.core.target import Target
@@ -106,6 +108,42 @@ NEED_NODE_REQUIRED: Final = "gpu_node_required"
 NEED_MCP_REQUIRED: Final = "gpu_mcp_required"
 NEED_DRIVER_CR_REQUIRED: Final = "nvidia_driver_crd_required"
 NEED_MCP_DEGRADED: Final = "machine_config_pool_degraded"
+
+# Canonical node selector wildcard and error prefixes.
+ALL_NODES: Final = "*"
+ERR_K8S_LIST_FAILED: Final = "k8s_list_failed"
+
+# Canonical unhealthy finding prefixes shared by discovery and status classification.
+FINDING_DAEMONSET_UNHEALTHY: Final = "daemonset_unhealthy:"
+FINDING_DRIVER_POD_UNHEALTHY: Final = "driver_pod_unhealthy:"
+FINDING_DRIVER_POOL_NOT_READY: Final = "driver_pool_not_ready:"
+FINDING_UPGRADE_FAILED: Final = "upgrade_failed:"
+FINDING_MCP_DEGRADED: Final = "mcp_degraded:"
+FINDING_DRIVER_SELECTOR_OVERLAP: Final = "driver_selector_overlap:"
+FINDING_DRIVER_CR_UNMATCHED: Final = "driver_cr_unmatched:"
+FINDING_DRIVER_DRIFT: Final = "driver_drift:"
+
+# Finding prefixes that indicate an unhealthy GPU Operator component or upgrade.
+UNHEALTHY_FINDING_PREFIXES: Final[tuple[str, ...]] = (
+    FINDING_DAEMONSET_UNHEALTHY,
+    FINDING_DRIVER_POD_UNHEALTHY,
+    FINDING_DRIVER_POOL_NOT_READY,
+    FINDING_UPGRADE_FAILED,
+    FINDING_MCP_DEGRADED,
+    FINDING_DRIVER_SELECTOR_OVERLAP,
+    FINDING_DRIVER_CR_UNMATCHED,
+    FINDING_DRIVER_DRIFT,
+)
+
+
+def has_unhealthy_findings(findings: Sequence[str]) -> bool:
+    """Return whether any health-check finding denotes an unhealthy component.
+
+    :param findings: Sorted finding strings emitted by ``collect_health_snapshot``.
+    :returns: True when at least one finding matches ``UNHEALTHY_FINDING_PREFIXES``.
+    """
+    return any(finding.startswith(UNHEALTHY_FINDING_PREFIXES) for finding in findings)
+
 
 GPU_OPERATOR_MODE_POLICY: Final = ActionModePolicy(
     default_mode=ActionMode.LIVE_PLAN,
@@ -381,6 +419,11 @@ class PodHealth:
         :type: Optional[str]
 
         Waiting or terminated failure reason when unhealthy.
+
+    .. attribute :: node_name
+        :type: Optional[str]
+
+        Scheduled Kubernetes node name from ``spec.nodeName``, if assigned.
     """
 
     name: str
@@ -388,6 +431,7 @@ class PodHealth:
     phase: str
     ready: bool
     reason: Optional[str]
+    node_name: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +675,11 @@ class GPUOperatorState(DeliveryState):
         :type: bool
 
         Whether the invocation mutated cluster state.
+
+    .. attribute :: deadline
+        :type: Optional[RequestDeadline]
+
+        Shared operation deadline bounding sequential Kubernetes reads.
     """
 
     namespace: str = DEFAULT_GPU_NAMESPACE
@@ -638,3 +687,4 @@ class GPUOperatorState(DeliveryState):
     pause_plan: Optional[PausePlan] = None
     needs: list[GPUNeed] = field(default_factory=list)
     mutated: bool = False
+    deadline: Optional[RequestDeadline] = None

@@ -27,30 +27,152 @@ from lib.python.core.api_read import (
     ReadAPI,
     SelectAPI,
 )
-from lib.python.core.catalog import describe
+from lib.python.core.catalog import SCHEMA_VERSION, describe
 from lib.python.core.cli import MachineArgumentParser, add_gitlab_selection_arguments
 from lib.python.core.cli_api import APIError
+from lib.python.core.endpoints import GITLAB_SELECTORS, GITLAB_TARGET_OPTION
 from lib.python.core.executor import WorkflowExecutor
 from lib.python.core.json_types import JSONObject, JSONValue, json_string
 from lib.python.core.logging import add_log_arguments, log_event
-from lib.python.core.read_tools import ReadExit, ReadToolError, read_failure_message
+from lib.python.core.read_tools import (
+    ERROR_INVALID_ARGUMENTS,
+    REASON_AUTHENTICATION,
+    REASON_AUTHORIZATION,
+    REASON_CREDENTIAL_FILE_INVALID,
+    REASON_CREDENTIAL_FILE_UNAVAILABLE,
+    REASON_INVALID_ARGUMENTS,
+    REASON_PROVIDER_404,
+    REASON_RESPONSE_TOO_LARGE,
+    ReadExit,
+    ReadToolError,
+    read_failure_message,
+)
 from lib.python.core.report import render_value
 from lib.python.core.runtime import sanitize
 from lib.python.core.target import GitLabSelection, TargetError
 from lib.python.sys.status import BLOCKED, DRY_RUN, PASS, PLANNED
 
 
+def _requested_read_output(requested: Sequence[str]) -> ApiOutput:
+    """Determine the machine output mode requested on raw CLI arguments.
+
+    :param requested: Raw CLI argument tokens captured before parsing fails.
+    :returns: Selected ``ApiOutput`` representation, defaulting to JSON.
+    """
+    if "--yaml" in requested:
+        return ApiOutput.YAML
+    text_flag = f"--output={ApiOutput.TEXT}"
+    for index, token in enumerate(requested):
+        if token == text_flag:
+            return ApiOutput.TEXT
+        if (
+            token == "--output"
+            and index + 1 < len(requested)
+            and requested[index + 1] == ApiOutput.TEXT
+        ):
+            return ApiOutput.TEXT
+    return ApiOutput.JSON
+
+
+def _usage_next_step(program: str) -> str:
+    """Return a secret-free usage hint for invalid native read CLI arguments.
+
+    :param program: Executable name shown in the recovery hint.
+    :returns: Secret-free usage hint referencing ``--help`` and ``--describe``.
+    """
+    return f"Run {program} --help or --describe --json to verify required flags."
+
+
+def _failure_next_step(reason: str, code: int, program: str) -> str:
+    """Return a secret-free recovery hint for a native read failure.
+
+    :param reason: Stable internal failure classification token.
+    :param code: Native exit code selected for the failure.
+    :param program: Executable name shown in fallback guidance.
+    :returns: Secret-free next-step hint for the caller.
+    """
+    if code == ReadExit.USAGE:
+        return _usage_next_step(program)
+    if reason == REASON_PROVIDER_404:
+        selectors = "|".join(GITLAB_SELECTORS)
+        return (
+            "Verify the endpoint path, project ID, and target selection "
+            f"({GITLAB_TARGET_OPTION} {selectors} or --host)."
+        )
+    if reason in {REASON_AUTHENTICATION, REASON_AUTHORIZATION}:
+        return (
+            "Verify credentials with ci-api check --provider <provider> "
+            "or select the right target."
+        )
+    if reason in {REASON_CREDENTIAL_FILE_UNAVAILABLE, REASON_CREDENTIAL_FILE_INVALID}:
+        return "Provide a readable --token-file or fix the configured target.toml."
+    if reason == REASON_RESPONSE_TOO_LARGE:
+        return "Narrow the endpoint query or select a smaller --field / --lines range."
+    return f"Inspect stderr details or run {program} --help."
+
+
+def _write_structured_failure(
+    mode: ApiOutput,
+    *,
+    kind: str,
+    error: str,
+    reason: str,
+    code: int,
+    safe_next_step: str,
+) -> None:
+    """Emit a structured BLOCKED payload to stdout for JSON/YAML output modes.
+
+    :param mode: Output format selected for the invocation.
+    :param kind: Report kind declared by the command catalogue.
+    :param error: Public diagnostic message (sanitized before output).
+    :param reason: Internal classification token (sanitized before output).
+    :param code: Process exit code returned by the command.
+    :param safe_next_step: Secret-free recovery hint for the caller.
+    :returns: None after writing stdout for JSON/YAML modes or returning for text.
+    """
+    if mode not in (ApiOutput.JSON, ApiOutput.YAML):
+        return
+    payload: dict[str, JSONValue] = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": kind,
+        "status": BLOCKED,
+        "error": sanitize(error, 240),
+        "reason": sanitize(reason, 160),
+        "exit_code": int(code),
+        "safe_next_step": safe_next_step,
+    }
+    try:
+        sys.stdout.write(render_value(payload, mode, compact=True))
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+
+
 class ReadArgumentParser(MachineArgumentParser):
     """Preserve native read exit codes without echoing rejected input values."""
+
+    def fail_usage(self) -> NoReturn:
+        """Report invalid arguments without exposing a supplied credential.
+
+        :raises SystemExit: With the native invalid-argument exit code.
+        """  # noqa: DOC502 - argparse.exit raises SystemExit.
+        _write_structured_failure(
+            _requested_read_output(self.requested),
+            kind=self.report_kind or "arguments",
+            error=ERROR_INVALID_ARGUMENTS,
+            reason=REASON_INVALID_ARGUMENTS,
+            code=ReadExit.USAGE,
+            safe_next_step=_usage_next_step(self.prog),
+        )
+        self.print_usage(sys.stderr)
+        self.exit(ReadExit.USAGE, f"{self.prog}: invalid arguments; see --help\n")
 
     def error(self, message: str) -> NoReturn:
         """Report invalid arguments without exposing a supplied credential.
 
         :param message: Argparse diagnostic, intentionally not reproduced.
         :raises SystemExit: With the native invalid-argument exit code.
-        """  # noqa: DOC502 - argparse.exit raises SystemExit.
-        self.print_usage(sys.stderr)
-        self.exit(ReadExit.USAGE, f"{self.prog}: invalid arguments; see --help\n")
+        """  # noqa: DOC502 - fail_usage exits via argparse.exit.
+        self.fail_usage()
 
 
 def _parser(script: str) -> ReadArgumentParser:
@@ -153,7 +275,9 @@ def _output(
             status = (
                 DRY_RUN
                 if args.dry_run
-                else (PLANNED if getattr(args, "live_plan", False) else PASS)
+                else (
+                    PLANNED if hasattr(args, "live_plan") and args.live_plan else PASS
+                )
             )
             log_event(
                 args,
@@ -170,14 +294,16 @@ def _output(
         diagnostic = reason
     except APIError as exc:
         reason = exc.reason
-        code = ReadExit.DATA if reason == "response_too_large" else ReadExit.BLOCKED
+        code = (
+            ReadExit.DATA if reason == REASON_RESPONSE_TOO_LARGE else ReadExit.BLOCKED
+        )
         diagnostic = read_failure_message(reason)
     except TargetError as exc:
         reason = str(exc)
         diagnostic = reason
         code = {
-            "credential_file_unavailable": ReadExit.MISSING,
-            "credential_file_invalid": ReadExit.DATA,
+            REASON_CREDENTIAL_FILE_UNAVAILABLE: ReadExit.MISSING,
+            REASON_CREDENTIAL_FILE_INVALID: ReadExit.DATA,
         }.get(reason, ReadExit.BLOCKED)
     except (ImportError, OSError, RuntimeError) as exc:
         code, reason = ReadExit.BLOCKED, type(exc).__name__
@@ -197,7 +323,16 @@ def _output(
         )
     except OSError:
         pass
-    print(f"{Path(script).name}: {sanitize(diagnostic, 240)}", file=sys.stderr)
+    program = Path(script).name
+    _write_structured_failure(
+        mode,
+        kind=json_string(contract["report_kind"]),
+        error=diagnostic,
+        reason=reason,
+        code=code,
+        safe_next_step=_failure_next_step(reason, code, program),
+    )
+    print(f"{program}: {sanitize(diagnostic, 240)}", file=sys.stderr)
     return code
 
 
@@ -274,7 +409,7 @@ def api_main(argv: Optional[Sequence[str]] = None) -> int:
     mode = ApiOutput.YAML if args.yaml else args.output
     action_mode = mode
     if not args.describe and (not args.action or not args.provider):
-        parser.error("action and provider are required")
+        parser.fail_usage()
     context = ApiReadState.from_args(args)
 
     def operation() -> JSONValue:
@@ -309,7 +444,7 @@ def binary_main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.describe and not all(
         (args.spec, args.source_repo, args.source_commit, args.commit_label)
     ):
-        parser.error("build inputs are required")
+        parser.fail_usage()
 
     def operation() -> JSONValue:
         """Validate the parsed build inputs and serialize the plan result.
