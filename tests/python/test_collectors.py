@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, MutableMapping, MutableSequence, Sequence
+from datetime import UTC, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Optional, Union
@@ -668,7 +669,7 @@ def test_event_trace_filters_reason_object_search_and_sorts_by_source_time(
         ],
     }
     events["events.events.k8s.io"] = events["events"] + events["events.events.k8s.io"]
-    calls: MutableSequence[str] = []
+    calls: MutableSequence[tuple[str, ...]] = []
 
     def fake_run(
         argv: Sequence[str],
@@ -683,7 +684,7 @@ def test_event_trace_filters_reason_object_search_and_sorts_by_source_time(
         """
         command = tuple(str(part) for part in argv)
         resource = command[command.index("get") + 1]
-        calls.append(resource)
+        calls.append(command)
         return _command_result(runtime, command, {"items": events[resource]})
 
     _patch_json_commands(monkeypatch, fake_run)
@@ -700,14 +701,39 @@ def test_event_trace_filters_reason_object_search_and_sorts_by_source_time(
     result = collect.collect_events(_target(target_file), args)
 
     assert result["status"] == "PASS"
+    assert result["kind"] == "event_trace"
+    assert result["target"] == "unit-context -> https://api.cluster.example.test:6443"
+    assert result["filters"] == {
+        "from": "2026-10-01T10:00:00+00:00",
+        "to": "2026-10-01T10:10:00+00:00",
+        "namespace": "jobs",
+        "kind": "Pod",
+        "object": "runner-pod",
+        "reason": "Failed",
+        "search": "selected",
+    }
     assert [row["message"] for row in result["records"]] == [
         "selected earlier",
         "selected later",
     ]
+    assert result["records"][0]["reason"] == "FailedScheduling"
+    assert result["records"][0]["type"] == "Warning"
     assert [row["timestamp"] for row in result["records"]] == sorted(
         row["timestamp"] for row in result["records"]
     )
-    assert calls == ["events.events.k8s.io"]
+    assert calls == [
+        (
+            "kubectl",
+            "--context",
+            "unit-context",
+            "get",
+            "events.events.k8s.io",
+            "-A",
+            f"--chunk-size={collect.EVENT_LIST_CHUNK_SIZE}",
+            "-o",
+            "json",
+        )
+    ]
 
 
 def test_event_trace_rejects_naive_and_reversed_time_bounds(target_file: Path) -> None:
@@ -736,7 +762,7 @@ def test_event_trace_rejects_naive_and_reversed_time_bounds(target_file: Path) -
                 to_time="2026-10-01T10:10:00Z",
             ),
         )
-    with pytest.raises(ValueError, match="--from"):
+    with pytest.raises(ValueError, match=r"^--from must not be after --to$"):
         collect.collect_events(
             target,
             SimpleNamespace(
@@ -1231,7 +1257,7 @@ def test_event_trace_falls_back_and_records_compatibility_reason(
     """
     collect = import_script_module("lib.python.core.kubernetes.events")
     runtime = import_script_module("lib.python.core.runtime")
-    calls: MutableSequence[str] = []
+    calls: MutableSequence[tuple[str, ...]] = []
     core_event = {
         "metadata": {
             "namespace": "jobs",
@@ -1264,7 +1290,7 @@ def test_event_trace_falls_back_and_records_compatibility_reason(
         """
         command = tuple(str(part) for part in argv)
         resource = command[command.index("get") + 1]
-        calls.append(resource)
+        calls.append(command)
         if resource == "events.events.k8s.io":
             return runtime.CommandResult(
                 command,
@@ -1297,7 +1323,30 @@ def test_event_trace_falls_back_and_records_compatibility_reason(
     }
     assert result["records"][0]["source"] == "core_events"
     assert result["records"][0]["count"] == 4
-    assert calls == ["events.events.k8s.io", "events"]
+    assert calls == [
+        (
+            "kubectl",
+            "--context",
+            "unit-context",
+            "get",
+            "events.events.k8s.io",
+            "-A",
+            f"--chunk-size={collect.EVENT_LIST_CHUNK_SIZE}",
+            "-o",
+            "json",
+        ),
+        (
+            "kubectl",
+            "--context",
+            "unit-context",
+            "get",
+            "events",
+            "-A",
+            f"--chunk-size={collect.EVENT_LIST_CHUNK_SIZE}",
+            "-o",
+            "json",
+        ),
+    ]
 
 
 def test_event_trace_does_not_hide_preferred_api_access_denial(
@@ -2222,5 +2271,669 @@ def test_event_trace_refuses_a_relative_window_combined_with_bounds(
         search=None,
     )
 
-    with pytest.raises(ValueError, match="--last"):
+    with pytest.raises(
+        ValueError, match=r"^--last cannot be combined with --from or --to$"
+    ):
         collect.collect_events(_target(target_file), args)
+
+
+def test_event_trace_passes_bound_kubeconfig_env_and_chunk_size_on_both_apis(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Preferred and fallback event reads both forward bound kubeconfig env and chunk size.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param tmp_path: Pytest scratch directory for generated kubeconfig and target files.
+    :returns: None; assertions validate command vectors and environment forwarding.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    k8s_access = import_script_module("lib.python.access.kubernetes")
+    credentials = import_script_module("lib.python.access.credentials")
+    runtime = import_script_module("lib.python.core.runtime")
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("apiVersion: v1\n", encoding="utf-8")
+    target_path = tmp_path / "target.toml"
+    target_path.write_text(
+        (
+            f"[{ENDPOINTS.GITHUB_AUTHORITY}]\n"
+            'host = "github.example.test"\n'
+            'repository = "unit/repo"\n'
+            "\n"
+            f"[{ENDPOINTS.GITLAB_AUTHORITY}]\n"
+            'url = "https://gitlab.example.test"\n'
+            "\n"
+            f"[{ENDPOINTS.KUBERNETES_AUTHORITY}]\n"
+            'context = "unit-context"\n'
+            'server = "https://api.cluster.example.test:6443"\n'
+            f'kubeconfig = "{kubeconfig}"\n'
+        ),
+        encoding="utf-8",
+    )
+    target = credentials.bind_sources(_target(target_path), revision="a" * 40)
+    expected_env = k8s_access.kubernetes_env(target)
+    assert expected_env is not None
+
+    collection = import_script_module("lib.python.core.collection")
+    assert collect.EVENT_LIST_CHUNK_SIZE.isdigit()
+    assert int(collect.EVENT_LIST_CHUNK_SIZE) > 500
+    assert collect.EVENT_LIST_TIMEOUT_SECONDS > collection.LIST_TIMEOUT_SECONDS
+    chunk_arg = f"--chunk-size={collect.EVENT_LIST_CHUNK_SIZE}"
+
+    observed_preferred: MutableSequence[
+        tuple[tuple[str, ...], Optional[Mapping[str, Optional[str]]], Optional[int]]
+    ] = []
+
+    def fake_preferred(
+        argv: Sequence[str],
+        *,
+        env: Optional[Mapping[str, Optional[str]]] = None,
+        timeout: Optional[int] = None,
+    ) -> CommandResult:
+        """Record preferred event command, environment, and timeout.
+
+        :param argv: Native command vector generated by the collector.
+        :param env: Optional child environment overrides passed by the collector.
+        :param timeout: Optional command timeout in seconds.
+        :returns: Empty valid Kubernetes event list response.
+        """
+        command = tuple(str(part) for part in argv)
+        observed_preferred.append((command, env, timeout))
+        return _command_result(runtime, command, {"items": []})
+
+    _patch_json_commands(monkeypatch, fake_preferred)
+    args = SimpleNamespace(
+        from_time="2026-10-01T10:00:00Z",
+        to_time="2026-10-01T10:10:00Z",
+        namespace="all",
+        kind=None,
+        object=None,
+        reason=None,
+        search=None,
+    )
+    preferred_result = collect.collect_events(target, args)
+    assert preferred_result["status"] == "PASS"
+    assert observed_preferred == [
+        (
+            (
+                "kubectl",
+                "--kubeconfig",
+                str(kubeconfig),
+                "--context",
+                "unit-context",
+                "get",
+                "events.events.k8s.io",
+                "-A",
+                chunk_arg,
+                "-o",
+                "json",
+            ),
+            expected_env,
+            collect.EVENT_LIST_TIMEOUT_SECONDS,
+        )
+    ]
+
+    observed_fallback: MutableSequence[
+        tuple[tuple[str, ...], Optional[Mapping[str, Optional[str]]], Optional[int]]
+    ] = []
+
+    def fake_fallback(
+        argv: Sequence[str],
+        *,
+        env: Optional[Mapping[str, Optional[str]]] = None,
+        timeout: Optional[int] = None,
+    ) -> CommandResult:
+        """Fail preferred API as unavailable and record fallback command, env, and timeout.
+
+        :param argv: Native command vector generated by the collector.
+        :param env: Optional child environment overrides passed by the collector.
+        :param timeout: Optional command timeout in seconds.
+        :returns: Resource-unavailable error for preferred API, empty list for core.
+        """
+        command = tuple(str(part) for part in argv)
+        observed_fallback.append((command, env, timeout))
+        if command[command.index("get") + 1] == "events.events.k8s.io":
+            return runtime.CommandResult(
+                command,
+                1,
+                "",
+                'the server does not have a resource type "events.events.k8s.io"',
+            )
+        return _command_result(runtime, command, {"items": []})
+
+    _patch_json_commands(monkeypatch, fake_fallback)
+    fallback_result = collect.collect_events(target, args)
+    assert fallback_result["status"] == "PARTIAL"
+    assert observed_fallback == [
+        (
+            (
+                "kubectl",
+                "--kubeconfig",
+                str(kubeconfig),
+                "--context",
+                "unit-context",
+                "get",
+                "events.events.k8s.io",
+                "-A",
+                chunk_arg,
+                "-o",
+                "json",
+            ),
+            expected_env,
+            collect.EVENT_LIST_TIMEOUT_SECONDS,
+        ),
+        (
+            (
+                "kubectl",
+                "--kubeconfig",
+                str(kubeconfig),
+                "--context",
+                "unit-context",
+                "get",
+                "events",
+                "-A",
+                chunk_arg,
+                "-o",
+                "json",
+            ),
+            expected_env,
+            collect.EVENT_LIST_TIMEOUT_SECONDS,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "override",
+    (
+        {"regarding": {"name": ""}},
+        {"regarding": {"name": 123}},
+        {"metadata": {"name": "runner-pod.abc", "namespace": 123}},
+        {"metadata": {"name": "runner-pod.abc", "creationTimestamp": 123}},
+        {"regarding": {"name": "runner-pod", "kind": 123}},
+        {"regarding": {"name": "runner-pod", "namespace": 123}},
+        {"regarding": {"name": "runner-pod", "uid": 123}},
+        {"series": {"lastObservedTime": 123}},
+        {"firstTimestamp": 123},
+        {"lastTimestamp": 123},
+        {"deprecatedLastTimestamp": 123},
+        {"type": 123},
+        {"message": 123},
+        {"series": {"count": -1}},
+        {"series": {"count": "7"}},
+        {"deprecatedCount": -1},
+        {"deprecatedCount": True},
+        {"count": -1},
+        {"count": "2"},
+    ),
+)
+def test_event_trace_rejects_malformed_string_and_count_event_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    target_file: Path,
+    override: JSONObject,
+) -> None:
+    """Every validated string and non-negative integer field rejects bad shapes.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param target_file: Neutral target TOML fixture consumed by the target loader.
+    :param override: Malformed field patch applied to a valid baseline Event.
+    :returns: None; assertions verify the exact ``invalid_event_record`` error.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    runtime = import_script_module("lib.python.core.runtime")
+    event: MutableMapping[str, JSONValue] = {
+        "metadata": {"name": "runner-pod.abc", "namespace": "jobs"},
+        "regarding": {"kind": "Pod", "name": "runner-pod", "namespace": "jobs"},
+        "eventTime": "2026-10-01T10:02:00Z",
+        "reason": "FailedScheduling",
+        "note": "scheduling failure",
+    }
+    event.update(override)
+
+    def fake_run(
+        argv: Sequence[str],
+        **_kwargs: Union[str, int, bool, Path, Sequence[str], Mapping[str, str], None],
+    ) -> CommandResult:
+        """Return the single malformed Event item under test.
+
+        :param argv: Native command vector generated by the collector.
+        :param **_kwargs: Ignored keyword arguments accepted by the fake boundary.
+        :returns: Command result carrying the malformed Event list.
+        """
+        command = tuple(str(part) for part in argv)
+        return _command_result(runtime, command, {"items": [event]})
+
+    _patch_json_commands(monkeypatch, fake_run)
+    args = SimpleNamespace(
+        from_time="2026-10-01T10:00:00Z",
+        to_time="2026-10-01T10:10:00Z",
+        namespace="all",
+        kind=None,
+        object=None,
+        reason=None,
+        search=None,
+    )
+
+    result = collect.collect_events(_target(target_file), args)
+
+    assert result["status"] == "PARTIAL"
+    assert result["records"] == []
+    assert result["errors"] == [
+        {"source": "events_v1", "reason": "invalid_event_record"}
+    ]
+
+
+def test_event_inventory_resolves_relative_default_and_equal_windows() -> None:
+    """EventInventory computes UTC bounds for relative, default, and equal windows.
+
+    :returns: None; assertions verify start, end, and UTC timezone invariants.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    time_window = import_script_module("lib.python.core.time_window")
+    base = {
+        "namespace": "all",
+        "kind": None,
+        "object": None,
+        "reason": None,
+        "search": None,
+    }
+
+    relative = collect.EventInventory(
+        SimpleNamespace(**base, last="15m", from_time=None, to_time=None)
+    )
+    assert relative.end.tzinfo is UTC
+    assert relative.end - relative.start == timedelta(minutes=15)
+
+    default_inv = collect.EventInventory(
+        SimpleNamespace(**base, from_time=None, to_time=None)
+    )
+    assert default_inv.end.tzinfo is UTC
+    assert default_inv.end - default_inv.start == time_window.DEFAULT_WINDOW
+
+    equal = collect.EventInventory(
+        SimpleNamespace(
+            **base,
+            from_time="2026-10-01T10:05:00Z",
+            to_time="2026-10-01T10:05:00Z",
+        )
+    )
+    assert equal.start == equal.end
+
+
+def test_event_trace_timestamp_fallbacks_inclusive_bounds_and_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    target_file: Path,
+) -> None:
+    """Event record normalization handles timestamp fallbacks, zero counts, and boundary edges.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param target_file: Neutral target TOML fixture consumed by the target loader.
+    :returns: None; assertions verify normalized fields across all fallback paths.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    runtime = import_script_module("lib.python.core.runtime")
+    events: list[JSONObject] = [
+        {
+            "metadata": {"name": "ev-first", "namespace": "meta-ns"},
+            "regarding": {"name": "pod-first", "uid": "u-first"},
+            "series": None,
+            "count": 0,
+            "firstTimestamp": "2026-10-01T10:02:00Z",
+            "lastTimestamp": "2026-10-01T10:05:00Z",
+        },
+        {
+            "metadata": {
+                "name": "ev-created",
+                "creationTimestamp": "2026-10-01T10:01:00Z",
+            },
+            "regarding": {
+                "name": "pod-created",
+                "namespace": "obj-ns",
+                "uid": "u-created",
+            },
+            "lastTimestamp": "2026-10-01T10:06:00Z",
+            "deprecatedCount": 0,
+            "message": "m" * 1050,
+        },
+        {
+            "metadata": {"name": "ev-dep", "namespace": "jobs"},
+            "regarding": {"name": "pod-dep", "uid": "u-dep"},
+            "eventTime": "2026-10-01T10:01:00Z",
+            "deprecatedLastTimestamp": "2026-10-01T10:07:00Z",
+            "series": {"count": 0},
+        },
+        {
+            "metadata": {"name": "ev-last-only", "namespace": "jobs"},
+            "regarding": {"name": "pod-last-only", "uid": "u-last-only"},
+            "lastTimestamp": "2026-10-01T10:08:00Z",
+        },
+        {
+            "metadata": {"name": "ev-edge-start", "namespace": "jobs"},
+            "regarding": {"name": "pod-edge-start", "uid": "u-edge-start"},
+            "firstTimestamp": "2026-10-01T09:50:00Z",
+            "lastTimestamp": "2026-10-01T10:00:00Z",
+        },
+        {
+            "metadata": {"name": "ev-edge-end", "namespace": "jobs"},
+            "regarding": {"name": "pod-edge-end", "uid": "u-edge-end"},
+            "firstTimestamp": "2026-10-01T09:50:00Z",
+            "lastTimestamp": "2026-10-01T10:10:00Z",
+        },
+        {
+            "metadata": {"name": "ev-first-start", "namespace": "jobs"},
+            "regarding": {"name": "pod-first-start", "uid": "u-first-start"},
+            "eventTime": "2026-10-01T10:00:00Z",
+            "lastTimestamp": "2026-10-01T10:20:00Z",
+        },
+        {
+            "metadata": {"name": "ev-first-end", "namespace": "jobs"},
+            "regarding": {"name": "pod-first-end", "uid": "u-first-end"},
+            "eventTime": "2026-10-01T10:10:00Z",
+            "lastTimestamp": "2026-10-01T10:20:00Z",
+        },
+    ]
+
+    def fake_run(
+        argv: Sequence[str],
+        **_kwargs: Union[str, int, bool, Path, Sequence[str], Mapping[str, str], None],
+    ) -> CommandResult:
+        """Return fallback and boundary Event fixtures.
+
+        :param argv: Native command vector generated by the collector.
+        :param **_kwargs: Ignored keyword arguments accepted by the fake boundary.
+        :returns: Command result carrying the boundary Event list.
+        """
+        command = tuple(str(part) for part in argv)
+        return _command_result(runtime, command, {"items": events})
+
+    _patch_json_commands(monkeypatch, fake_run)
+    args = SimpleNamespace(
+        from_time="2026-10-01T10:00:00Z",
+        to_time="2026-10-01T10:10:00Z",
+        namespace="all",
+        kind=None,
+        object=None,
+        reason=None,
+        search=None,
+    )
+
+    result = collect.collect_events(_target(target_file), args)
+
+    assert result["status"] == "PASS"
+    assert result["errors"] == []
+    by_name = {row["name"]: row for row in result["records"]}
+    assert set(by_name) == {
+        "pod-first",
+        "pod-created",
+        "pod-dep",
+        "pod-last-only",
+        "pod-edge-start",
+        "pod-edge-end",
+        "pod-first-start",
+        "pod-first-end",
+    }
+    assert by_name["pod-first"]["first_timestamp"] == "2026-10-01T10:02:00+00:00"
+    assert by_name["pod-first"]["last_timestamp"] == "2026-10-01T10:05:00+00:00"
+    assert by_name["pod-first"]["namespace"] == "meta-ns"
+    assert by_name["pod-first"]["message"] == ""
+    assert by_name["pod-first"]["count"] == 1
+
+    assert by_name["pod-created"]["first_timestamp"] == "2026-10-01T10:01:00+00:00"
+    assert by_name["pod-created"]["namespace"] == "obj-ns"
+    assert len(by_name["pod-created"]["message"]) == 1000
+    assert by_name["pod-created"]["count"] == 1
+
+    assert by_name["pod-dep"]["last_timestamp"] == "2026-10-01T10:07:00+00:00"
+    assert by_name["pod-dep"]["count"] == 1
+
+    assert by_name["pod-last-only"]["first_timestamp"] == "2026-10-01T10:08:00+00:00"
+    assert by_name["pod-last-only"]["last_timestamp"] == "2026-10-01T10:08:00+00:00"
+
+    assert by_name["pod-edge-start"]["timestamp"] == "2026-10-01T10:00:00+00:00"
+    assert by_name["pod-edge-end"]["timestamp"] == "2026-10-01T10:10:00+00:00"
+    assert by_name["pod-first-start"]["timestamp"] == "2026-10-01T10:00:00+00:00"
+    assert by_name["pod-first-end"]["timestamp"] == "2026-10-01T10:10:00+00:00"
+
+
+def test_event_trace_records_missing_and_invalid_timestamps_without_stopping(
+    monkeypatch: pytest.MonkeyPatch,
+    target_file: Path,
+) -> None:
+    """Missing or unparseable timestamps record errors and still process later events.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param target_file: Neutral target TOML fixture consumed by the target loader.
+    :returns: None; assertions verify both errors and subsequent valid record retention.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    runtime = import_script_module("lib.python.core.runtime")
+    events: list[JSONObject] = [
+        {
+            "metadata": {"name": "ev-no-ts", "namespace": "jobs"},
+            "regarding": {"name": "pod-no-ts"},
+        },
+        {
+            "metadata": {"name": "ev-bad-ts", "namespace": "jobs"},
+            "regarding": {"name": "pod-bad-ts"},
+            "eventTime": "not-a-timestamp",
+        },
+        {
+            "metadata": {"name": "ev-valid", "namespace": "jobs"},
+            "regarding": {"name": "pod-valid"},
+            "eventTime": "2026-10-01T10:05:00Z",
+        },
+    ]
+
+    def fake_run(
+        argv: Sequence[str],
+        **_kwargs: Union[str, int, bool, Path, Sequence[str], Mapping[str, str], None],
+    ) -> CommandResult:
+        """Return mixed invalid-timestamp and valid Event fixtures.
+
+        :param argv: Native command vector generated by the collector.
+        :param **_kwargs: Ignored keyword arguments accepted by the fake boundary.
+        :returns: Command result carrying the mixed Event list.
+        """
+        command = tuple(str(part) for part in argv)
+        return _command_result(runtime, command, {"items": events})
+
+    _patch_json_commands(monkeypatch, fake_run)
+    args = SimpleNamespace(
+        from_time="2026-10-01T10:00:00Z",
+        to_time="2026-10-01T10:10:00Z",
+        namespace="all",
+        kind=None,
+        object=None,
+        reason=None,
+        search=None,
+    )
+
+    result = collect.collect_events(_target(target_file), args)
+
+    assert result["status"] == "PARTIAL"
+    assert result["errors"] == [
+        {"source": "events_v1", "reason": "invalid_event_timestamp"},
+        {"source": "events_v1", "reason": "invalid_event_timestamp"},
+    ]
+    assert [row["name"] for row in result["records"]] == ["pod-valid"]
+
+
+def test_event_trace_filters_kind_and_reason_without_object_or_optional_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    target_file: Path,
+) -> None:
+    """Kind and reason filters exclude missing or mismatched values and continue scanning.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param target_file: Neutral target TOML fixture consumed by the target loader.
+    :returns: None; assertions verify independent kind and reason filtering.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    runtime = import_script_module("lib.python.core.runtime")
+    events: list[JSONObject] = [
+        {
+            "metadata": {"name": "ev-node", "namespace": "jobs"},
+            "regarding": {"kind": "Node", "name": "node-1"},
+            "eventTime": "2026-10-01T10:05:00Z",
+        },
+        {
+            "metadata": {"name": "ev-no-kind", "namespace": "jobs"},
+            "regarding": {"name": "obj-no-kind"},
+            "eventTime": "2026-10-01T10:05:00Z",
+        },
+        {
+            "metadata": {"name": "ev-pod", "namespace": "jobs"},
+            "regarding": {"kind": "Pod", "name": "pod-1"},
+            "eventTime": "2026-10-01T10:05:00Z",
+        },
+    ]
+
+    def fake_run(
+        argv: Sequence[str],
+        **_kwargs: Union[str, int, bool, Path, Sequence[str], Mapping[str, str], None],
+    ) -> CommandResult:
+        """Return mixed kind and missing-reason Event fixtures.
+
+        :param argv: Native command vector generated by the collector.
+        :param **_kwargs: Ignored keyword arguments accepted by the fake boundary.
+        :returns: Command result carrying the filter test Event list.
+        """
+        command = tuple(str(part) for part in argv)
+        return _command_result(runtime, command, {"items": events})
+
+    _patch_json_commands(monkeypatch, fake_run)
+    target = _target(target_file)
+    base = {
+        "from_time": "2026-10-01T10:00:00Z",
+        "to_time": "2026-10-01T10:10:00Z",
+        "namespace": "all",
+        "object": None,
+        "search": None,
+    }
+
+    pod_only = collect.collect_events(
+        target, SimpleNamespace(**base, kind="Pod", reason=None)
+    )
+    assert [row["name"] for row in pod_only["records"]] == ["pod-1"]
+
+    # Guard against non-empty fallback defaults ("XXXX") when kind or reason is absent.
+    missing_kind_rejected = collect.collect_events(
+        target, SimpleNamespace(**base, kind="xxxx", reason=None)
+    )
+    assert missing_kind_rejected["records"] == []
+
+    missing_reason_rejected = collect.collect_events(
+        target, SimpleNamespace(**base, kind=None, reason="x")
+    )
+    assert missing_reason_rejected["records"] == []
+
+
+def test_event_trace_deduplicates_searches_and_sorts_by_namespace_and_name(
+    monkeypatch: pytest.MonkeyPatch,
+    target_file: Path,
+) -> None:
+    """Rows deduplicate on (timestamp, uid, reason, message), apply search, and sort deterministically.
+
+    :param monkeypatch: Pytest fixture used to replace native command execution.
+    :param target_file: Neutral target TOML fixture consumed by the target loader.
+    :returns: None; assertions verify deduplication keys, search filtering, and tie-break order.
+    """
+    collect = import_script_module("lib.python.core.kubernetes.events")
+    runtime = import_script_module("lib.python.core.runtime")
+    ts = "2026-10-01T10:05:00Z"
+
+    def make_event(
+        ev_name: str,
+        *,
+        namespace: Optional[str] = "jobs",
+        obj_name: str = "pod-1",
+        uid: str = "u1",
+        reason: str = "R1",
+        note: Optional[str] = "m1",
+    ) -> JSONObject:
+        """Build a minimal Event fixture for deduplication and sort tests.
+
+        :param ev_name: Event metadata name.
+        :param namespace: Optional namespace placed on metadata.
+        :param obj_name: Involved object name.
+        :param uid: Involved object UID.
+        :param reason: Event reason.
+        :param note: Optional Event note text.
+        :returns: Kubernetes Event mapping.
+        """
+        meta: MutableMapping[str, JSONValue] = {"name": ev_name}
+        if namespace is not None:
+            meta["namespace"] = namespace
+        item: MutableMapping[str, JSONValue] = {
+            "metadata": meta,
+            "regarding": {"name": obj_name, "uid": uid},
+            "eventTime": ts,
+            "reason": reason,
+        }
+        if note is not None:
+            item["note"] = note
+        return item
+
+    dedup_items = [
+        make_event("e1", uid="u1", reason="R1", note="m1"),
+        make_event("e1-dup", uid="u1", reason="R1", note="m1"),
+        make_event("e2-uid", uid="u2", reason="R1", note="m1"),
+        make_event("e3-reason", uid="u1", reason="R2", note="m1"),
+        make_event("e4-msg", uid="u1", reason="R1", note="m2"),
+        # Guard against non-empty fallback defaults ("XXXX") when note is absent.
+        make_event("e5-empty", uid="u1", reason="R1", note=None),
+        make_event("e6-xxxx", uid="u1", reason="R1", note="XXXX"),
+    ]
+    current_items: list[JSONObject] = dedup_items
+
+    def fake_run(
+        argv: Sequence[str],
+        **_kwargs: Union[str, int, bool, Path, Sequence[str], Mapping[str, str], None],
+    ) -> CommandResult:
+        """Return the active Event list fixture for the current sub-check.
+
+        :param argv: Native command vector generated by the collector.
+        :param **_kwargs: Ignored keyword arguments accepted by the fake boundary.
+        :returns: Command result carrying the active Event list.
+        """
+        command = tuple(str(part) for part in argv)
+        return _command_result(runtime, command, {"items": current_items})
+
+    _patch_json_commands(monkeypatch, fake_run)
+    target = _target(target_file)
+    base = {
+        "from_time": "2026-10-01T10:00:00Z",
+        "to_time": "2026-10-01T10:10:00Z",
+        "namespace": "all",
+        "kind": None,
+        "object": None,
+        "reason": None,
+    }
+
+    dedup_result = collect.collect_events(target, SimpleNamespace(**base, search=None))
+    assert len(dedup_result["records"]) == 6
+
+    current_items = [
+        make_event("s1", uid="u1", reason="R1", note="needle"),
+        make_event("s1-dup", uid="u1", reason="R1", note="needle"),
+        make_event("s2-miss", uid="u2", reason="R2", note="other"),
+    ]
+    search_result = collect.collect_events(
+        target, SimpleNamespace(**base, search="needle")
+    )
+    assert [
+        (row["object_uid"], row["message"]) for row in search_result["records"]
+    ] == [("u1", "needle")]
+
+    current_items = [
+        make_event("t1", namespace="b-ns", obj_name="pod-b", uid="u1"),
+        make_event("t2", namespace="b-ns", obj_name="pod-a", uid="u2"),
+        make_event("t3", namespace="Alpha", obj_name="pod-c", uid="u3"),
+        make_event("t4", namespace=None, obj_name="pod-d", uid="u4"),
+    ]
+    sort_result = collect.collect_events(target, SimpleNamespace(**base, search=None))
+    assert [(row["namespace"], row["name"]) for row in sort_result["records"]] == [
+        (None, "pod-d"),
+        ("Alpha", "pod-c"),
+        ("b-ns", "pod-a"),
+        ("b-ns", "pod-b"),
+    ]
