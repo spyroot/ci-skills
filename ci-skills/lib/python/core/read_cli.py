@@ -420,14 +420,13 @@ def _missing_api_inputs(args: argparse.Namespace) -> list[str]:
     """
     contract = describe("bin/ci-api")
     verbs = json_object(contract["subcommands"])
-    if args.action:
-        required = json_strings(json_object(verbs[args.action])["required_options"])
-        missing = []
-    else:
-        required = json_strings(contract["required_options"])
-        missing = ["{" + ",".join(verbs) + "}"]
+    verb = json_object(verbs.get(args.action, {}))
+    required = json_strings(
+        verb.get("required_options", contract.get("required_options", []))
+    )
+    missing = [] if args.action else ["{" + ",".join(verbs) + "}"]
     for option in required:
-        if not getattr(args, option.removeprefix("--").replace("-", "_")):
+        if not getattr(args, option.removeprefix("--").replace("-", "_"), None):
             missing.append(option)
     return missing
 

@@ -706,13 +706,10 @@ def test_installed_python_entrypoints_import_from_unrelated_directory(
         assert str(REPO_ROOT) not in result.stderr
 
 
-DISCOVERY_FAMILIES = {
-    "ci-api": "bin/ci-api",
-    "gitlab_mr.py": "gitlab_mr.py",
-    "gitlab_pipeline.py": "gitlab_pipeline.py",
-    "gitlab_job.py": "gitlab_job.py",
-}
-"""Installed entrypoint of each low-context command family and its catalogue name."""
+CATALOG = import_script_module("lib.python.core.catalog")
+
+DISCOVERY_FAMILIES = {Path(name).name: name for name in CATALOG.HELP_VERB_OPTIONS}
+"""Installed entrypoint of each command family with compact help, keyed to its catalogue name."""
 
 NO_KUBERNETES_RUNNER = """
 import runpy
@@ -808,9 +805,7 @@ def test_installed_gitlab_discovery_without_kubernetes(
     root = _run_without_kubernetes(entrypoint, unrelated, "-h", "--json")
     assert root.returncode == 0, root.stderr
     verbs = tuple(json.loads(root.stdout)["subcommands"])
-    verb_options = import_script_module("lib.python.core.catalog").HELP_VERB_OPTIONS[
-        DISCOVERY_FAMILIES[script_name]
-    ]
+    verb_options = CATALOG.HELP_VERB_OPTIONS[DISCOVERY_FAMILIES[script_name]]
     assert set(verbs) == set(verb_options)
     for verb in (None, *verbs):
         scope = (verb,) if verb else ()
@@ -871,8 +866,11 @@ def test_installed_api_usage_failure_names_missing_inputs_without_kubernetes(
     unrelated.mkdir()
     read_cli = import_script_module("lib.python.core.read_cli")
     read_tools = import_script_module("lib.python.core.read_tools")
-    contract = import_script_module("lib.python.core.catalog").describe("bin/ci-api")
-    verb_choice = "{" + ",".join(contract["subcommands"]) + "}"
+    contract = CATALOG.describe("bin/ci-api")
+    verb_action = next(
+        item for item in read_cli.build_api_parser()._actions if item.dest == "action"
+    )
+    verb_choice = "{" + ",".join(verb_action.choices) + "}"
     result = _run_without_kubernetes(installed / "bin" / "ci-api", unrelated, "--json")
     assert result.returncode == read_tools.ReadExit.USAGE
     record = json.loads(result.stdout)
