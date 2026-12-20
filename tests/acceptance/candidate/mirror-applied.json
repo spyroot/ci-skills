@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-20T11:51:03.615856+00:00",
+  "captured_at": "2026-12-20T21:15:40.913133+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "f7e69b708e6e8218113a46fe569adbafb8d5ed57fc7bcedfbc09bf17ab068697",
+  "plan_digest": "6108d050227ed7a6109fab65ef8306c885f1e6b7908606df99454549122c2ac3",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1504305246,
+        "id": 1504836727,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 82,
+        "id": 84,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-20T11:50:53.846Z",
+        "last_successful_update_at": "2026-12-20T21:15:34.704Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "efd8a88aff42815b6961086741e97216127be8b11df4d2f9c52e0bf00bc5c2e5",
+    "digest": "fc8090878a870148f5bdc1fafa12b609d71c2d48ab348701197201034b05b555",
     "file_count": 345,
-    "functional_digest": "c7bb51945a72369259c4ac3e07fd7610048016329471441dd38e3040c25a026c",
+    "functional_digest": "1193aaa388d019cf0eddcb40107758090c2f813432ac7ebf6b1f6a9b1d22431d",
     "revision": {
       "source": "installer_record",
-      "value": "de18466c7c4b8d39094e477eab6fec5435a8fbbb",
+      "value": "be40ad479219f310479683a8b03892bd4aeba5f0",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "de18466c7c4b8d39094e477eab6fec5435a8fbbb"
+  "tested_revision": "be40ad479219f310479683a8b03892bd4aeba5f0"
 }
