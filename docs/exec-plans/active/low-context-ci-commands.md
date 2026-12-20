@@ -17,13 +17,15 @@ A successful machine read should spend its output budget on the requested data.
 - [x] BASE. Mapped the reported calls to source at `fd757b83bbe3e664216b145446f37615f562c536` and existing issues.
 - [x] REPLAY. Recorded a paired consumer-guide trial on installed revision `12ddee80`.
   See [replay results](#paired-consumer-replay).
-- [x] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help.
-  `fecc7a5` made merge-request and pipeline discovery offline and added `schemas/command-help.schema.json` with
-  compact `-h --json` help for the four families. Since `9c3a9da` all 34 commands under `ci-skills/bin` answer
-  `--help` and `--describe --json` without third-party packages. `1e17bef` names the missing verb and provider on bare
-  `ci-api --json` and extends the installed no-Kubernetes case to the four families, both flag orders and the
-  `watch` flags. Each acceptance sentence and its evidence is under
-  [H1 acceptance evidence](#h1-acceptance-evidence). The repeat with the short names follows H3.
+- [ ] H1. Reproduce the installed help failure, establish the discovery contract and deliver offline help
+  (completed: `fecc7a5` made merge-request and pipeline discovery offline and added
+  `schemas/command-help.schema.json` with compact `-h --json` help for the four families; since `9c3a9da` all 34
+  commands under `ci-skills/bin` answer `--help` and `--describe --json` without third-party packages; `1e17bef`
+  names the missing verb and provider on bare `ci-api --json` and extends the installed no-Kubernetes case to the
+  four families, both flag orders and the `watch` flags; remaining: parse each verb's examples with its parser and
+  check option membership against the parser for every verb of the four families, navigate one version 3 reference
+  node through the installed package, and repeat the installed cases with the short names once H3 delivers them).
+  Each acceptance sentence and its evidence is under [H1 acceptance evidence](#h1-acceptance-evidence).
 - [ ] H2. Deliver quiet machine reads, actionable errors and the target migration procedure.
 - [ ] H3. Deliver packaged commands and native client lookup in a non-interactive shell.
 - [ ] H4. Deliver callback-backed job and pipeline reads with their existing output and exit behavior.
@@ -87,10 +89,10 @@ exits 1 with a Python traceback.
 
 The [paired consumer replay](#paired-consumer-replay) measures the effect of revising the guide on the installed
 baseline. The candidate still needs the runtime changes, the same consumer replay, remote checks and live receipts.
-H1 is delivered: offline help, the compact help record, the named missing input on bare `ci-api --json` and
-installed coverage of the four families are on main, with the evidence under
-[H1 acceptance evidence](#h1-acceptance-evidence). For H8 the guide is 101 lines and its consumer replay is still
-owed.
+Most of H1 is on main: offline help, the compact help record, the named missing input on bare `ci-api --json` and
+installed coverage of the four families, with the evidence under [H1 acceptance evidence](#h1-acceptance-evidence).
+H1 still lacks per-verb example parsing, an installed reference-node navigation and the short-name repeat. For H8
+the guide is 101 lines and its consumer replay is still owed.
 
 ## Context and Orientation
 
@@ -541,11 +543,15 @@ Each sentence of the H1 acceptance and what shows it on main. Test names are in
 
 - Installed subprocess case with Kubernetes unavailable, proven by an import probe:
   `test_installed_gitlab_discovery_without_kubernetes`, whose runner blocks the import, sockets and child processes.
-- The old merge-request help failing and the candidate passing under identical conditions: a probe from an unrelated
-  directory with an empty home, `PATH=/usr/bin:/bin` and the Kubernetes package blocked by an import shim, proven by
-  `import kubernetes` raising `ImportError`. At `c840c96`, the parent of `fecc7a5`, `gitlab_mr.py` and
-  `gitlab_pipeline.py` exit 1 on `--help` and on `--describe` with zero stdout bytes and that `ImportError`. On main
-  the same four calls exit 0 with zero stderr bytes.
+- The old merge-request help failing and the candidate passing under identical conditions: a probe that runs each
+  checkout's `ci-skills/bin` entrypoints with the project's Python 3.11 interpreter from an unrelated directory,
+  under `env -i` with an empty home and `PATH=/usr/bin:/bin`, network not blocked. The import shim is a directory
+  holding a `kubernetes` package whose `__init__.py` raises `ImportError`, put first through `PYTHONPATH`; with it
+  `import kubernetes` raises `ImportError`. At `c840c96`, the parent of `fecc7a5`, `gitlab_mr.py` and
+  `gitlab_pipeline.py` exit 1 on `--help` and on `--describe` with zero stdout bytes and 1,693 (MR) or 1,464
+  (pipeline) stderr bytes ending in that `ImportError`. On main the same four calls exit 0 with zero stderr bytes and
+  5,315 and 5,933 (MR `--help` and `--describe`) or 6,020 and 6,711 (pipeline) stdout bytes. Python 3.9 runs
+  neither revision, because both import `datetime.UTC`.
 - `--help` and `--describe` for each family: the same test, over `ci-api`, `gitlab_mr.py`, `gitlab_pipeline.py` and
   `gitlab_job.py`.
 - Both JSON-help flag orders identical, schema-valid and silent on stderr: the same test runs `-h --json` and
@@ -557,13 +563,21 @@ Each sentence of the H1 acceptance and what shows it on main. Test names are in
   `test_installed_api_usage_failure_names_missing_inputs_without_kubernetes`, and
   `test_read_cli_api_usage_failure_names_missing_inputs` in `tests/python/test_boundary_contracts.py`.
 - The installed legacy paths before H3: the installed tests run the entrypoints under `ci-skills/bin`. The repeat
-  with the short names belongs to H3's delivery.
+  with the short names is still open and stays with H1 until H3 delivers the short names.
 - `--describe` validated against the command schema: the same installed test, against
   `schemas/command-contract.schema.json`.
-- One version 3 reference node navigated:
-  `test_installed_reference_schema_validates_v3_and_resolves_watch_pointers`.
+- One version 3 reference node navigated: from the checkout only, by
+  `test_reference_cli_expands_nodes_without_fetching_optional_references` in `tests/python/test_propositions.py`,
+  which selects the `gitlab_runner.py` node under the `validate` job.
+  `test_installed_reference_schema_validates_v3_and_resolves_watch_pointers` checks the version 3 schema and its
+  `watch` pointers but selects no node, so the navigation through the installed package is still open.
 - `watch` advertises its timeout, interval and related-name flags: the same installed test reads
   `HELP_VERB_OPTIONS` from `core/catalog.py` and checks each verb's declared options in its compact help.
+
+Still open from the H1 plan of work: each example as a parser test, and option membership checked against the parser
+for every verb. Only the `gitlab_repository.py` and `gitlab_milestone.py` examples are parsed, by
+`test_pre_use_examples_plan_without_files_and_apply_with_live_evidence` in `tests/python/test_cli_contract.py`; the
+four families' examples are matched as text against their human help.
 
 ### Paired consumer replay
 
@@ -650,8 +664,9 @@ The November 25 review added the exact-head,
 destination, install-recovery and offline-help cases, observable queue progress, proof owners and replay criteria.
 A later revision recorded what of H1 reached main in `fecc7a5` and `9c3a9da`, what H1 still lacks, and that the H8
 short guide is delivered, because the H1 Progress line still described that work as absent from main.
-A further revision ticked H1 after `1e17bef` closed its last two gaps, recorded the evidence for each acceptance
-sentence, and corrected the H8 sub-line, because the guide's target selection still precedes its command index.
+A further revision recorded what `1e17bef` added to H1 and the evidence for each acceptance sentence, kept H1 open
+for the per-verb example parsing, the installed reference-node navigation and the short-name repeat, and corrected
+the H8 sub-line, because the guide's target selection still precedes its command index.
 
 [cli]: ../../phases/CI02-CLI.md
 [ref]: ../../phases/CI09-REFERENCE.md
