@@ -456,3 +456,64 @@ def test_json_and_yaml_carry_the_same_data(tmp_path: Path) -> None:
 
     assert as_json == as_yaml
     assert as_json["kind"] == SCHEMA.REPORT_KIND
+
+
+def test_record_with_non_text_kind_or_operation_is_not_paired(tmp_path: Path) -> None:
+    """An array kind cannot crash the result pairing lookup."""
+    root = _fixture_root(tmp_path)
+    _write(
+        root, "results/odd.json", {"kind": [FIXTURE_KIND], "operation": FIXTURE_VERB}
+    )
+
+    data = SCHEMA.check(root)
+
+    assert data["status"] == STATUS.PASS
+    assert all(item["file"] != "results/odd.json" for item in data["validated"])
+
+
+def test_manifest_with_non_object_commands_pairs_no_result() -> None:
+    """A malformed manifest yields no result pairing instead of a crash."""
+    assert SCHEMA.result_schemas({"commands": [1]}) == {}
+
+
+def test_record_paired_with_a_schema_failing_its_metaschema_is_unusable(
+    tmp_path: Path,
+) -> None:
+    """A broken schema is reported itself and makes its records unusable."""
+    root = _fixture_root(tmp_path)
+    _write(root, DOCUMENT_SCHEMA, _schema(DOCUMENT_SCHEMA, {"required": 5}))
+
+    failures = SCHEMA.check(root)["failures"]
+
+    assert {
+        "file": "config/document.json",
+        "schema": DOCUMENT_SCHEMA,
+        "path": "$",
+        "rule": SCHEMA.Rule.SCHEMA_UNUSABLE,
+    } in failures
+    assert any(item["file"] == DOCUMENT_SCHEMA for item in failures)
+
+
+def test_schema_without_a_draft_makes_its_tree_unusable(tmp_path: Path) -> None:
+    """A tree schema whose draft cannot be determined is reported, not raised."""
+    root = _fixture_root(tmp_path)
+    undrafted = f"{SCHEMA.INSTALLED_SCHEMA_TREE}/undrafted.schema.json"
+    _write(root, undrafted, {"$id": SCHEMA_ID_BASE + undrafted})
+
+    failures = SCHEMA.check(root)["failures"]
+
+    assert {
+        "file": "results/read.json",
+        "schema": f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}",
+        "path": "$",
+        "rule": SCHEMA.Rule.SCHEMA_UNUSABLE,
+    } in failures
+
+
+def test_uncommitted_schema_files_are_not_checked(tmp_path: Path) -> None:
+    """Only schema files in Git's index are checked against the metaschema."""
+    root = _fixture_root(tmp_path)
+    loose = root / SCHEMA.ROOT_SCHEMA_TREE / "loose.schema.json"
+    loose.write_text(json.dumps({"type": 7}), encoding="utf-8")
+
+    assert SCHEMA.check(root)["status"] == STATUS.PASS

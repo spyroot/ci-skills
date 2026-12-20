@@ -306,12 +306,20 @@ class SchemaStore:
 
         :param schema: Root-relative POSIX path of the schema.
         :returns: Draft 2020-12 validator resolving references in its tree.
-        :raises SchemaUnusable: If the schema or its tree cannot be loaded.
+        :raises SchemaUnusable: If the schema or its tree cannot be loaded, or
+            the schema fails its metaschema.
         """
         if schema not in self.validators:
             from jsonschema import Draft202012Validator
+            from jsonschema.exceptions import SchemaError
 
             document = load_schema(self.root, schema)
+            try:
+                # A schema that fails its metaschema can crash validation of a
+                # record; the metaschema pass reports the schema itself.
+                Draft202012Validator.check_schema(document)
+            except SchemaError as exc:
+                raise SchemaUnusable(schema) from exc
             tree = schema_tree(schema)
             registry = self.registry(tree) if tree else None
             if registry is None:
@@ -331,6 +339,7 @@ class SchemaStore:
         """
         if tree not in self.registries:
             from referencing import Registry, Resource
+            from referencing.exceptions import CannotDetermineSpecification
 
             resources = []
             for schema in schema_files(self.root, (tree,)):
@@ -338,7 +347,11 @@ class SchemaStore:
                 identifier = document.get("$id")
                 if not isinstance(identifier, str):
                     raise SchemaUnusable(schema)
-                resources.append((identifier, Resource.from_contents(document)))
+                try:
+                    resource = Resource.from_contents(document)
+                except CannotDetermineSpecification as exc:
+                    raise SchemaUnusable(schema) from exc
+                resources.append((identifier, resource))
             self.registries[tree] = Registry().with_resources(resources)
         return self.registries[tree]
 
@@ -364,22 +377,20 @@ def committed_files(root: Path, pattern: str = RECORD_PATTERN) -> list[str]:
 
 
 def schema_files(root: Path, trees: Iterable[str] = SCHEMA_TREES) -> list[str]:
-    """List every schema file under the selected trees.
+    """List every committed schema file under the selected trees.
 
     :param root: Repository root.
     :param trees: Root-relative schema trees to walk.
     :returns: Sorted root-relative POSIX schema paths.
-    """
-    found = []
-    for tree in trees:
-        base = root / tree
-        if base.is_dir():
-            found.extend(
-                path.relative_to(root).as_posix()
-                for path in base.rglob(f"*{SCHEMA_SUFFIX}")
-                if path.is_file()
-            )
-    return sorted(found)
+    :raises RuntimeError: If Git cannot list the index.
+    :raises OSError: If the Git executable cannot start.
+    """  # noqa: DOC502 - committed_files propagates Git failures.
+    selected = set(trees)
+    return [
+        path
+        for path in committed_files(root, f"*{SCHEMA_SUFFIX}")
+        if schema_tree(path) in selected
+    ]
 
 
 def schema_tree(schema: str) -> Optional[str]:
@@ -525,7 +536,7 @@ def schema_for_kind(root: Path, kind: str) -> str:
     :raises LookupError: If no file exists for the kind.
     """
     schema = f"{ROOT_SCHEMA_TREE}/{kind}{SCHEMA_SUFFIX}"
-    if not (root / schema).is_file():
+    if not kind or "/" in kind or not (root / schema).is_file():
         raise LookupError(kind)
     return schema
 
@@ -565,7 +576,9 @@ def result_schemas(manifest: JSONValue) -> Mapping[tuple[str, str], str]:
     """
     pairs: dict[tuple[str, str], str] = {}
     commands = manifest.get("commands") if isinstance(manifest, Mapping) else None
-    for command in (commands or {}).values():
+    if not isinstance(commands, Mapping):
+        return pairs
+    for command in commands.values():
         if not isinstance(command, Mapping):
             continue
         kind, verbs = command.get("report_kind"), command.get("subcommands")
@@ -617,7 +630,7 @@ def pairings(
     value = record.value
     if isinstance(value, Mapping):
         key = (value.get("kind"), value.get("operation"))
-        if key in results:
+        if all(isinstance(part, str) for part in key) and key in results:
             found.append((results[key], Pairing.RESULT))
     return found
 
@@ -658,8 +671,10 @@ def check(root: Path) -> SchemaCheck:
             {"file": schema, "schema": METASCHEMA, "pairing": Pairing.METASCHEMA.value}
         )
         failures.extend(check_metaschema(root, schema))
-    results = result_schemas(read_record(root, MANIFEST).value)
-    for path in committed_files(root):
+    committed = committed_files(root)
+    manifest = read_record(root, MANIFEST) if MANIFEST in committed else None
+    results = result_schemas(manifest.value if manifest else None)
+    for path in committed:
         if path.endswith(SCHEMA_SUFFIX) and schema_tree(path):
             continue
         record = read_record(root, path)
