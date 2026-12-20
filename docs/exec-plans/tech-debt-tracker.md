@@ -26,7 +26,7 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 TD-01: prose now credits delivered chain code; the historical structured inventory still labels `R-CI13-007`
 `NOT_IMPLEMENTED`. Outstanding interruption and current-chain proof remain separate work. TD-02: standalone
 runner-manager and
-linked consumer proof are recorded as delivered; the broader combined proof remains an unchecked plan item.
+linked consumer proof are recorded as delivered; the broader combined proof is recorded in the completed plan.
 TD-03: both legacy delivery plans now have all required living sections and existing-variable/job/gate tables.
 This formatting completion does not deliver native hooks. TD-04: the older phase files were published and later
 removed, not lost unpublished documents; see [publication reconciliation](../plans/index.md#publication-reconciliation).
@@ -63,8 +63,8 @@ bootstrap `PR #177`) plus unexposed `gitlab_runner.py create` flags (`paused`, `
 
 [ci13-plan]: completed/ci13-image-build-readiness.md#progress
 [ci13-phase]: ../phases/CI13-IMAGE-BUILD-READINESS.md#implementation-plan
-[toolbelt-7]: active/gitlab-toolbelt-plan.md#7-runner-registration-and-test-job-delivered-proof-and-open-options
-[toolbelt]: active/gitlab-toolbelt-plan.md
+[toolbelt-7]: completed/gitlab-toolbelt-plan.md#7-runner-registration-and-test-job-delivered-proof-and-open-options
+[toolbelt]: completed/gitlab-toolbelt-plan.md
 [hooks]: active/skill-session-hook.md
 [ci02]: ../phases/CI02-CLI.md#interface-gate
 [ci08]: ../phases/CI08-ROUTING.md#gates

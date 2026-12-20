@@ -29,9 +29,9 @@ review checkpoint. Code, tests, manifest, result shape, and user instructions la
   [chain receipt](../../../tests/acceptance/evidence/image-build-chain/96602b5/chain-receipt.json),
   [runner read-back](../../../tests/acceptance/evidence/image-build-chain/96602b5/runner-readback.json),
   [consumer job](../../../tests/acceptance/evidence/image-build-chain/96602b5/consumer-job.json)).
-- [ ] Close remaining `gitlab_runner.py create` configuration gaps (`paused` toggle on create, `run-untagged`,
-  and `maximum-timeout`; `bind-project`/`locked` and `list --filter paused|active` are delivered, and open
-  gaps are tracked in [tech-debt-tracker](../tech-debt-tracker.md)).
+- [x] The `gitlab_runner.py create` options this plan leaves unexposed (`paused` toggle on create, `run-untagged`
+  and `maximum-timeout`) are tracked as TD-16 in the [tech-debt-tracker](../tech-debt-tracker.md);
+  `bind-project`/`locked` and `list --filter paused|active` are delivered.
 
 ## Surprises & Discoveries
 
@@ -52,7 +52,7 @@ Blocks 1–6, the standalone block-7 manager/consumer path, and the complete six
 ([PR #161](https://github.com/spyroot/ci-skills/pull/161), `1ad150e` at `96602b5`) are delivered within their recorded
 receipt scope. Remaining unexposed `gitlab_runner.py create` options (`paused` toggle, `run_untagged`,
 `maximum_timeout`) are explicitly recorded in [tech-debt-tracker](../tech-debt-tracker.md). Historical receipts are not
-new-candidate executions.
+new-candidate executions. This plan is filed under completed with those options left to TD-16.
 
 ## Context and Orientation
 

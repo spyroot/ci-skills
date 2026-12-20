@@ -57,7 +57,7 @@ Completed records live in [completed/](../exec-plans/completed/); unfinished pla
 
 | Outcome | Plan & status | Gate authority |
 | --- | --- | --- |
-| GitLab operations | [Toolbelt][exec-toolbelt]; 6-step chain done (#161) | [Proof per block][toolbelt-gates] |
+| GitLab operations | [Completed][exec-toolbelt]; 6-step chain done (#161); TD-16 | [Proof per block][toolbelt-gates] |
 | Lifecycle integration | [Hooks][exec-hooks]; implementation/proof pending | [G1–G4 and R1][hooks-gates] |
 | GitLab targets ([#133][i133]) | [Completed][exec-gitlab-targets]; PR #141/#142 | [Gates][gitlab-targets-gates] |
 | Low-context CI cmds | [Active][exec-low-context]; H1 pending on main at `3d868ac` | [Gates][low-context-gates] |
@@ -102,7 +102,7 @@ The [portability gate][portability] and [endpoint gate][endpoints] retain their 
 [exec-ci17]: ../exec-plans/active/ci17-nvidia-gpu-operator.md
 [exec-ci12]: ../exec-plans/completed/ci12-node-onboarding.md
 [exec-ci13]: ../exec-plans/completed/ci13-image-build-readiness.md
-[exec-toolbelt]: ../exec-plans/active/gitlab-toolbelt-plan.md
+[exec-toolbelt]: ../exec-plans/completed/gitlab-toolbelt-plan.md
 [exec-hooks]: ../exec-plans/active/skill-session-hook.md
 [exec-gitlab-targets]: ../exec-plans/completed/gitlab-private-public-targets.md
 [exec-low-context]: ../exec-plans/active/low-context-ci-commands.md
@@ -133,7 +133,7 @@ The [portability gate][portability] and [endpoint gate][endpoints] retain their 
 [ci16-gates]: ../phases/CI16-OLM-OPERATOR.md#gates
 [ci17]: ../phases/CI17-NVIDIA-GPU-OPERATOR.md
 [ci17-gates]: ../phases/CI17-NVIDIA-GPU-OPERATOR.md#gates
-[toolbelt-gates]: ../exec-plans/active/gitlab-toolbelt-plan.md#gates-and-proof-per-block
+[toolbelt-gates]: ../exec-plans/completed/gitlab-toolbelt-plan.md#gates-and-proof-per-block
 [hooks-gates]: ../exec-plans/active/skill-session-hook.md#gates
 [gitlab-targets-gates]: ../exec-plans/completed/gitlab-private-public-targets.md#concrete-steps
 [low-context-gates]: ../exec-plans/active/low-context-ci-commands.md#verification-gates

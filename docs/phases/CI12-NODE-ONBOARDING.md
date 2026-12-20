@@ -44,7 +44,7 @@ by this revision; they are not alternate implementation paths. This document pla
   `ocp_csr.py` (`core/ocp_csr.py`), which already plan the machine comparison, the ISO verbs and certificate
   approval as single commands; none of the three modules exists at main `e5fb154`;
 - the six-row evidence model in
-  [`docs/exec-plans/active/gitlab-toolbelt-plan.md`](../exec-plans/active/gitlab-toolbelt-plan.md) block 7, which
+  [`docs/exec-plans/completed/gitlab-toolbelt-plan.md`](../exec-plans/completed/gitlab-toolbelt-plan.md) block 7, which
   defines how a chain is proven, and the owner's rule that only a live-tested head merges;
 - the [contribution guide](../contribution_guide.md), sections 2 (one atomic callback), 3 (compose a thin
   workflow; for a domain other than the toolbox, reuse that domain's action adapter) and 4 (declare the command in
