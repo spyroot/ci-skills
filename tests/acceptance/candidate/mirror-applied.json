@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-19T17:02:30.851703+00:00",
+  "captured_at": "2026-12-20T09:45:30.971049+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "cb80c351b8a6f216ebfcf178ae42108ad8a14a0a9272f1c2e7360752921df996",
+  "plan_digest": "54fd27ff333448bb56acb6f304633a92ecd2f017700217944ad0a69fa2c49f53",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1503490137,
+        "id": 1504200547,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 80,
+        "id": 81,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-19T17:02:22.663Z",
+        "last_successful_update_at": "2026-12-20T09:45:25.059Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "ea8a2a86222663623d728425d24054230430028262778df23049b51e952afb4f",
+    "digest": "0efe576b614f1c94534fcab1a8a622221b6e668aa170d1056381fea4127036bc",
     "file_count": 345,
-    "functional_digest": "316ede2890abddf63b61aec26fddef259c6322567c45f1b23b459191b5004f4f",
+    "functional_digest": "54f2c6f6c13cfd8f3cbab7206937e1f700b7aa7ce123bdb112519c582677158b",
     "revision": {
       "source": "installer_record",
-      "value": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6",
+      "value": "f8dd528912a61daf7ac2dfbe7230f9803bb3c02d",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6"
+  "tested_revision": "f8dd528912a61daf7ac2dfbe7230f9803bb3c02d"
 }
