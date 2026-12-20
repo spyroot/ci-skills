@@ -1,6 +1,6 @@
 {
   "blocking_live_checks": [],
-  "captured_at": "2026-12-19T16:57:22.055260+00:00",
+  "captured_at": "2026-12-20T11:46:14.095665+00:00",
   "consuming_project": {
     "commit": null,
     "source": null
@@ -22,22 +22,30 @@
       "namespace": "openshift-storage",
       "osd_count": 12,
       "pod_count": 15,
-      "readback_sha256": "9a2a4c13a6b652e91456aa1d32d0b2222e0ca143ef184160d26061e289f75e03",
+      "readback_sha256": "d1abd9d3dfe70ff9d77a7eebe55e70762d4104268bb9f008ee771a58b531a7f4",
       "record_count": 15,
       "status": "PASS"
     },
     "cilium_status": {
       "access_proven": true,
       "agent_health": {
-        "passed": 10,
+        "passed": 8,
         "total": 13
       },
       "ciliumnode_count": 13,
-      "error_count": 3,
+      "error_count": 5,
       "errors": [
         {
           "reason": "timeout",
-          "source": "cilium-7722l"
+          "source": "cilium-7lrww"
+        },
+        {
+          "reason": "timeout",
+          "source": "cilium-9kvdj"
+        },
+        {
+          "reason": "timeout",
+          "source": "cilium-dc8pf"
         },
         {
           "reason": "timeout",
@@ -45,10 +53,10 @@
         },
         {
           "reason": "timeout",
-          "source": "cilium-psg6j"
+          "source": "cilium-qc8g4"
         }
       ],
-      "readback_sha256": "3882f6cf3bb5d0683a28fbecaa86518530218dca94635fb1ae5b1b8c17bff318",
+      "readback_sha256": "a06bf5a103a1ba9598685a24baf4491fa31e8167985b120dcaefe7070ce30299",
       "record_count": 13,
       "status": "PARTIAL"
     },
@@ -56,8 +64,8 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "f734d62a1c0ff76c6c9a0ad4d1260a2edd557195c21f8d47f8236aea617a141c",
-      "record_count": 3150,
+      "readback_sha256": "dff4b6ecac9822304bea4627d116e10fe31818ecaf056a887ff8cadb7a523976",
+      "record_count": 15317,
       "status": "PASS"
     },
     "gitlab_job": {
@@ -71,7 +79,7 @@
         "trace_line_count": 59
       },
       "job_url": "https://gitlab.dcloud.run/hott/test/-/jobs/59277",
-      "readback_sha256": "f25b156db70b685a7e51cfab887f964147445051c6e39176009d74bc6ef24c50",
+      "readback_sha256": "2ff7e71c2845688e5244f057c603e2e63593d8a2ec8e66ab7a9dfe9fcd55fb72",
       "record_count": 1,
       "status": "PASS"
     },
@@ -79,19 +87,19 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "8e274bfead1d0d8ac00e1aadb5618301a0da9f56956765c2c15a7e95e5f12c91",
-      "record_count": 92,
+      "readback_sha256": "826ffb4b4ed26fe454d79b04a7157f029b662a963ea1620036daa0b0108fc9a9",
+      "record_count": 93,
       "resource_counts": {
-        "attachments": 43,
+        "attachments": 44,
         "csidrivers": 6,
         "csinodes": 13,
         "daemonsets": 46,
-        "deployments": 258,
+        "deployments": 266,
         "nodes": 13,
-        "pods": 1003,
-        "pvcs": 84,
-        "pvs": 92,
-        "replicasets": 747,
+        "pods": 1038,
+        "pvcs": 85,
+        "pvs": 93,
+        "replicasets": 767,
         "statefulsets": 15,
         "storageclasses": 10
       },
@@ -113,12 +121,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "ea8a2a86222663623d728425d24054230430028262778df23049b51e952afb4f",
+    "digest": "efd8a88aff42815b6961086741e97216127be8b11df4d2f9c52e0bf00bc5c2e5",
     "file_count": 345,
-    "functional_digest": "316ede2890abddf63b61aec26fddef259c6322567c45f1b23b459191b5004f4f",
+    "functional_digest": "c7bb51945a72369259c4ac3e07fd7610048016329471441dd38e3040c25a026c",
     "revision": {
       "source": "installer_record",
-      "value": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6",
+      "value": "de18466c7c4b8d39094e477eab6fec5435a8fbbb",
       "verified": true
     }
   },
@@ -202,5 +210,5 @@
       "server": "https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "tested_revision": "f9a8f7580a5d5db991cbf1f513a05fdf76f27bb6"
+  "tested_revision": "de18466c7c4b8d39094e477eab6fec5435a8fbbb"
 }
