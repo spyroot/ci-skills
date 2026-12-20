@@ -2,17 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/spyroot/ci-skills/schemas/schema_check.schema.json",
   "title": "schema_check",
-  "description": "The schema_check record that tools/check_schemas.py writes: every committed record it validated with its schema, every failing file, JSON path and rule, and every record whose kind no stated rule pairs with a schema.",
+  "description": "The schema_check record that tools/check_schemas.py writes: every committed record it validated with its schema, every failing file, JSON path and rule, and every record whose kind no stated rule pairs with a schema, and every result paired outside tests/acceptance/receipts/, listed without validation.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "kind", "status", "validated", "failures", "unpaired"],
+  "required": ["schema_version", "kind", "status", "validated", "failures", "unpaired", "inventory"],
   "properties": {
     "schema_version": {"type": "string", "pattern": "^1\\.[0-9]+$"},
     "kind": {"const": "schema_check"},
     "status": {"enum": ["PASS", "FAIL"]},
     "validated": {"type": "array", "items": {"$ref": "#/$defs/validated"}},
     "failures": {"type": "array", "items": {"$ref": "#/$defs/failure"}},
-    "unpaired": {"type": "array", "items": {"$ref": "#/$defs/unpaired"}}
+    "unpaired": {"type": "array", "items": {"$ref": "#/$defs/unpaired"}},
+    "inventory": {"type": "array", "items": {"$ref": "#/$defs/validated"}}
   },
   "$defs": {
     "path": {

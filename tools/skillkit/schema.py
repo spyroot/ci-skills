@@ -16,7 +16,13 @@ A record is paired with a schema only by a rule the repository already states:
 - a result whose `kind` and `operation` name a verb with a `result_schema` in
   `ci-skills/tools.json`; the result schemas declare `operation` as that verb.
 
-A record that carries `kind` but matches none of these is listed as unpaired.
+Which records count toward the status follows CI07-SCHEMA, Validation, Gate:
+the check validates every schema against the metaschema and "every committed
+record against its schema: `ci-skills/tools.json`, each receipt under
+`tests/acceptance/receipts/`". So a result pairing counts only under that
+directory; a result paired anywhere else is listed under `inventory` and not
+validated. The manifest and `"$schema"` pairings count wherever they occur.
+A record that carries `kind` but matches no rule is listed as unpaired.
 Diagnostics name the file, the JSON path and the validator keyword only, never
 the offending value, as `lib.python.core.schema.validate_specification` does.
 
@@ -58,6 +64,8 @@ MANIFEST_SCHEMA: Final = f"{ROOT_SCHEMA_TREE}/skill-manifest.schema.json"
 DOCUMENT_ROOT_PATH: Final = "$"
 # Bounded output: one broken record cannot flood an agent's context.
 MAX_FAILURES_PER_RECORD: Final = 20
+# CI07-SCHEMA, Validation, Gate: the receipts whose results the check validates.
+RECEIPTS_DIRECTORY: Final = "tests/acceptance/receipts"
 
 
 class Pairing(StrEnum):
@@ -229,6 +237,11 @@ class SchemaCheck(TypedDict):
         :type: list[Unpaired]
 
         Records with a kind that no stated rule pairs with a schema.
+
+    .. attribute :: inventory
+        :type: list[Validated]
+
+        Results paired outside the receipts directory, listed and not validated.
     """
 
     schema_version: str
@@ -237,6 +250,7 @@ class SchemaCheck(TypedDict):
     validated: list[Validated]
     failures: list[Failure]
     unpaired: list[Unpaired]
+    inventory: list[Validated]
 
 
 class SchemaUnusable(ValueError):
@@ -666,6 +680,7 @@ def check(root: Path) -> SchemaCheck:
     validated: list[Validated] = []
     failures: list[Failure] = []
     unpaired: list[Unpaired] = []
+    inventory: list[Validated] = []
     for schema in schema_files(root):
         validated.append(
             {"file": schema, "schema": METASCHEMA, "pairing": Pairing.METASCHEMA.value}
@@ -683,24 +698,42 @@ def check(root: Path) -> SchemaCheck:
             continue
         paired = pairings(record, results)
         for schema, pairing in paired:
-            validated.append(validated_entry(record, schema, pairing))
+            entry = validated_entry(record, schema, pairing)
+            if not counts_toward_status(path, pairing):
+                inventory.append(entry)
+                continue
+            validated.append(entry)
             failures.extend(validate_record(store, record, schema))
         kind = record_kind(record)
         if not paired and kind is not None:
             unpaired.append({"file": path, "kind": kind})
-    return result(validated, failures, unpaired)
+    return result(validated, failures, unpaired, inventory)
+
+
+def counts_toward_status(path: str, pairing: Pairing) -> bool:
+    """Tell whether one pairing is validated into the status (CI07, Gate).
+
+    :param path: Root-relative path of the record.
+    :param pairing: Rule that paired it.
+    :returns: False for a result paired outside the receipts directory.
+    """
+    if pairing != Pairing.RESULT:
+        return True
+    return PurePosixPath(path).is_relative_to(RECEIPTS_DIRECTORY)
 
 
 def result(
     validated: Sequence[Validated],
     failures: Sequence[Failure],
     unpaired: Sequence[Unpaired],
+    inventory: Sequence[Validated],
 ) -> SchemaCheck:
-    """Assemble the `schema_check` result from its three lists.
+    """Assemble the `schema_check` result from its four lists.
 
     :param validated: Every record checked.
     :param failures: Every failing location.
     :param unpaired: Records no stated rule pairs.
+    :param inventory: Results paired outside the receipts directory.
     :returns: The result with its status.
     """
     return {
@@ -710,6 +743,7 @@ def result(
         "validated": list(validated),
         "failures": list(failures),
         "unpaired": list(unpaired),
+        "inventory": list(inventory),
     }
 
 
@@ -721,7 +755,7 @@ def summary(data: SchemaCheck) -> list[str]:
     """
     counts = (
         f"{len(data['validated'])} validated, {len(data['failures'])} failures, "
-        f"{len(data['unpaired'])} unpaired"
+        f"{len(data['unpaired'])} unpaired, {len(data['inventory'])} inventory"
     )
     lines = [f"Schema check: {data['status']} ({counts})"]
     lines.extend(

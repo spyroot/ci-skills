@@ -32,6 +32,9 @@ RESULT_SCHEMA = "schemas/results/fixture.schema.json"
 DOCUMENT_SCHEMA = f"{SCHEMA.ROOT_SCHEMA_TREE}/document.schema.json"
 SHARED_SCHEMA = f"{SCHEMA.INSTALLED_SCHEMA_TREE}/shared.schema.json"
 SCHEMA_ID_BASE = "https://example.invalid/schemas/"
+RECEIPT = f"{SCHEMA.RECEIPTS_DIRECTORY}/read.json"
+BROKEN_RECEIPT = f"{SCHEMA.RECEIPTS_DIRECTORY}/broken.json"
+PRIVATE_RECEIPT = f"{SCHEMA.RECEIPTS_DIRECTORY}/private.json"
 
 
 def _closed(required: list[str], properties: dict[str, object]) -> dict[str, object]:
@@ -118,7 +121,7 @@ def _fixture_root(tmp_path: Path) -> Path:
     )
     _write(
         root,
-        "results/read.json",
+        RECEIPT,
         {
             "schema_version": SCHEMA.SCHEMA_VERSION,
             "kind": FIXTURE_KIND,
@@ -178,6 +181,13 @@ def _check_record() -> dict[str, object]:
             ],
             [],
             [{"file": "b.json", "kind": FIXTURE_KIND}],
+            [
+                {
+                    "file": "c.json",
+                    "schema": DOCUMENT_SCHEMA,
+                    "pairing": SCHEMA.Pairing.RESULT.value,
+                }
+            ],
         )
     )
 
@@ -250,10 +260,10 @@ def test_fixture_root_pairs_each_stated_rule_and_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
     pairs = {(item["file"], item["pairing"]) for item in data["validated"]}
     assert (SCHEMA.MANIFEST, SCHEMA.Pairing.MANIFEST) in pairs
-    assert ("results/read.json", SCHEMA.Pairing.RESULT) in pairs
+    assert (RECEIPT, SCHEMA.Pairing.RESULT) in pairs
     assert ("config/document.json", SCHEMA.Pairing.DOCUMENT) in pairs
     assert (SHARED_SCHEMA, SCHEMA.Pairing.METASCHEMA) in pairs
-    result = next(i for i in data["validated"] if i["file"] == "results/read.json")
+    result = next(i for i in data["validated"] if i["file"] == RECEIPT)
     assert result["schema_version"] == SCHEMA.SCHEMA_VERSION
 
 
@@ -266,7 +276,16 @@ def test_tool_output_satisfies_its_own_schema(tmp_path: Path, check_root: Path) 
 
 
 @pytest.mark.parametrize(
-    "field", ["schema_version", "kind", "status", "validated", "failures", "unpaired"]
+    "field",
+    [
+        "schema_version",
+        "kind",
+        "status",
+        "validated",
+        "failures",
+        "unpaired",
+        "inventory",
+    ],
 )
 def test_schema_check_refuses_each_missing_required_field(
     check_root: Path, field: str
@@ -340,7 +359,7 @@ def test_invalid_record_exits_65_naming_file_path_and_rule(tmp_path: Path) -> No
     root = _fixture_root(tmp_path)
     _write(
         root,
-        "results/broken.json",
+        BROKEN_RECEIPT,
         {
             "schema_version": SCHEMA.SCHEMA_VERSION,
             "kind": FIXTURE_KIND,
@@ -356,13 +375,13 @@ def test_invalid_record_exits_65_naming_file_path_and_rule(tmp_path: Path) -> No
     assert data["status"] == SCHEMA.FAIL
     assert data["failures"] == [
         {
-            "file": "results/broken.json",
+            "file": BROKEN_RECEIPT,
             "schema": f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}",
             "path": "$.status",
             "rule": "enum",
         }
     ]
-    assert "results/broken.json $.status enum" in _run(root).stdout
+    assert f"{BROKEN_RECEIPT} $.status enum" in _run(root).stdout
 
 
 def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
@@ -376,7 +395,7 @@ def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
     )
     _write(
         root,
-        "results/private.json",
+        PRIVATE_RECEIPT,
         {
             "schema_version": SCHEMA.SCHEMA_VERSION,
             "kind": FIXTURE_KIND,
@@ -392,7 +411,7 @@ def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
     }
 
     assert completed.returncode == READ_TOOLS.ReadExit.DATA
-    assert ("results/private.json", "enum") in rules
+    assert (PRIVATE_RECEIPT, "enum") in rules
     assert secret not in completed.stdout
     assert secret not in completed.stderr
 
@@ -553,7 +572,7 @@ def test_schema_without_a_draft_makes_its_tree_unusable(tmp_path: Path) -> None:
     failures = SCHEMA.check(root)["failures"]
 
     assert {
-        "file": "results/read.json",
+        "file": RECEIPT,
         "schema": f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}",
         "path": "$",
         "rule": SCHEMA.Rule.SCHEMA_UNUSABLE,
@@ -567,3 +586,44 @@ def test_uncommitted_schema_files_are_not_checked(tmp_path: Path) -> None:
     loose.write_text(json.dumps({"type": 7}), encoding="utf-8")
 
     assert SCHEMA.check(root)["status"] == STATUS.PASS
+
+
+def test_result_outside_the_receipts_directory_is_inventory_only(
+    tmp_path: Path,
+) -> None:
+    """A paired result elsewhere is listed, never validated into a failure."""
+    root = _fixture_root(tmp_path)
+    elsewhere = "tests/acceptance/historical/broken.json"
+    _write(
+        root,
+        elsewhere,
+        {"kind": FIXTURE_KIND, "operation": FIXTURE_VERB, "status": STATUS.BLOCKED},
+    )
+
+    data = SCHEMA.check(root)
+
+    assert data["status"] == STATUS.PASS
+    assert data["failures"] == []
+    assert all(item["file"] != elsewhere for item in data["validated"])
+    assert {
+        "file": elsewhere,
+        "schema": f"{SCHEMA.SKILL_DIRECTORY}/{RESULT_SCHEMA}",
+        "pairing": SCHEMA.Pairing.RESULT,
+    } in data["inventory"]
+
+
+@pytest.mark.parametrize(
+    ("path", "pairing", "counted"),
+    [
+        (f"{SCHEMA.RECEIPTS_DIRECTORY}/a.json", SCHEMA.Pairing.RESULT, True),
+        (f"{SCHEMA.RECEIPTS_DIRECTORY}-old/a.json", SCHEMA.Pairing.RESULT, False),
+        ("tests/acceptance/evidence/a.json", SCHEMA.Pairing.RESULT, False),
+        ("tests/acceptance/evidence/a.json", SCHEMA.Pairing.DOCUMENT, True),
+        (SCHEMA.MANIFEST, SCHEMA.Pairing.MANIFEST, True),
+    ],
+)
+def test_only_receipt_results_count_toward_the_status(
+    path: str, pairing: str, counted: bool
+) -> None:
+    """Result pairings count under the receipts directory only."""
+    assert SCHEMA.counts_toward_status(path, pairing) is counted
