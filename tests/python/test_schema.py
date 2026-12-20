@@ -169,7 +169,13 @@ def _check_record() -> dict[str, object]:
     """
     return dict(
         SCHEMA.result(
-            [{"file": "a.json", "schema": DOCUMENT_SCHEMA, "pairing": "manifest"}],
+            [
+                {
+                    "file": "a.json",
+                    "schema": DOCUMENT_SCHEMA,
+                    "pairing": SCHEMA.Pairing.MANIFEST.value,
+                }
+            ],
             [],
             [{"file": "b.json", "kind": FIXTURE_KIND}],
         )
@@ -368,10 +374,25 @@ def test_failures_never_carry_the_offending_value(tmp_path: Path) -> None:
         "config/document.json",
         {"$schema": f"../{DOCUMENT_SCHEMA}", "name": 1, secret: 2},
     )
+    _write(
+        root,
+        "results/private.json",
+        {
+            "schema_version": SCHEMA.SCHEMA_VERSION,
+            "kind": FIXTURE_KIND,
+            "operation": FIXTURE_VERB,
+            "status": secret,
+        },
+    )
 
     completed = _run(root, "--json")
+    rules = {
+        (item["file"], item["rule"])
+        for item in json.loads(completed.stdout)["failures"]
+    }
 
     assert completed.returncode == READ_TOOLS.ReadExit.DATA
+    assert ("results/private.json", "enum") in rules
     assert secret not in completed.stdout
     assert secret not in completed.stderr
 
@@ -469,7 +490,7 @@ def test_help_exits_zero_with_an_empty_environment_and_lists_every_mode() -> Non
     )
 
     assert completed.returncode == 0
-    for word in ("--root", "--json", "--yaml", "65"):
+    for word in ("--root", "--json", "--yaml", str(int(READ_TOOLS.ReadExit.DATA))):
         assert word in completed.stdout
 
 
@@ -477,8 +498,10 @@ def test_json_and_yaml_carry_the_same_data(tmp_path: Path) -> None:
     """Both machine modes print the same record."""
     root = _fixture_root(tmp_path)
 
-    as_json = json.loads(_run(root, "--json").stdout)
-    as_yaml = yaml.safe_load(_run(root, "--yaml").stdout)
+    json_run, yaml_run = _run(root, "--json"), _run(root, "--yaml")
+    assert json_run.returncode == yaml_run.returncode == READ_TOOLS.ReadExit.SUCCESS
+    as_json = json.loads(json_run.stdout)
+    as_yaml = yaml.safe_load(yaml_run.stdout)
 
     assert as_json == as_yaml
     assert as_json["kind"] == SCHEMA.REPORT_KIND
@@ -495,6 +518,7 @@ def test_record_with_non_text_kind_or_operation_is_not_paired(tmp_path: Path) ->
 
     assert data["status"] == STATUS.PASS
     assert all(item["file"] != "results/odd.json" for item in data["validated"])
+    assert data["unpaired"] == []
 
 
 def test_manifest_with_non_object_commands_pairs_no_result() -> None:
