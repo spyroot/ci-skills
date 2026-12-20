@@ -15,6 +15,8 @@ generic validation capability, not creating a second schema policy.
 - [x] Root and installed schemas, offline installed-schema validation, pairing and metaschema checks exist.
 - [x] CI07-M1: producers mapped to schemas at `9c3a9da` and the uncovered record families identified; see the
   [producer map](#producer-map-ci07-m1).
+- [ ] CI07-M1: for each uncovered kind, record the fields inside `records` items and nested objects, the enums other
+  than `status` and the types in the refused records, before its contract is written.
 - [ ] Deliver the remaining generic record inventory and validation behavior through existing shared owners.
 - [ ] Prove the phase version/identity rules and full selected-record read-back.
 
@@ -47,9 +49,9 @@ resolved here, and the phase document is unchanged.
   Evidence: `schemas/skill-installation-identity.schema.json` describes the identity file `INSTALLATION.json` that
   `_write_installation_identity` writes. The installer's printed result carries the same kind with `source`,
   `destination` and `action`, which that schema's closed field list does not hold.
-- Observation: no file outside `docs/` names `skill-manifest.schema.json` or `skill-index.schema.json`.
-  Evidence: a search of the tree finds each name only inside its own file. Whether `ci-skills/tools.json` satisfies
-  the manifest schema was not run for this map.
+- Observation: no code, test or workflow file names `skill-manifest.schema.json` or `skill-index.schema.json`.
+  Evidence: a search of the tree finds each name only under `docs/` and inside its own schema file. Whether
+  `ci-skills/tools.json` satisfies the manifest schema was not run for this map.
 
 ## Decision Log
 
@@ -61,11 +63,11 @@ open phase decisions remain open. This reconciliation introduces no command, sch
 Current tests cover selected schemas; generic inventory, missing families and version-diff enforcement remain open.
 The plan remains active. No remaining feature work or live validation was executed during this documentation change.
 
-CI07-M1 outcome, read at `9c3a9da`: of the phase's fifteen schema rows, six have both a producer and a schema, one
-has a schema and no producer, two have a record and no schema, five have neither, and one is superseded. Of the 17
-original report kinds, four name a result schema for every verb, two leave their `get` verb without one, and eleven
-name none. The map changed no schema, producer or check. CI07-M2 takes its record inventory from the map, and the
-two later items stay open.
+CI07-M1 outcome, read at `9c3a9da`: of the phase's fifteen schema rows, six have both a producer and a schema on
+main, one has a schema and no producer, two have a record and no schema, five have neither, and one is superseded.
+Of the 17 original report kinds, four name a result schema for every verb, two leave their `get` verb without one,
+and eleven name none. The map changed no schema, producer or check. The nested depth named in Progress and the two
+later items stay open.
 
 ## Context and Orientation
 
@@ -195,13 +197,14 @@ It prints `bin/ci-api check`, `bin/ci-api get`, `gitlab_access.py check`, `gitla
 in the table above.
 
 Uncovered report kinds: eleven kinds and two verbs. The eleven kinds are in the phase's original list, which gives
-each the path `schemas/<kind>.schema.json`, and their original invariants are the phase's Rules every schema
-follows. The shared envelope is `report()` in `core/report.py`: `schema_version` (string, `1.0`), `kind` (string),
-`captured_at` (string), `target` (string), `filters` (object), `records` (array), `errors` (array), `status`
-(string, `PASS` or `PARTIAL`) and `summary` (object with integer `record_count` and `error_count`). A refused call
-sets `status` to `BLOCKED`. For a command that runs through `_execute_report` in `core/cli.py`, the refused record
-is the one `_failure` builds: `schema_version`, `kind`, `status`, `captured_at`, `execution_host`,
-`tested_revision`, `errors` and `summary`, with `cleanup` and `safe_next_step` when set.
+each the path `schemas/<kind>.schema.json`. Their original invariants are the phase's Rules every schema follows;
+the phase states none that is specific to one of these kinds. The shared envelope is `report()` in `core/report.py`:
+`schema_version` (string, `1.0`), `kind` (string), `captured_at` (string), `target` (string), `filters` (object),
+`records` (array), `errors` (array), `status` (string, `PASS` or `PARTIAL`) and `summary` (object with integer
+`record_count` and `error_count`). A refused call sets `status` to `BLOCKED`. For a command that runs through
+`_execute_report` in `core/cli.py`, the refused record is the one `_failure` builds: `schema_version`, `kind`,
+`status`, `captured_at`, `execution_host`, `tested_revision`, `errors` and `summary`, with `cleanup` and
+`safe_next_step` when set.
 
 - `access_check`: `check_access` in `access/access.py`, without the envelope, printed by `execute_access` in
   `core/cli.py`. The candidate receipt holds `schema_version`, `kind`, `status`, `captured_at`, `execution_host`,
@@ -217,8 +220,9 @@ is the one `_failure` builds: `schema_version`, `kind`, `status`, `captured_at`,
   `selected_pod` (object), then `access` and `kubernetes` (objects) and `target_file` and `target_source`
   (strings). The committed `ceph_kernel` record adds `actions` and `command` (arrays), `limits` (object) and
   `truncated` (boolean); the `cilium_node` one adds `commands` (array) and `safe_next_step` (null in that record).
-  A refused call prints the runner's own record with `status`, `errors`, `summary` and `safe_next_step`, and
-  `access_failures` when access is refused.
+  A refused call prints the runner's own record: `schema_version`, `kind`, `captured_at`, `execution_host`,
+  `target`, `records`, `errors` and `summary`, with `status`, `safe_next_step`, and `access_failures` when access
+  is refused.
 - `ceph_cluster`: `read` in `core/kubernetes/ceph_cluster.py`; the envelope plus `queries` (object).
 - `cilium_status`: `report` in `core/kubernetes/cilium_status.py`; the envelope plus `daemonsets`, `operators` and
   `ciliumnodes` (arrays of objects).
@@ -232,23 +236,27 @@ is the one `_failure` builds: `schema_version`, `kind`, `status`, `captured_at`,
   `target_file`, `target_source` and `tested_revision` (strings), `access_proven` (boolean), `access` and `cleanup`
   (objects), and `findings`, `mtu_values`, `planned_nodes` and `side_effects` (arrays). The code also writes
   `safe_next_step`, and `_base_result` writes `plan`.
-- `ci_api` and `ci_binary_build`: `_output` in `core/read_cli.py`. Success output is the callback's value and has
-  no `kind`. The blocked record has `schema_version`, `kind`, `status`, `error`, `reason` and `safe_next_step`
-  (strings) and `exit_code` (integer).
+- `ci_api` and `ci_binary_build`: `_output` in `core/read_cli.py`. Success output is the callback's value and
+  carries no report kind: for `ci_api` the provider's value, the identity or a request plan, and for
+  `ci_binary_build` a mapping with `mode`, `fingerprint` and `plan`. For JSON and YAML output a refused call writes
+  the blocked record: `schema_version`, `kind`, `status`, `error`, `reason` and `safe_next_step` (strings) and
+  `exit_code` (integer).
 - `gitlab_job get`: `collect_gitlab_job` in `core/gitlab/job_read.py`, completed by `execute_gitlab_job` in
   `core/gitlab/cli.py`; the envelope plus `execution_host`, `tested_revision` and `target_source` (strings) and
-  `access` and `skill` (objects), typed as the committed job records hold them.
+  `access` and `skill` (objects), typed as the two committed `get` records hold them.
 - `gitlab_pipeline get`: `_get` in `ci-skills/bin/gitlab_pipeline.py`. The committed record holds the envelope
   plus `execution_host`, `tested_revision` and `target_source` (strings) and `access` and `skill` (objects). A dry
-  run adds `collection_probes` (array).
+  run sets `status` to `DRY_RUN` and adds `collection_probes` (array).
 
 `ceph_cluster`, `cilium_status`, `event_trace` and `storage_report` run through `_collector_report` in
 `core/cli.py`, which adds `access` (object). No record of these four is committed under `tests/`, so their types
 come from the emitting code.
 
-Depth of this map: top-level fields with their JSON types, and the `status` values. A type comes from a committed
-record where one exists and from the emitting code otherwise. Fields inside `records` items and inside nested
-objects are not listed, and the types in the two refused records described above were not read.
+Depth of this map: top-level fields with their JSON types, and the `status` values `PASS`, `PARTIAL`, `BLOCKED`
+and `DRY_RUN`. A type comes from a committed record where one exists and from the emitting code otherwise. Apart
+from the two counts in the envelope's `summary`, fields inside `records` items and inside nested objects are not
+listed. The types in the two refused records, the one `_failure` builds and the node runner's own, were not read.
+Progress keeps this remainder as an open item.
 
 Maintenance and planned results the phase lists beside the report kinds:
 
@@ -259,7 +267,7 @@ Maintenance and planned results the phase lists beside the report kinds:
 | `project_neutrality` | `scan` in `tools/check_project_neutrality.py` | none |
 | `manifest_check`, `manifest_render` | `main` in `tools/render_manifest.py` | none |
 | `schema_check` | none | none |
-| `skill_install` | `tools/install_ci_skills.py` | identity file only |
+| `skill_install` | `tools/install_ci_skills.py` | identity file only; none for the printed result |
 | `skill_vendor_check`, `skill_vendor_update` | none | none |
 | `reference_verify` | none | none |
 
@@ -296,9 +304,8 @@ on their producing phases; do not add schema-only deliverables without the assoc
 Revision DEC-CI07-01: extracted remaining delivery from the original phase after comparing current code;
 kept phase requirements and status wording unchanged so reconciliation can be reviewed separately.
 
-Revision CI07-M1: added the producer map and its observations after reading main at `9c3a9da`, and ticked the
-mapping item, so CI07-M2 has a record inventory to start from. Requirements, gates and the two later milestones are
-unchanged.
+Revision CI07-M1: added the producer map and its observations after reading main at `9c3a9da`, ticked the mapping
+item and kept the nested depth as an open item. Requirements, gates and the two later milestones are unchanged.
 
 [phase]: ../../phases/CI07-SCHEMA.md
 [phase-gates]: ../../phases/CI07-SCHEMA.md#validation
