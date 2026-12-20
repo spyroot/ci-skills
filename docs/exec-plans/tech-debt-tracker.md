@@ -19,9 +19,13 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 | TD-11 | Legacy `[gitlab]`, `[gitlab.NAME]` and `--gitlab-profile` read for one release | [GitLab targets][t-dec] |
 | TD-12 | `routing` not yet in `gitlab_job` and `gitlab_pipeline` read and watch results | [GitLab targets][t-dec] |
 | TD-13 | Schema vs `catalog.py` `subcommands.*.requires_authorities` conflict | [Command schema][cmd-schema] |
-| TD-14 | Catalog, `ocp-node-image.md`, `SKILL.md`, and offline `--help` gaps | [Open PR plan][pr-plan] |
+| TD-14 | `ocp-node-image.md` unregistered, `SKILL.md` above 4 KB, four references | [CI09][ci09-plan], [study][study] |
 | TD-15 | Runtime reliability (5 defects), `#167` smoke fixes, `#180–#182, #184` backlog | [Open PR plan][pr-plan] |
 | TD-16 | Unproven live proofs (`G-005`, `G-CI17-02..04`, `G-003`) & runner create flags | [Toolbelt][toolbelt-7] |
+| TD-17 | `reference.py` answers an unknown flag with `--json` by a traceback | [CI02 contract][ci02-contract] |
+| TD-18 | `--receipt-out` text says shareable; receipts name the GitLab instance | [CI02 contract][ci02-contract] |
+| TD-19 | A missing and an unreadable credential file give the same reason | `access/sources.py` |
+| TD-20 | Two TOML blocks in `podman-in-pod.md` are fenced as `conf` | `ci-skills/references/` |
 
 TD-01: prose now credits delivered chain code; the historical structured inventory still labels `R-CI13-007`
 `NOT_IMPLEMENTED`. Outstanding interruption and current-chain proof remain separate work. TD-02: standalone
@@ -47,10 +51,14 @@ TD-13: `schemas/command-contract.schema.json:184-234` and `schemas/skill-manifes
 `subcommands.*.additionalProperties: false` without `requires_authorities`, while `catalog.py` emits
 `subcommands.*.requires_authorities` on 4 commands (`image_build_readiness.py`, `ocp_operator.py`,
 `nvidia_gpu_operator.py`, `gitlab_runner_manager.py`). Needs an explicit operator schema decision.
-TD-14: `ci-skills/references/ocp-node-image.md` is unregistered in `PROPOSITION_REFERENCES`; `gitlab_job.py` top-level
-`required_options: ("--job-url",)` conflicts with `list`; `gitlab-runner-helm.md`, `gitlab-runner-manager.md`,
-`gitlab-agent.md`, and `tool-pod.md` contain stale descriptions; `SKILL.md` exceeds 4 KB router budget; offline
-`--help`/`--describe` lazy-import gaps remain (open PRs `#174`/`#178`).
+TD-14: on main `reference.py get ocp-node-image --json` still answers `reference_unknown`; the registration is under
+review on a branch not yet on main, and the [CI09 plan][ci09-plan] owns it. `ci-skills/SKILL.md` is 101 lines and
+6,225 bytes, above the 4 KB router that the [context-load study][study] recommends; low-context H8 owns the guide.
+The stale descriptions in `gitlab-runner-helm.md`, `gitlab-runner-manager.md`, `gitlab-agent.md` and `tool-pod.md`
+were not re-verified, because the row names no passage. Two earlier gaps are closed: all 34 commands answer `--help`
+and `--describe` without the Kubernetes package, and the top-level `--job-url` of `gitlab_job.py` belongs to its
+default verb `get`, while `list` declares no required option (`missing_required_options`, tested in
+`tests/python/test_catalog.py`).
 TD-15: runtime reliability backlog (`cli_api.py` `RequestDeadline.sub_deadline` + K8s `timeout=`,
 `cluster_agent/cli.py:193` uncaught `HelmError`, `gitlab_agent.py delete` `PENDING` journal reconciliation,
 `tools/qualify_agent_cleanup.py` atomic write/`--overwrite`, `access_check.py`/`event_trace` lookback bound), `#167`
@@ -60,6 +68,18 @@ reported in #183. The issue remained open at `3d868ac`.
 TD-16: open live proofs (`CI15 G-005` K8s executor `PR #173`, `CI17-M1` `G-CI17-02..04` `PR #165`, `CI15 G-003` Conda
 bootstrap `PR #177`) plus unexposed `gitlab_runner.py create` flags (`paused`, `run_untagged`,
 `maximum_timeout`).
+TD-17: `reference.py --no-such-flag --json` exits 1, writes nothing to stdout and a `TypeError` traceback to stderr;
+the usage failure reaches `navigate_render.human`, which rejects the failure record. Without `--json` it exits 2
+with argparse usage. The other 33 commands under `ci-skills/bin` answer the same probe with a JSON failure on stdout.
+TD-18: the `--receipt-out` text of `gitlab_access.py`, `gitlab_milestone.py`, `gitlab_issue.py`, `gitlab_wiki.py`
+and `gitlab_runner.py` reads "sanitized, shareable". Their committed receipts under `tests/acceptance/receipts/`
+carry `origin` and `identity.web_url`, which name the GitLab instance. The text does not say which identifiers a
+receipt keeps; changing the text or the content is a maintainer decision.
+TD-19: `read_token_file` in `ci-skills/lib/python/access/sources.py` raises `credential_file_unavailable` when the
+file is absent and when reading it fails with an `OSError` such as a permission error. `core/read_cli.py` maps that
+reason to one exit code, so the caller cannot tell a missing file from an unreadable one.
+TD-20: the `[storage]` example and the `[containers]` and `[engine]` example in `podman-in-pod.md` are TOML and are
+fenced as `conf`; the other references fence TOML as `toml`. Only highlighting differs.
 
 [ci13-plan]: completed/ci13-image-build-readiness.md#progress
 [ci13-phase]: ../phases/CI13-IMAGE-BUILD-READINESS.md#implementation-plan
@@ -75,3 +95,6 @@ bootstrap `PR #177`) plus unexposed `gitlab_runner.py create` flags (`paused`, `
 [t-dec]: completed/gitlab-private-public-targets.md#decision-log
 [cmd-schema]: ../../schemas/command-contract.schema.json
 [pr-plan]: ../2026-11-28/ci-skills-open-pr-integration.md
+[ci09-plan]: active/ci09-reference-navigation.md
+[study]: ../2026-11-21/consumer-context-load.md
+[ci02-contract]: ../phases/CI02-CLI.md#the-contract
