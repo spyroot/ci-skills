@@ -902,6 +902,29 @@ def test_read_cli_api_usage_failure_names_options_without_a_destination(
     assert record[READ_CLI.MISSING_FIELD] == [_api_verb_choice(), unbound]
 
 
+def test_read_cli_api_usage_failure_without_required_options_names_only_the_verb(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Treat a contract with no ``required_options`` as requiring no option."""
+    real_describe = READ_CLI.describe
+
+    def describe(script: str) -> JSONObject:
+        """Return the API contract without its top-level ``required_options``.
+
+        :param script: Catalogue command path.
+        :returns: The real contract with ``required_options`` removed.
+        """
+        contract = dict(real_describe(script))
+        del contract["required_options"]
+        return contract
+
+    monkeypatch.setattr(READ_CLI, "describe", describe)
+    assert None not in JSON_TYPES.json_object(describe("bin/ci-api")["subcommands"])
+    record = _api_usage_record(capsys, ["--json"])
+    assert record[READ_CLI.MISSING_FIELD] == [_api_verb_choice()]
+
+
 def test_read_cli_argument_errors_omit_missing_inputs(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
