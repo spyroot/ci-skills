@@ -784,6 +784,160 @@ def test_read_cli_text_mode_failure_keeps_stdout_empty(
     assert captured.err.splitlines()[-1] == "ci-api: RESOURCE_NOT_FOUND"
 
 
+def _api_verb_choice() -> str:
+    """Render the API parser's own verb choices in usage form.
+
+    :returns: The positional ``action`` choices of ``build_api_parser``, braced.
+    """
+    action = next(
+        item for item in READ_CLI.build_api_parser()._actions if item.dest == "action"
+    )
+    return "{" + ",".join(action.choices) + "}"
+
+
+def _api_value_option() -> str:
+    """Pick a hyphenated catalogue option that the API parser stores as a typed value.
+
+    :returns: The first such option string in parser order.
+    """
+    options = JSON_TYPES.json_object(CATALOG.describe("bin/ci-api")["options"])
+    return next(
+        name
+        for item in READ_CLI.build_api_parser()._actions
+        if isinstance(item, argparse._StoreAction) and item.type is not None
+        for name in item.option_strings
+        if name in options and "-" in name.removeprefix("--")
+    )
+
+
+def _api_usage_record(
+    capsys: pytest.CaptureFixture[str], argv: Sequence[str]
+) -> JSONObject:
+    """Run ``api_main`` to its usage failure and decode the stdout record.
+
+    :param capsys: Pytest stream capture.
+    :param argv: Arguments that leave a required input absent.
+    :returns: Decoded blocked record.
+    """
+    with pytest.raises(SystemExit) as exc:
+        READ_CLI.api_main(list(argv))
+    assert exc.value.code == READ_TOOLS.ReadExit.USAGE
+    out = capsys.readouterr().out
+    if "--yaml" in argv:
+        return JSON_TYPES.json_object(yaml.safe_load(out))
+    return JSON_TYPES.json_object(CLI_API.response_decoder().decode(out))
+
+
+def test_read_cli_api_usage_failure_names_missing_inputs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Name the absent verb and catalogue-required options in the blocked record."""
+    contract = CATALOG.describe("bin/ci-api")
+    verbs = JSON_TYPES.json_object(contract["subcommands"])
+    verb_choice = _api_verb_choice()
+    assert verb_choice == "{" + ",".join(verbs) + "}"
+    provider = next(iter(READ_CLI.GitProvider)).value
+    required = list(JSON_TYPES.json_strings(contract["required_options"]))
+    cases: list[tuple[list[str], list[str]]] = [
+        ([], [verb_choice, *required]),
+        (["--provider", provider], [verb_choice]),
+    ]
+    for verb, entry in verbs.items():
+        verb_required = JSON_TYPES.json_object(entry)["required_options"]
+        cases.append(([verb], list(JSON_TYPES.json_strings(verb_required))))
+    for argv, expected in cases:
+        for output in ("--json", "--yaml"):
+            record = _api_usage_record(capsys, [*argv, output])
+            assert record[READ_CLI.MISSING_FIELD] == expected
+            assert record["status"] == STATUS.BLOCKED
+            assert record["error"] == READ_TOOLS.ERROR_INVALID_ARGUMENTS
+            assert record["reason"] == READ_TOOLS.REASON_INVALID_ARGUMENTS
+            assert record["exit_code"] == int(READ_TOOLS.ReadExit.USAGE)
+
+
+def test_read_cli_api_usage_failure_maps_hyphenated_options_to_arguments(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read a hyphenated required option from its argparse destination."""
+    real_describe = READ_CLI.describe
+    verb_choice = _api_verb_choice()
+    option = _api_value_option()
+
+    def describe(script: str) -> JSONObject:
+        """Return the API contract with one hyphenated required option.
+
+        :param script: Catalogue command path.
+        :returns: The real contract with ``required_options`` replaced.
+        """
+        return {**real_describe(script), "required_options": [option]}
+
+    monkeypatch.setattr(READ_CLI, "describe", describe)
+    absent = _api_usage_record(capsys, ["--json"])
+    assert absent[READ_CLI.MISSING_FIELD] == [verb_choice, option]
+    present = _api_usage_record(capsys, [option, "token.txt", "--json"])
+    assert present[READ_CLI.MISSING_FIELD] == [verb_choice]
+
+
+def test_read_cli_api_usage_failure_names_options_without_a_destination(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report a required option that the parser never declared instead of failing."""
+    real_describe = READ_CLI.describe
+    unbound = _api_value_option() + "-unbound"
+    parser = READ_CLI.build_api_parser()
+    assert unbound not in parser._option_string_actions
+
+    def describe(script: str) -> JSONObject:
+        """Return the API contract with one required option the parser lacks.
+
+        :param script: Catalogue command path.
+        :returns: The real contract with ``required_options`` replaced.
+        """
+        return {**real_describe(script), "required_options": [unbound]}
+
+    monkeypatch.setattr(READ_CLI, "describe", describe)
+    record = _api_usage_record(capsys, ["--json"])
+    assert record[READ_CLI.MISSING_FIELD] == [_api_verb_choice(), unbound]
+
+
+def test_read_cli_api_usage_failure_without_required_options_names_only_the_verb(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Treat a contract with no ``required_options`` as requiring no option."""
+    real_describe = READ_CLI.describe
+
+    def describe(script: str) -> JSONObject:
+        """Return the API contract without its top-level ``required_options``.
+
+        :param script: Catalogue command path.
+        :returns: The real contract with ``required_options`` removed.
+        """
+        contract = dict(real_describe(script))
+        del contract["required_options"]
+        return contract
+
+    monkeypatch.setattr(READ_CLI, "describe", describe)
+    assert None not in JSON_TYPES.json_object(describe("bin/ci-api")["subcommands"])
+    record = _api_usage_record(capsys, ["--json"])
+    assert record[READ_CLI.MISSING_FIELD] == [_api_verb_choice()]
+
+
+def test_read_cli_argument_errors_omit_missing_inputs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keep the blocked record unchanged when argparse rejects an argument."""
+    parser = READ_CLI.build_api_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--unknown-flag", "--json"])
+    record = JSON_TYPES.json_object(
+        CLI_API.response_decoder().decode(capsys.readouterr().out)
+    )
+    assert READ_CLI.MISSING_FIELD not in record
+
+
 def test_read_cli_argument_error_respects_requested_output_mode(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
