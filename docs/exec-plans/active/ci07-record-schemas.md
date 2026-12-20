@@ -256,7 +256,8 @@ output failures print the record `_failure` builds: `schema_version`, `kind`, `s
   carries no report kind: for `ci_api` the provider's value, the identity or a request plan, and for
   `ci_binary_build` a mapping with `mode`, `fingerprint` and `plan`. For JSON and YAML output a refused call writes
   the blocked record: `schema_version`, `kind`, `status`, `error`, `reason` and `safe_next_step` (strings) and
-  `exit_code` (integer). A `ci_api` call without its verb or `--provider` also carries `missing` (array of strings).
+  `exit_code` (integer). A `ci_api` call whose arguments parse but lack the verb or `--provider` also carries
+  `missing` (array of strings); an argument the parser rejects writes the record without it.
 - `gitlab_job get`: `collect_gitlab_job` in `core/gitlab/job_read.py`, completed by `execute_gitlab_job` in
   `core/gitlab/cli.py`; the envelope plus `execution_host`, `tested_revision` and `target_source` (strings) and
   `access` and `skill` (objects), typed as the two committed `get` records hold them.
@@ -417,9 +418,10 @@ Per kind and verb:
   keys. In the blocked record `exit_code` is a `ReadExit` value; `reason` is a classification (the `REASON_`
   constants and `READ_FAILURE_MESSAGES` keys of `core/read_tools.py`, or an `APIError` reason raised in
   `core/cli_api.py`), an exception name or the failure's text; `error` is `read_failure_message` of it,
-  `ERROR_INVALID_ARGUMENTS` for a usage failure, or the text. On a usage failure that lacks the verb or
-  `--provider`, `missing` (code `_missing_api_inputs`, read at `1e17bef`) holds the verb choice in usage form when no
-  verb was given, then each absent required option of the catalogue.
+  `ERROR_INVALID_ARGUMENTS` for a usage failure, or the text. When the arguments parse, `--describe` is absent and
+  the verb or `--provider` is missing, `missing` (code `_missing_api_inputs`, read at `1e17bef`) holds the verb
+  choice in usage form when no verb was given, then each absent required option of the given verb, or of the command
+  when no verb was given. A usage failure the parser raises itself carries no `missing`.
 - `ci_binary_build` (record `04.json` under `tests/acceptance/evidence/results/`; code `BinaryBuildPlan.document` and
   `BinaryBuildPlanner.plan` in `core/binary_build.py`): success prints `mode` (`dry-run`), `fingerprint` (string) and
   `plan` (object: `manifest`, the supplied BuildConfig as parsed, and `sourceRepo`, `sourceCommit`, `sourceTree`,
