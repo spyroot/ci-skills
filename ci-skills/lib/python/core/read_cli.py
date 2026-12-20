@@ -11,7 +11,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import Final, NoReturn, Optional
 
 from lib.python.core.abstract.callbacks import Callbacks
 from lib.python.core.api_read import (
@@ -32,7 +32,13 @@ from lib.python.core.cli import MachineArgumentParser, add_gitlab_selection_argu
 from lib.python.core.cli_api import APIError
 from lib.python.core.endpoints import GITLAB_SELECTORS, GITLAB_TARGET_OPTION
 from lib.python.core.executor import WorkflowExecutor
-from lib.python.core.json_types import JSONObject, JSONValue, json_string
+from lib.python.core.json_types import (
+    JSONObject,
+    JSONValue,
+    json_object,
+    json_string,
+    json_strings,
+)
 from lib.python.core.logging import add_log_arguments, log_event
 from lib.python.core.read_tools import (
     ERROR_INVALID_ARGUMENTS,
@@ -51,6 +57,9 @@ from lib.python.core.report import render_value
 from lib.python.core.runtime import sanitize
 from lib.python.core.target import GitLabSelection, TargetError
 from lib.python.sys.status import BLOCKED, DRY_RUN, PASS, PLANNED
+
+MISSING_FIELD: Final = "missing"
+"""Blocked-record key that lists the required inputs a usage failure lacks."""
 
 
 def _requested_read_output(requested: Sequence[str]) -> ApiOutput:
@@ -119,6 +128,7 @@ def _write_structured_failure(
     reason: str,
     code: int,
     safe_next_step: str,
+    missing: Sequence[str] = (),
 ) -> None:
     """Emit a structured BLOCKED payload to stdout for JSON/YAML output modes.
 
@@ -128,6 +138,8 @@ def _write_structured_failure(
     :param reason: Internal classification token (sanitized before output).
     :param code: Process exit code returned by the command.
     :param safe_next_step: Secret-free recovery hint for the caller.
+    :param missing: Catalogue names of absent required inputs; the record
+        carries them under ``MISSING_FIELD`` only when at least one is known.
     :returns: None after writing stdout for JSON/YAML modes or returning for text.
     """
     if mode not in (ApiOutput.JSON, ApiOutput.YAML):
@@ -141,6 +153,8 @@ def _write_structured_failure(
         "exit_code": int(code),
         "safe_next_step": safe_next_step,
     }
+    if missing:
+        payload[MISSING_FIELD] = list(missing)
     try:
         sys.stdout.write(render_value(payload, mode, compact=True))
     except (ImportError, OSError, RuntimeError, TypeError, ValueError):
@@ -150,9 +164,10 @@ def _write_structured_failure(
 class ReadArgumentParser(MachineArgumentParser):
     """Preserve native read exit codes without echoing rejected input values."""
 
-    def fail_usage(self) -> NoReturn:
+    def fail_usage(self, missing: Sequence[str] = ()) -> NoReturn:
         """Report invalid arguments without exposing a supplied credential.
 
+        :param missing: Catalogue names of absent required inputs, if known.
         :raises SystemExit: With the native invalid-argument exit code.
         """  # noqa: DOC502 - argparse.exit raises SystemExit.
         _write_structured_failure(
@@ -162,6 +177,7 @@ class ReadArgumentParser(MachineArgumentParser):
             reason=REASON_INVALID_ARGUMENTS,
             code=ReadExit.USAGE,
             safe_next_step=_usage_next_step(self.prog),
+            missing=missing,
         )
         self.print_usage(sys.stderr)
         self.exit(ReadExit.USAGE, f"{self.prog}: invalid arguments; see --help\n")
@@ -394,6 +410,28 @@ def _api_callbacks(
     )
 
 
+def _missing_api_inputs(args: argparse.Namespace) -> list[str]:
+    """Name the verb and the catalogue-required options an API call lacks.
+
+    :param args: Parsed ``ci-api`` arguments.
+    :returns: The verb choice in usage form when no verb was given, then the
+        required options of the selected verb, or of the command without one,
+        that the arguments leave empty.
+    """
+    contract = describe("bin/ci-api")
+    verbs = json_object(contract["subcommands"])
+    if args.action:
+        required = json_strings(json_object(verbs[args.action])["required_options"])
+        missing = []
+    else:
+        required = json_strings(contract["required_options"])
+        missing = ["{" + ",".join(verbs) + "}"]
+    for option in required:
+        if not getattr(args, option.removeprefix("--").replace("-", "_")):
+            missing.append(option)
+    return missing
+
+
 def api_main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the bounded read callback or emit its discovery/request plan.
 
@@ -409,7 +447,7 @@ def api_main(argv: Optional[Sequence[str]] = None) -> int:
     mode = ApiOutput.YAML if args.yaml else args.output
     action_mode = mode
     if not args.describe and (not args.action or not args.provider):
-        parser.fail_usage()
+        parser.fail_usage(_missing_api_inputs(args))
     context = ApiReadState.from_args(args)
 
     def operation() -> JSONValue:
