@@ -38,6 +38,7 @@ class NvidiaHealthCheck(K8SCallback[GPUOperatorAction]):
             self.kubernetes,
             namespace=self.action.namespace,
             node_filter=self.action.node,
+            deadline=self.state.deadline,
         )
         self.state.health = snapshot
         if needs:
@@ -104,7 +105,7 @@ class NvidiaPauseOperator(K8SCallback[GPUOperatorAction]):
         self.state.pause_plan = plan
         evidence = pause_plan_evidence(plan)
         digest = plan_digest(evidence)
-        mode = getattr(self.action.args, "_resolved_mode", ActionMode.LIVE_PLAN)
+        mode = getattr(self.action.args, "_resolved_mode", None)
         if mode != ActionMode.APPLY:
             return {
                 "action": "NO_OP" if plan.no_op else "PLANNED",
@@ -120,7 +121,7 @@ class NvidiaPauseOperator(K8SCallback[GPUOperatorAction]):
             # The write may already have landed; failure reports must carry it.
             self.state.mutated = exc.mutated
             raise
-        self.state.mutated = bool(applied.get("mutated", False))
+        self.state.mutated = bool(applied.get("mutated"))
         return {
             **applied,
             "scope": plan.scope,

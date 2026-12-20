@@ -16,6 +16,7 @@ from argparse import Namespace
 from collections.abc import MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn, Optional
 
@@ -32,6 +33,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 PODMAN = import_script_module("lib.python.core.kubernetes.podman_probe")
+PODMAN_RUNTIME = import_script_module("lib.python.core.kubernetes.podman_runtime")
 PODMAN_EVIDENCE = import_script_module("lib.python.core.kubernetes.podman_evidence")
 PODMAN_CALLBACKS = import_script_module("lib.python.core.kubernetes.podman_callbacks")
 SCC_ACCESS = import_script_module("lib.python.core.kubernetes.scc_access")
@@ -1905,3 +1907,511 @@ def test_checked_inner_script_writes_evidence_or_preserves_requested_exit(
         assert result.returncode == PODMAN_EVIDENCE.EXPECTED_INNER_EXIT
         assert result.stdout == ""
         assert not evidence.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    (
+        ("0", "0"),
+        ("0m", "0"),
+        ("250m", "0.250"),
+        ("1", "1"),
+        ("+2.5", "2.5"),
+        (".5", "0.5"),
+        ("100n", "1.00E-7"),
+        ("50u", "0.000050"),
+        ("2k", "2000"),
+        ("3M", "3000000"),
+        ("4G", "4000000000"),
+        ("1T", "1000000000000"),
+        ("1P", "1000000000000000"),
+        ("1E", "1000000000000000000"),
+        ("2Ki", str(2 * 1024)),
+        ("256Mi", str(256 * 1024**2)),
+        ("8Gi", str(8 * 1024**3)),
+        ("2Ti", str(2 * 1024**4)),
+        ("2Pi", str(2 * 1024**5)),
+        ("2Ei", str(2 * 1024**6)),
+        ("1e3", "1000"),
+        ("2.5E-2", "0.025"),
+        ("  512Mi  ", str(512 * 1024**2)),
+    ),
+)
+def test_stdlib_k8s_quantity_parser_matches_kubernetes_units(
+    raw: str, expected: str
+) -> None:
+    """Parse Kubernetes SI, IEC, decimal, and scientific quantities without kubernetes pkg."""
+    assert PODMAN_RUNTIME._quantity(raw, "memory_limit") == Decimal(expected)
+
+
+def test_parse_k8s_quantity_handles_signs_and_exact_error_message() -> None:
+    """Preserve negative values at the raw parser boundary and reject syntax errors."""
+    assert PODMAN_RUNTIME._parse_k8s_quantity("-2.5") == Decimal("-2.5")
+    assert PODMAN_RUNTIME._parse_k8s_quantity("-2.5E-2") == Decimal("-0.025")
+    assert PODMAN_RUNTIME._parse_k8s_quantity("-2Ki") == Decimal(-2048)
+    assert PODMAN_RUNTIME._parse_k8s_quantity("+3m") == Decimal("0.003")
+    with pytest.raises(ValueError, match="^invalid_quantity$"):
+        PODMAN_RUNTIME._parse_k8s_quantity("not-a-quantity")
+    with pytest.raises(ValueError, match="^invalid_quantity$"):
+        PODMAN_RUNTIME._parse_k8s_quantity(" 1 ")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    (
+        "",
+        "   ",
+        "-1",
+        "-100m",
+        "NaN",
+        "Inf",
+        "10KB",
+        "10gi",
+        "1.2.3",
+        "1e3Ki",
+        "abc",
+        "１００m",
+        "٢٥٠Mi",
+        "1e1000000",
+        "1e999999999999999999",
+        "1e9999999999999999999",
+    ),
+)
+def test_stdlib_k8s_quantity_parser_rejects_invalid_and_negative_values(
+    bad: str,
+) -> None:
+    """Reject malformed, negative, and unsupported resource quantities fail-closed."""
+    with pytest.raises(ValueError, match="^cpu_limit_invalid$"):
+        PODMAN_RUNTIME._quantity(bad, "cpu_limit")
+
+
+def test_podman_resources_normalizes_validates_and_renders_document() -> None:
+    """Strip whitespace, accept equal bounds, and render exact resource documents."""
+    default_resources = PODMAN_RUNTIME.PodmanResources()
+    assert default_resources.document() == {
+        "cpu_request": "250m",
+        "cpu_limit": "1",
+        "memory_request": "256Mi",
+        "memory_limit": "1Gi",
+        "storage_size": "8Gi",
+    }
+
+    equal_and_padded = PODMAN_RUNTIME.PodmanResources(
+        cpu_request=" 1000m ",
+        cpu_limit=" 1 ",
+        memory_request=" 1024Mi ",
+        memory_limit=" 1Gi ",
+        storage_size=" 4Gi ",
+    )
+    assert equal_and_padded.cpu_request == "1000m"
+    assert equal_and_padded.cpu_limit == "1"
+    assert equal_and_padded.memory_request == "1024Mi"
+    assert equal_and_padded.memory_limit == "1Gi"
+    assert equal_and_padded.storage_size == "4Gi"
+    assert equal_and_padded.document() == {
+        "cpu_request": "1000m",
+        "cpu_limit": "1",
+        "memory_request": "1024Mi",
+        "memory_limit": "1Gi",
+        "storage_size": "4Gi",
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_error"),
+    (
+        ({"cpu_request": "bad"}, "^cpu_request_invalid$"),
+        ({"cpu_limit": "bad"}, "^cpu_limit_invalid$"),
+        ({"memory_request": "bad"}, "^memory_request_invalid$"),
+        ({"memory_limit": "bad"}, "^memory_limit_invalid$"),
+        ({"storage_size": "bad"}, "^storage_size_invalid$"),
+        ({"cpu_request": "2", "cpu_limit": "1"}, "^cpu_request_exceeds_limit$"),
+        (
+            {"memory_request": "2Gi", "memory_limit": "1Gi"},
+            "^memory_request_exceeds_limit$",
+        ),
+    ),
+)
+def test_podman_resources_reports_exact_validation_errors(
+    overrides: dict[str, str], expected_error: str
+) -> None:
+    """Raise stable field-specific errors for invalid or inverted resource bounds."""
+    with pytest.raises(ValueError, match=expected_error):
+        PODMAN_RUNTIME.PodmanResources(**overrides)
+
+
+def test_podman_runtime_settings_normalizes_validates_and_renders_fields() -> None:
+    """Normalize required names and render exact plan, Pod, container, and volume fields."""
+    default_settings = PODMAN_RUNTIME.PodmanRuntimeSettings(node_name="  worker-1  ")
+    assert default_settings.node_name == "worker-1"
+    assert default_settings.service_account == "default"
+    assert default_settings.resources == PODMAN_RUNTIME.PodmanResources()
+
+    resources = PODMAN_RUNTIME.PodmanResources(
+        cpu_request="500m",
+        cpu_limit="2",
+        memory_request="512Mi",
+        memory_limit="2Gi",
+        storage_size="10Gi",
+    )
+    settings = PODMAN_RUNTIME.PodmanRuntimeSettings(
+        node_name=" worker-2 ",
+        service_account=" builder ",
+        resources=resources,
+    )
+    assert settings.node_name == "worker-2"
+    assert settings.service_account == "builder"
+
+    plan = settings.plan()
+    assert plan == {
+        "node": "worker-2",
+        "service_account": "builder",
+        "privileged": True,
+        "automount_service_account_token": False,
+        "resources": resources.document(),
+        "storage": {
+            "graph_root": "/var/lib/containers",
+            "run_root": "/run/containers",
+        },
+    }
+    assert plan["privileged"] is True
+    assert plan["automount_service_account_token"] is False
+
+    pod_fields = settings.pod_fields()
+    assert pod_fields == {
+        "nodeName": "worker-2",
+        "serviceAccountName": "builder",
+        "automountServiceAccountToken": False,
+    }
+    assert pod_fields["automountServiceAccountToken"] is False
+
+    container_fields = settings.container_fields()
+    assert container_fields == {
+        "securityContext": {
+            "privileged": True,
+            "runAsUser": 0,
+            "runAsNonRoot": False,
+        },
+        "resources": {
+            "requests": {"cpu": "500m", "memory": "512Mi"},
+            "limits": {"cpu": "2", "memory": "2Gi"},
+        },
+    }
+    sec = container_fields["securityContext"]
+    assert isinstance(sec, dict)
+    assert sec["privileged"] is True
+    assert type(sec["runAsUser"]) is int and sec["runAsUser"] == 0
+    assert sec["runAsNonRoot"] is False
+
+    assert settings.volume_mounts() == (
+        {"name": "containers-storage", "mountPath": "/var/lib/containers"},
+        {"name": "containers-runroot", "mountPath": "/run/containers"},
+    )
+    assert settings.volumes() == (
+        {"name": "containers-storage", "emptyDir": {"sizeLimit": "10Gi"}},
+        {"name": "containers-runroot", "emptyDir": {}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_error"),
+    (
+        ({"node_name": ""}, "^podman_node_name_required$"),
+        ({"node_name": "   "}, "^podman_node_name_required$"),
+        ({"node_name": None}, "^podman_node_name_required$"),
+        ({"node_name": 123}, "^podman_node_name_required$"),
+        (
+            {"node_name": "worker-1", "service_account": ""},
+            "^podman_service_account_required$",
+        ),
+        (
+            {"node_name": "worker-1", "service_account": "   "},
+            "^podman_service_account_required$",
+        ),
+        (
+            {"node_name": "worker-1", "service_account": None},
+            "^podman_service_account_required$",
+        ),
+        (
+            {"node_name": "worker-1", "service_account": 123},
+            "^podman_service_account_required$",
+        ),
+    ),
+)
+def test_podman_runtime_settings_rejects_blank_or_non_string_names(
+    kwargs: dict[str, object], expected_error: str
+) -> None:
+    """Reject missing, blank, or non-string node and service account names."""
+    with pytest.raises(ValueError, match=expected_error):
+        PODMAN_RUNTIME.PodmanRuntimeSettings(**kwargs)
+
+
+def test_podman_runtime_objects_and_named_helpers() -> None:
+    """Validate object-sequence narrowing and unique named lookup helpers."""
+    items: list[JSONObject] = [{"name": "alpha"}, {"name": "beta", "extra": 1}]
+    assert PODMAN_RUNTIME._objects(items, "things") == items
+    assert PODMAN_RUNTIME._objects([], "things") == []
+
+    for invalid in (None, {}, "bad", ({"name": "alpha"},), [{"name": "alpha"}, "bad"]):
+        with pytest.raises(KUBERNETES.KubernetesError, match="^podman_things_invalid$"):
+            PODMAN_RUNTIME._objects(invalid, "things")
+
+    assert PODMAN_RUNTIME._named(items, "beta", "thing") == {"name": "beta", "extra": 1}
+
+    for bad_items in (
+        [],
+        [{"name": "alpha"}],
+        [{}],
+        [{"name": "beta"}, {"name": "beta"}],
+    ):
+        with pytest.raises(
+            KUBERNETES.KubernetesError, match="^podman_thing_not_unique$"
+        ):
+            PODMAN_RUNTIME._named(bad_items, "beta", "thing")
+
+
+def _valid_runtime_pod(
+    settings: object,
+    container_name: str = "runner",
+    init_container_name: Optional[str] = None,
+) -> JSONObject:
+    """Build one native Pod read-back matching ``PodmanRuntimeSettings``."""
+    container_fields = settings.container_fields()
+    container: JSONObject = {
+        "name": container_name,
+        "securityContext": deepcopy(container_fields["securityContext"]),
+        "resources": deepcopy(container_fields["resources"]),
+        "volumeMounts": [deepcopy(m) for m in settings.volume_mounts()],
+    }
+    spec: JSONObject = {
+        **settings.pod_fields(),
+        "containers": [{"name": "sidecar"}, container],
+        "volumes": [{"name": "other"}, *(deepcopy(v) for v in settings.volumes())],
+    }
+    if init_container_name is not None:
+        spec["initContainers"] = [
+            {"name": "other-init"},
+            {
+                "name": init_container_name,
+                "securityContext": deepcopy(container_fields["securityContext"]),
+                "resources": deepcopy(container_fields["resources"]),
+                "volumeMounts": [deepcopy(m) for m in settings.volume_mounts()],
+            },
+        ]
+    return {"spec": spec}
+
+
+def test_podman_runtime_readback_accepts_matching_pod_with_and_without_init() -> None:
+    """Accept exact read-backs with or without an init container and return the plan."""
+    settings = PODMAN_RUNTIME.PodmanRuntimeSettings(
+        node_name="worker-1",
+        service_account="builder",
+        resources=PODMAN_RUNTIME.PodmanResources(
+            cpu_request="200m",
+            cpu_limit="1",
+            memory_request="128Mi",
+            memory_limit="512Mi",
+            storage_size="4Gi",
+        ),
+    )
+    pod = _valid_runtime_pod(settings)
+    assert (
+        PODMAN_RUNTIME.podman_runtime_readback(pod, settings, "runner")
+        == settings.plan()
+    )
+
+    pod_with_init = _valid_runtime_pod(settings, init_container_name="setup")
+    assert (
+        PODMAN_RUNTIME.podman_runtime_readback(
+            pod_with_init, settings, "runner", init_container_name="setup"
+        )
+        == settings.plan()
+    )
+
+
+def test_podman_runtime_readback_rejects_malformed_or_missing_structures() -> None:
+    """Report exact structural errors when required Pod fields are invalid or non-unique."""
+    settings = PODMAN_RUNTIME.PodmanRuntimeSettings(node_name="worker-1")
+
+    for bad_pod in ({}, {"spec": "not-a-mapping"}, {"spec": []}):
+        with pytest.raises(
+            KUBERNETES.KubernetesError, match="^podman_pod_spec_invalid$"
+        ):
+            PODMAN_RUNTIME.podman_runtime_readback(bad_pod, settings, "runner")
+
+    def check_mutation(
+        mutator: object,
+        expected_error: str,
+        *,
+        init_name: Optional[str] = None,
+    ) -> None:
+        pod = _valid_runtime_pod(settings, init_container_name=init_name)
+        mutator(pod["spec"])
+        with pytest.raises(KUBERNETES.KubernetesError, match=expected_error):
+            PODMAN_RUNTIME.podman_runtime_readback(
+                pod, settings, "runner", init_container_name=init_name
+            )
+
+    check_mutation(lambda s: s.pop("containers"), "^podman_containers_invalid$")
+    check_mutation(
+        lambda s: s.__setitem__("containers", [{"name": "other"}]),
+        "^podman_container_not_unique$",
+    )
+    check_mutation(
+        lambda s: s.pop("initContainers"),
+        "^podman_init_containers_invalid$",
+        init_name="setup",
+    )
+    check_mutation(
+        lambda s: s.__setitem__("initContainers", [{"name": "other"}]),
+        "^podman_init_container_not_unique$",
+        init_name="setup",
+    )
+    check_mutation(lambda s: s.pop("volumes"), "^podman_volumes_invalid$")
+    check_mutation(
+        lambda s: s.__setitem__(
+            "volumes",
+            [v for v in s["volumes"] if v["name"] != "containers-storage"],
+        ),
+        "^podman_storage_volume_not_unique$",
+    )
+    check_mutation(
+        lambda s: s.__setitem__(
+            "volumes",
+            [v for v in s["volumes"] if v["name"] != "containers-runroot"],
+        ),
+        "^podman_runroot_volume_not_unique$",
+    )
+    check_mutation(
+        lambda s: s["containers"][1].pop("volumeMounts"),
+        "^podman_volume_mounts_invalid$",
+    )
+    check_mutation(
+        lambda s: s["containers"][1].__setitem__(
+            "volumeMounts",
+            [
+                m
+                for m in s["containers"][1]["volumeMounts"]
+                if m["name"] != "containers-storage"
+            ],
+        ),
+        "^podman_storage_mount_not_unique$",
+    )
+    check_mutation(
+        lambda s: s["containers"][1].__setitem__(
+            "volumeMounts",
+            [
+                m
+                for m in s["containers"][1]["volumeMounts"]
+                if m["name"] != "containers-runroot"
+            ],
+        ),
+        "^podman_runroot_mount_not_unique$",
+    )
+    check_mutation(
+        lambda s: s["initContainers"][1].pop("volumeMounts"),
+        "^podman_init_volume_mounts_invalid$",
+        init_name="setup",
+    )
+    check_mutation(
+        lambda s: s["initContainers"][1].__setitem__(
+            "volumeMounts",
+            [
+                m
+                for m in s["initContainers"][1]["volumeMounts"]
+                if m["name"] != "containers-storage"
+            ],
+        ),
+        "^podman_init_storage_mount_not_unique$",
+        init_name="setup",
+    )
+    check_mutation(
+        lambda s: s["initContainers"][1].__setitem__(
+            "volumeMounts",
+            [
+                m
+                for m in s["initContainers"][1]["volumeMounts"]
+                if m["name"] != "containers-runroot"
+            ],
+        ),
+        "^podman_init_runroot_mount_not_unique$",
+        init_name="setup",
+    )
+
+
+def test_podman_runtime_readback_rejects_every_runtime_mismatch() -> None:
+    """Fail closed when any placement, account, privilege, resource, or mount drifts."""
+    settings = PODMAN_RUNTIME.PodmanRuntimeSettings(
+        node_name="worker-1",
+        service_account="builder",
+    )
+
+    def assert_mismatch(mutator: object, *, init_name: Optional[str] = None) -> None:
+        pod = _valid_runtime_pod(settings, init_container_name=init_name)
+        mutator(pod["spec"])
+        with pytest.raises(
+            KUBERNETES.KubernetesError, match="^podman_runtime_readback_mismatch$"
+        ):
+            PODMAN_RUNTIME.podman_runtime_readback(
+                pod, settings, "runner", init_container_name=init_name
+            )
+
+    assert_mismatch(lambda s: s.__setitem__("nodeName", "worker-other"))
+    assert_mismatch(lambda s: s.__setitem__("serviceAccountName", "default"))
+    assert_mismatch(lambda s: s.__setitem__("automountServiceAccountToken", True))
+    assert_mismatch(lambda s: s.__setitem__("automountServiceAccountToken", 0))
+    assert_mismatch(lambda s: s.pop("automountServiceAccountToken"))
+    assert_mismatch(
+        lambda s: s["containers"][1]["securityContext"].__setitem__("privileged", False)
+    )
+    assert_mismatch(lambda s: s["containers"][1].pop("securityContext"))
+    assert_mismatch(
+        lambda s: s["containers"][1]["resources"]["limits"].__setitem__("cpu", "2")
+    )
+    assert_mismatch(lambda s: s["containers"][1].pop("resources"))
+    assert_mismatch(
+        lambda s: s["volumes"][1]["emptyDir"].__setitem__("sizeLimit", "1Gi")
+    )
+    assert_mismatch(lambda s: s["volumes"][1].pop("emptyDir"))
+    assert_mismatch(lambda s: s["volumes"][2].pop("emptyDir"))
+    assert_mismatch(lambda s: s["volumes"][2].__setitem__("emptyDir", "invalid"))
+    assert_mismatch(
+        lambda s: s["containers"][1]["volumeMounts"][0].__setitem__(
+            "mountPath", "/wrong"
+        )
+    )
+    assert_mismatch(
+        lambda s: s["containers"][1]["volumeMounts"][1].__setitem__(
+            "mountPath", "/wrong"
+        )
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1]["securityContext"].__setitem__(
+            "privileged", False
+        ),
+        init_name="setup",
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1].pop("securityContext"),
+        init_name="setup",
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1]["resources"]["limits"].__setitem__("cpu", "2"),
+        init_name="setup",
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1].pop("resources"),
+        init_name="setup",
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1]["volumeMounts"][0].__setitem__(
+            "mountPath", "/wrong"
+        ),
+        init_name="setup",
+    )
+    assert_mismatch(
+        lambda s: s["initContainers"][1]["volumeMounts"][1].__setitem__(
+            "mountPath", "/wrong"
+        ),
+        init_name="setup",
+    )

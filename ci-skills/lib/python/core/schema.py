@@ -8,15 +8,14 @@ spyroot@gmail.com
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final
-
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError
-from referencing import Registry, Resource
+from typing import TYPE_CHECKING, Final
 
 from lib.python.core.cli_api import response_decoder
 from lib.python.core.json_types import JSONObject
 from lib.python.core.paths import SKILL_ROOT
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 SCHEMA_DIRECTORY: Final = SKILL_ROOT / "schemas"
 TOOLBOX_SCHEMA: Final = "toolbox.schema.json"
@@ -35,7 +34,7 @@ def load_schema(name: str) -> JSONObject:
     :raises ValueError: If the installed JSON is malformed.
     :raises TypeError: If the installed schema is not a JSON object.
     :raises RecursionError: If the schema exceeds the supported nesting depth.
-    """  # noqa: DOC503 - Schema file readers and validators propagate failures.
+    """  # noqa: DOC502,DOC503 - Schema file readers and validators propagate failures.
     value = response_decoder().decode(
         (SCHEMA_DIRECTORY / name).read_text(encoding="utf-8")
     )
@@ -55,7 +54,10 @@ def specification_validator(name: str) -> Draft202012Validator:
     :raises TypeError: If an installed schema document is not a JSON object.
     :raises SchemaError: If an installed schema fails its meta-schema.
     :raises KeyError: If an installed dependency schema lacks its required $id.
-    """  # noqa: DOC503 - Schema file readers and validators propagate failures.
+    """  # noqa: DOC502,DOC503 - Schema file readers and validators propagate failures.
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
     resources = []
     for path in sorted(SCHEMA_DIRECTORY.rglob("*.schema.json")):
         schema = load_schema(path.relative_to(SCHEMA_DIRECTORY).as_posix())
@@ -78,7 +80,9 @@ def validate_specification(document: JSONObject, name: str) -> None:
     :raises SchemaError: If an installed schema fails its meta-schema.
     :raises KeyError: If an installed dependency schema lacks its required $id.
     :raises RecursionError: If a schema exceeds the supported nesting depth.
-    """  # noqa: DOC503 - Schema file readers and validators propagate failures.
+    """  # noqa: DOC502,DOC503 - Schema file readers and validators propagate failures.
+    from jsonschema.exceptions import ValidationError
+
     validator = specification_validator(name)
     try:
         validator.validate(document)
