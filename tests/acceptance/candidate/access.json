@@ -1,6 +1,6 @@
 {
   "blocking_live_checks": [],
-  "captured_at": "2026-12-26T12:42:59.672510+00:00",
+  "captured_at": "2026-12-26T14:13:23.283043+00:00",
   "consuming_project": {
     "commit": null,
     "source": null
@@ -22,29 +22,37 @@
       "namespace": "openshift-storage",
       "osd_count": 12,
       "pod_count": 15,
-      "readback_sha256": "c24d72d09c4e9a6e33ba57f41d86a77e12ecfe487d6c56e1b0318d56bf520290",
+      "readback_sha256": "576dd380261a8d0fe100726f77f0e452c34f9c9df3aff3698e8e76a3d97ac7b2",
       "record_count": 15,
       "status": "PASS"
     },
     "cilium_status": {
       "access_proven": true,
       "agent_health": {
-        "passed": 11,
+        "passed": 9,
         "total": 13
       },
       "ciliumnode_count": 13,
-      "error_count": 2,
+      "error_count": 4,
       "errors": [
         {
           "reason": "timeout",
-          "source": "cilium-8p7t4"
+          "source": "cilium-7722l"
+        },
+        {
+          "reason": "timeout",
+          "source": "cilium-9kvdj"
         },
         {
           "reason": "timeout",
           "source": "cilium-dc8pf"
+        },
+        {
+          "reason": "timeout",
+          "source": "cilium-p4t6d"
         }
       ],
-      "readback_sha256": "e3560a834b6b2421e504bd0941a87716d13ed8d4c5ff60dcf2ab1e325838fdb9",
+      "readback_sha256": "180f88deea2c714c7d11737ad2cb98cf20b2bf58a306cad3e58ad61e741050bb",
       "record_count": 13,
       "status": "PARTIAL"
     },
@@ -52,8 +60,8 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "ef15e19344ded34b3a3511a0709873e107a68c3c301773f730235601314a3d3c",
-      "record_count": 9770,
+      "readback_sha256": "a4daddae30e33c22fad3e6b14729fe526e57f7c3b5c937a5f0b3eb06c56324bc",
+      "record_count": 14816,
       "status": "PASS"
     },
     "gitlab_job": {
@@ -67,7 +75,7 @@
         "trace_line_count": 59
       },
       "job_url": "https://gitlab.dcloud.run/hott/test/-/jobs/59277",
-      "readback_sha256": "9c2e3f7600fdb13d7864b05b8250827087a40545749985dfaea26fc2bc8375a2",
+      "readback_sha256": "df7b829825d18ff978eb8ef39f36a72d2d0483ec33fc4cef74e45b25862122bf",
       "record_count": 1,
       "status": "PASS"
     },
@@ -75,7 +83,7 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "cd848d5150dc0b37540d7ada9d73cc80c76ed78557d257afa0e8240e6e9ee114",
+      "readback_sha256": "e76165b4525a1c66c9e3f7927fce94dc376a93102afd8471c97989537c9aa5b2",
       "record_count": 93,
       "resource_counts": {
         "attachments": 44,
@@ -84,10 +92,10 @@
         "daemonsets": 46,
         "deployments": 261,
         "nodes": 13,
-        "pods": 1070,
+        "pods": 1083,
         "pvcs": 85,
         "pvs": 93,
-        "replicasets": 930,
+        "replicasets": 932,
         "statefulsets": 15,
         "storageclasses": 10
       },
@@ -109,12 +117,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "d8d9c88583e5bbf6dc0a3a5262c99d16436d1384bd9bb9a9ee4d3927d2919025",
+    "digest": "a99e1779b28df950f49fe8edeb47f2b4ca9cd07d53d05a5ff1dfbc50c2547644",
     "file_count": 345,
-    "functional_digest": "0a3b32393e3cec69f4264caebc2349ebbd572ab7131954aaacb5d8ba3f82b7af",
+    "functional_digest": "f8d87cd791121a9be3050574c981f389db52df4fd69c49830997fba6dee11b6a",
     "revision": {
       "source": "installer_record",
-      "value": "1e1a6984ccfd63b736441aa9ad6765fa9060cbe9",
+      "value": "84194ca561e4343b2cdde09ee18fb436e8a846ba",
       "verified": true
     }
   },
@@ -198,5 +206,5 @@
       "server": "https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "tested_revision": "1e1a6984ccfd63b736441aa9ad6765fa9060cbe9"
+  "tested_revision": "84194ca561e4343b2cdde09ee18fb436e8a846ba"
 }
