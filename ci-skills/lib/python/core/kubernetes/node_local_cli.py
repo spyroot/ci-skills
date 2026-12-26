@@ -19,8 +19,8 @@ from typing import NoReturn, Optional
 from lib.python.access.access import check_access
 from lib.python.access.credentials import bind_sources
 from lib.python.access.shared import access_evidence
-from lib.python.core.argument_parser import TrackedArgumentParser
 from lib.python.core.catalog import NODE_LOCAL_COMMANDS, describe_node
+from lib.python.core.cli import MachineArgumentParser
 from lib.python.core.endpoints import KUBERNETES_AUTHORITY
 from lib.python.core.json_types import JSONObject, JSONValue
 from lib.python.core.kubernetes.node_local import (
@@ -37,16 +37,8 @@ from lib.python.core.target import JournalPodRoute, NodePodRoute, Target, Target
 from lib.python.sys.status import BLOCKED, DRY_RUN, PASS, exit_code
 
 
-class NodeParser(TrackedArgumentParser):
-    """Render node-diagnostic argument failures in the requested output format.
-
-    .. attribute :: requested
-        :type: Sequence[str]
-
-        Raw option sequence retained before parsing for mode selection.
-    """
-
-    requested: Sequence[str]
+class NodeParser(MachineArgumentParser):
+    """Render node-diagnostic help and argument failures in the requested output format."""
 
     def error(self, message: str) -> NoReturn:
         """Write a structured node-diagnostic argument failure.
@@ -100,6 +92,8 @@ def parser(kind: str) -> argparse.ArgumentParser:
             "K8S_ADMIN_DIAGNOSTICS_BINDING, ./.ci-skills/target.toml, "
             "~/.ci-skills/target.toml. Example: %(prog)s --json"
         ),
+        report_kind=kind,
+        help_contract=describe_node(f"{kind}.py"),
     )
     result.set_defaults(target=None)
     result.add_argument(
@@ -346,7 +340,7 @@ class NodeDiagnosticRun:
         gate = check_access(target, cilium=self.kind == "cilium_node")
         self.data["access"] = access_evidence(gate)
         if gate["status"] != PASS:
-            surfaces = gate.get("surfaces", {})
+            surfaces = gate.get("surfaces")
             self.data["access_failures"] = (
                 [
                     {
@@ -393,7 +387,7 @@ class NodeDiagnosticRun:
         :raises RuntimeError: If a credential provider cannot serve the selected source.
         """  # noqa: DOC502 - Selection, collection, or final output helpers can fail.
         selection = self.selection()
-        if getattr(self.args, "dry_run", False):
+        if getattr(self.args, "dry_run", None):
             self.plan()
         else:
             self.collect(selection)
@@ -413,10 +407,10 @@ def run(kind: str, args: argparse.Namespace) -> int:
     :raises RuntimeError: If requested output support becomes unavailable after preflight.
     """  # noqa: DOC502 - Selection, collection, or final output helpers can fail.
     operation = NodeDiagnosticRun(kind, args)
-    if getattr(args, "describe", False):
+    if getattr(args, "describe", None):
         print(json.dumps(describe_node(f"{kind}.py"), sort_keys=True))
         return 0
-    if getattr(args, "yaml", False):
+    if getattr(args, "yaml", None):
         try:
             import yaml  # noqa: F401 - preflight before node reads
         except ImportError:
@@ -466,7 +460,7 @@ def run(kind: str, args: argparse.Namespace) -> int:
         else "yaml"
         if args.yaml
         else "human"
-        if getattr(args, "human", False) or sys.stdout.isatty()
+        if getattr(args, "human", None) or sys.stdout.isatty()
         else "json"
     )
     print(emit(data, mode), end="")

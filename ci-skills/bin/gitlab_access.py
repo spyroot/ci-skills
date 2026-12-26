@@ -106,7 +106,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     started = time.monotonic()
     args = build_parser().parse_args(argv)
     if args.describe:
-        sys.stdout.write(json.dumps(describe("gitlab_access.py"), indent=2) + "\n")
+        sys.stdout.write(
+            json.dumps(describe("gitlab_access.py"), indent=2, sort_keys=True) + "\n"
+        )
         return 0
     if args.operation != "check":
         return _failure(args, "gitlab_access", "arguments", "check_required")

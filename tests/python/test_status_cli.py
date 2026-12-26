@@ -315,6 +315,28 @@ def test_machine_argument_parser_format_help_fallback_and_contracts() -> None:
         {**mr_contract, **update_record}
     ).render(mr_parser, "update")
 
+    # Commands outside HELP_VERB_OPTIONS also support -h --json and verb-scoped help.
+    discovered.requested = ("-h", "--json")
+    access_json = discovered.format_help()
+    access_payload = json.loads(access_json)
+    assert access_payload["command"] == "access_check.py"
+    assert access_payload["subcommands"] == {}
+    assert access_json.count("\n") == 1
+
+    wiki = import_script_module("gitlab_wiki")
+    wiki_parser = wiki.build_parser()
+    wiki_parser.prog = "/opt/bin/gitlab_wiki.py"
+    wiki_parser.requested = ("update", "--help")
+    wiki_human = wiki_parser.format_help()
+    assert "update requires: --slug, --content-file." in wiki_human
+    assert "--title" in wiki_human
+    wiki_parser.requested = ("update", "-h", "--json")
+    wiki_payload = json.loads(wiki_parser.format_help())
+    assert list(wiki_payload["subcommands"]) == ["update"]
+    assert wiki_payload["subcommands"]["update"]["mutates"] is True
+    assert "--title" in wiki_payload["options"]
+    assert "--slug" in wiki_payload["subcommands"]["update"]["required_options"]
+
 
 def test_machine_argument_parser_error_human_and_machine_modes(
     monkeypatch: pytest.MonkeyPatch,

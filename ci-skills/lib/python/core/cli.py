@@ -151,7 +151,8 @@ class MachineArgumentParser(TrackedArgumentParser):
         """Render ordered help from a command contract when one is supplied.
 
         :returns: Compact JSON help when ``--json`` pairs with ``-h``/``--help`` for
-            supported commands, otherwise human help with argparse rendering accepted options.
+            a command with a help contract, otherwise human help with argparse rendering
+            accepted options.
         :raises TypeError: If catalogue text, description maps, or examples are malformed.
         :raises KeyError: If a catalogue example lacks its description or command.
         """  # noqa: DOC502 - Catalogue field readers validate the help contract.
@@ -161,16 +162,17 @@ class MachineArgumentParser(TrackedArgumentParser):
         if contract is None:
             return super().format_help()
         help_view = CommandHelp(contract)
-        if help_view.text("command") not in HELP_VERB_OPTIONS:
-            return help_view.render(self)
         arguments = self.requested
         if "--" in arguments:
             arguments = arguments[: arguments.index("--")]
         verb = help_view.selected_verb(self, arguments)
-        record = help_view.discovery(self, verb)
         if "--json" in arguments and ("-h" in arguments or "--help" in arguments):
+            record = help_view.discovery(self, verb)
             return render_value(record, "json", compact=True, ordered=True)
-        return CommandHelp({**contract, **record}).render(self, verb)
+        if verb is not None or help_view.text("command") in HELP_VERB_OPTIONS:
+            record = help_view.discovery(self, verb)
+            return CommandHelp({**contract, **record}).render(self, verb)
+        return help_view.render(self)
 
     def error(self, message: str) -> NoReturn:
         """Report invalid arguments in the explicitly selected output format.

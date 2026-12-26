@@ -2061,6 +2061,158 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
                     ),
                 }
             ),
+            "gitlab_branch_protection.py": MappingProxyType(
+                {
+                    "get": (),
+                    "list": (),
+                    "protect": (
+                        "--push-access-level",
+                        "--merge-access-level",
+                        "--unprotect-access-level",
+                        "--allow-force-push",
+                        "--code-owner-approval-required",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "unprotect": ("--live-plan", "--apply", "--confirm-plan"),
+                }
+            ),
+            "gitlab_variable.py": MappingProxyType(
+                {
+                    "get": ("--environment-scope",),
+                    "list": (),
+                    "update": (
+                        "--environment-scope",
+                        "--value",
+                        "--value-file",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                }
+            ),
+            "nvidia_gpu_operator.py": MappingProxyType(
+                {
+                    "health-check": (),
+                    "pause": (
+                        "--scope",
+                        "--nvidia-driver",
+                        "--mcp",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "resume": (
+                        "--scope",
+                        "--nvidia-driver",
+                        "--mcp",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                }
+            ),
+            "gitlab_agent.py": MappingProxyType(
+                {
+                    "connect": (
+                        "--project-name",
+                        "--agent-name",
+                        "--run-id",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "verify": (),
+                    "delete": (
+                        "--project-name",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                }
+            ),
+            "gitlab_milestone.py": MappingProxyType(
+                {
+                    "create": ("--description-file", "--start-date", "--due-date"),
+                    "update": (
+                        "--title",
+                        "--description-file",
+                        "--start-date",
+                        "--due-date",
+                        "--state",
+                    ),
+                    "adjust-time": ("--start-date", "--due-date"),
+                }
+            ),
+            "gitlab_runner.py": MappingProxyType(
+                {
+                    "get": (
+                        "--project",
+                        "--group",
+                        "--runner-id",
+                        "--job-id",
+                        "--description",
+                    ),
+                    "list": (
+                        "--project",
+                        "--group",
+                        "--description",
+                        "--limit",
+                        "--filter",
+                    ),
+                    "assign": (
+                        "--project",
+                        "--group",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "create": (
+                        "--project",
+                        "--group",
+                        "--project-name",
+                        "--description",
+                        "--protected",
+                        "--tag",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "delete": (
+                        "--project",
+                        "--group",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "rename-tag": (
+                        "--project",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "bind-project": ("--live-plan", "--apply", "--confirm-plan"),
+                    "set-name": (
+                        "--project",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "set-protected": (
+                        "--project",
+                        "--live-plan",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "tag": (
+                        "--project",
+                        "--group",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                }
+            ),
         }
     )
 )
