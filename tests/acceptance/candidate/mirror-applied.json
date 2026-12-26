@@ -1,11 +1,11 @@
 {
-  "captured_at": "2026-12-20T21:15:40.913133+00:00",
+  "captured_at": "2026-12-25T21:22:17.492596+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
   },
   "errors": [],
-  "execution_host": "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
+  "execution_host": "1.0.0.127.in-addr.arpa",
   "filters": {
     "create_if_absent": true,
     "destination": "spyroot/test-mirror-push",
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "6108d050227ed7a6109fab65ef8306c885f1e6b7908606df99454549122c2ac3",
+  "plan_digest": "3cbf6c8cb276fd7df5cc21917474a34d21bc505dbc0799bc6351a8f8dc5bba15",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1504836727,
+        "id": 1511824777,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 84,
+        "id": 85,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-20T21:15:34.704Z",
+        "last_successful_update_at": "2026-12-25T21:22:12.848Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "fc8090878a870148f5bdc1fafa12b609d71c2d48ab348701197201034b05b555",
+    "digest": "d8d9c88583e5bbf6dc0a3a5262c99d16436d1384bd9bb9a9ee4d3927d2919025",
     "file_count": 345,
-    "functional_digest": "1193aaa388d019cf0eddcb40107758090c2f813432ac7ebf6b1f6a9b1d22431d",
+    "functional_digest": "0a3b32393e3cec69f4264caebc2349ebbd572ab7131954aaacb5d8ba3f82b7af",
     "revision": {
       "source": "installer_record",
-      "value": "be40ad479219f310479683a8b03892bd4aeba5f0",
+      "value": "1e1a6984ccfd63b736441aa9ad6765fa9060cbe9",
       "verified": true
     }
   },
@@ -107,6 +107,6 @@
     "record_count": 1
   },
   "target": "https://gitlab.dcloud.run",
-  "target_source": "env:CI_SKILLS_TARGET",
-  "tested_revision": "be40ad479219f310479683a8b03892bd4aeba5f0"
+  "target_source": "user",
+  "tested_revision": "1e1a6984ccfd63b736441aa9ad6765fa9060cbe9"
 }
