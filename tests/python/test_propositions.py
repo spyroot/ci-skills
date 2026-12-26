@@ -378,6 +378,10 @@ def test_iso_proposition_offers_native_input_and_destination_guidance() -> None:
     """
     selected = CATALOG.proposition("ocp_node_onboard.py")
     expected = {
+        "OpenShift node image": {
+            "summary": "Access and inputs, where the ISO stays, plan/build/inspect, node join, verify or remove a run.",
+            "pointer": "get openshift-node-image",
+        },
         "Native OCP YAML example": {
             "summary": "Node MAC/NIC, disk and network inputs passed unchanged to OpenShift.",
             "pointer": "get native-ocp-yaml-example",
