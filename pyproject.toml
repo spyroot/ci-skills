@@ -110,6 +110,10 @@ shared_paths = [
     "ci-skills/lib/python/core/gitlab/variable_options.py",
     "ci-skills/lib/python/core/gitlab/gitlab_variable.py",
 ]
+"tests/python/test_gitlab_resource_read.py" = [
+    "ci-skills/lib/python/core/gitlab/resource_read_options.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_resource_read.py",
+]
 "tests/python/test_mutation_cache.py" = ["tools/skillkit/mutation_cache.py"]
 "tests/python/test_mutation_scope.py" = ["tools/skillkit/mutation_scope.py"]
 # Registered contract, CLI, fixture, and legacy test suites without dedicated

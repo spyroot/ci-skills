@@ -82,6 +82,12 @@ from lib.python.core.gitlab.mirror.evidence import (
     check_mirror_pair,
     check_mirror_receipt,
 )
+from lib.python.core.gitlab.resource_read_options import (
+    GITLAB_RESOURCE_READ_KINDS,
+    GITLAB_RESOURCE_READ_OPERATIONS,
+    GITLAB_RESOURCE_READ_RESULT_SCHEMA,
+    is_resource_read_operation,
+)
 from lib.python.core.gitlab.variable_options import (
     VARIABLE_KIND,
     VARIABLE_MUTATING_OPERATIONS,
@@ -357,11 +363,25 @@ VARIABLE_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
         for action in (APPLIED, NO_OP)
     }
 )
+RESOURCE_READ_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
+    (kind, operation, None)
+    for kind in GITLAB_RESOURCE_READ_KINDS
+    for operation in GITLAB_RESOURCE_READ_OPERATIONS
+)
+RESOURCE_READ_ID_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "gitlab_merge_request": "iid",
+        "gitlab_issue": "iid",
+        "gitlab_milestone": "id",
+        "gitlab_wiki": "slug",
+    }
+)
 SUPPORTED_GITLAB_OPERATIONS: Final = (
     REQUIRED_GITLAB_OPERATIONS
     | RUNNER_CONTROL_OPERATIONS
     | BRANCH_PROTECTION_RECEIPT_OPERATIONS
     | VARIABLE_RECEIPT_OPERATIONS
+    | RESOURCE_READ_RECEIPT_OPERATIONS
 )
 SUPPORTED_REQUIRED_OPERATIONS: Final[frozenset[OperationKey]] = (
     SUPPORTED_GITLAB_OPERATIONS
@@ -2010,6 +2030,29 @@ def _check_gitlab_receipt(
                 prefix="variable",
             )
         )
+    elif is_resource_read_operation(kind, operation):
+        records = receipt.get("records")
+        summary = receipt.get("summary")
+        if (
+            receipt.get("phase") != "READ"
+            or receipt.get("mutated") is not False
+            or receipt.get("operation") != operation
+            or receipt.get("result_action") is not None
+            or not isinstance(readback, dict)
+            or readback.get("verified") is not True
+            or readback.get("target_id") != required.get("target_id")
+            or not isinstance(records, list)
+            or readback.get("record_count") != len(records)
+            or not isinstance(readback.get("truncated"), bool)
+            or not isinstance(summary, dict)
+            or summary.get("record_count") != len(records)
+            or receipt.get("errors")
+        ):
+            problems.append(f"{name}:operation_readback_missing")
+        elif operation == "get" and not _resource_read_get_verified(
+            kind, receipt, readback, records
+        ):
+            problems.append(f"{name}:resource_read_get_mismatch")
     elif (
         receipt.get("phase") != "APPLY"
         or receipt.get("mutated") is not (required.get("result_action") == APPLIED)
@@ -2048,6 +2091,39 @@ def _check_gitlab_receipt(
     ):
         problems.append(f"{name}:variable_update_readback_unproven")
     return problems
+
+
+def _resource_read_get_verified(
+    kind: str,
+    receipt: JSONObject,
+    readback: Mapping[str, JSONValue],
+    records: Sequence[object],
+) -> bool:
+    """Verify single-record read-back and plan resource identity for resource ``get``.
+
+    :param kind: Resource receipt kind (MR, issue, milestone, or wiki).
+    :param receipt: Parsed resource read receipt.
+    :param readback: Validated read-back object from the receipt.
+    :param records: Validated records list from the receipt.
+    :returns: Whether ``records`` contains exactly the single planned resource.
+    """
+    plan = _mapping(receipt.get("plan"))
+    id_field = RESOURCE_READ_ID_FIELDS.get(kind)
+    expected_id = plan.get("resource_id")
+    if (
+        id_field is None
+        or plan.get("operation") != "get"
+        or expected_id is None
+        or isinstance(expected_id, bool)
+        or readback.get("truncated") is not False
+        or len(records) != 1
+    ):
+        return False
+    record = records[0]
+    if not isinstance(record, Mapping):
+        return False
+    observed_id = record.get(id_field)
+    return type(observed_id) is type(expected_id) and observed_id == expected_id
 
 
 def _runner_control_readback_verified(
@@ -3617,6 +3693,10 @@ def _check_targeted_receipt(
                 )
             elif kind == VARIABLE_KIND:
                 review.validate_receipt_schema(receipt, VARIABLE_RESULT_SCHEMA)
+            elif is_resource_read_operation(kind, operation):
+                review.validate_receipt_schema(
+                    receipt, GITLAB_RESOURCE_READ_RESULT_SCHEMA
+                )
             elif (
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
@@ -3624,11 +3704,11 @@ def _check_targeted_receipt(
                 review.validate_receipt_schema(
                     receipt, "results/gitlab-action.schema.json"
                 )
-            if kind in {"gitlab_repository", "gitlab_merge_request"}:
-                supported = (
-                    {"commit"} if kind == "gitlab_repository" else {"create", "update"}
-                )
-                if operation not in supported:
+            if kind == "gitlab_repository":
+                if operation != "commit":
+                    problems.append(f"{name}:operation_unexpected")
+            elif kind == "gitlab_merge_request":
+                if operation not in {"get", "list", "create", "update"}:
                     problems.append(f"{name}:operation_unexpected")
             elif operation_key not in SUPPORTED_GITLAB_OPERATIONS:
                 problems.append(f"{name}:receipt_not_declared")
