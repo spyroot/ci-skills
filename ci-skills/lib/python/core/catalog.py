@@ -56,6 +56,10 @@ from lib.python.core.endpoints import (
 from lib.python.core.gitlab.branch_protection_options import (
     BRANCH_PROTECTION_READ_OPERATIONS,
 )
+from lib.python.core.gitlab.resource_read_options import (
+    GITLAB_RESOURCE_READ_OPERATIONS,
+    GITLAB_RESOURCE_READ_SCHEMA,
+)
 from lib.python.core.gitlab.variable_options import (
     VARIABLE_KIND,
     VARIABLE_READ_OPERATIONS,
@@ -1262,44 +1266,71 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "GitLab milestone dates",
         ),
         "kind": "gitlab_milestone",
-        "purpose": "Create or update an exact GitLab milestone with independent read-back.",
-        "use_when": "A selected project or group milestone needs a requested change.",
+        "purpose": "Inspect, create, or update an exact GitLab milestone with independent read-back.",
+        "use_when": "A selected project or group milestone needs inspection or a requested change.",
         "requires": (GITLAB_AUTHORITY,),
-        "capabilities": (),
+        "capabilities": ("filters_records",),
         "mutates": True,
-        "side_effects": "Confirmed apply may create or update the selected milestone.",
+        "side_effects": "get and list are read-only; confirmed apply may create or update the selected milestone.",
         "options": {
             "--project": "exact project path or numeric ID",
             "--group": "exact group path or numeric ID",
             "--title": "milestone title for create or update",
-            "--milestone-id": "numeric milestone ID for update or adjust-time",
+            "--milestone-id": "numeric milestone ID for get, update, or adjust-time",
             "--description-file": "file containing the requested description",
             "--start-date": "requested start date in YYYY-MM-DD form",
             "--due-date": "requested due date in YYYY-MM-DD form",
-            "--state": "requested active or closed state",
+            "--state": "milestone state (active|closed for update; active|closed|all for list)",
+            "--limit": "maximum returned milestone records for list (1-100, default 20)",
             "--apply": "perform the validated change",
             "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized, shareable operation receipt",
+                read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
             ),
         },
         "subcommands": {
+            "get": {
+                "purpose": "Read one project or group milestone by numeric ID without mutating.",
+                "required_options": ["--milestone-id"],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/milestones/:milestone_id or /groups/:id/milestones/:milestone_id.",
+            },
+            "list": {
+                "purpose": "List bounded project or group milestones without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/milestones or /groups/:id/milestones.",
+            },
             "create": {
                 "required_options": ["--title"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
             "update": {
                 "required_options": ["--milestone-id"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
             "adjust-time": {
                 "required_options": ["--milestone-id"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
         },
         "examples": [
+            {
+                "description": "List active milestones without mutating",
+                "command": 'gitlab_milestone.py list --project "$PROJECT" --state active --json',
+            },
+            {
+                "description": "Read one milestone by ID without mutating",
+                "command": 'gitlab_milestone.py get --project "$PROJECT" --milestone-id 42 --json',
+            },
             {
                 "description": "Offline plan without persistent files; retain plan_digest from stdout",
                 "command": 'gitlab_milestone.py create --project "$PROJECT" --title "Release review" --dry-run --json',
@@ -1309,42 +1340,72 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "command": 'gitlab_milestone.py create --project "$PROJECT" --title "Release review" --apply --confirm-plan "$PLAN_DIGEST" --receipt-out receipt.json --output-dir reports --log-file action.log --json',
             },
         ],
-        "returns": "A sanitized plan or verified milestone record and independent GET evidence.",
+        "returns": "Read-only milestone records, a sanitized plan, or verified milestone read-back.",
     },
     "gitlab_issue.py": {
         "references": ("GitLab milestone dates",),
         "kind": "gitlab_issue",
-        "purpose": "Create or reuse an exact GitLab bug issue with independent read-back.",
-        "use_when": "A selected project needs a requested bug issue.",
+        "purpose": "Inspect project issues or open an exact GitLab bug issue with independent read-back.",
+        "use_when": "A selected project needs issue inspection or a requested bug issue.",
         "requires": (GITLAB_AUTHORITY,),
-        "capabilities": (),
+        "capabilities": ("filters_records",),
         "mutates": True,
-        "side_effects": "Confirmed apply may create the selected bug issue.",
+        "side_effects": "get and list are read-only; confirmed apply may create the selected bug issue.",
         "options": {
             "--project": "exact project path or numeric ID",
+            "--issue-iid": "project-local issue IID for get",
             "--title": "bug title",
             "--description-file": "file containing the requested description",
             "--label": "label; repeat for multiple labels",
             "--milestone-id": "optional numeric milestone ID",
+            "--state": "issue state filter for list (opened|closed|all)",
+            "--limit": "maximum returned issue records for list (1-100, default 20)",
             "--apply": "perform the validated change",
             "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized, shareable operation receipt",
+                read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
             ),
         },
         "subcommands": {
+            "get": {
+                "purpose": "Read one project issue by IID without mutating.",
+                "required_options": ["--issue-iid"],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/issues/:issue_iid.",
+            },
+            "list": {
+                "purpose": "List bounded project issues without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/issues.",
+            },
             "open-bug": {
                 "required_options": ["--title"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
             "create-bug": {
                 "required_options": ["--title"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
         },
-        "returns": "A sanitized plan or verified issue IID and independent GET evidence.",
+        "examples": [
+            {
+                "description": "Read one issue by project-local IID without mutating",
+                "command": 'gitlab_issue.py get --project "$PROJECT" --issue-iid 12 --json',
+            },
+            {
+                "description": "List open project issues without mutating",
+                "command": 'gitlab_issue.py list --project "$PROJECT" --state opened --json',
+            },
+        ],
+        "returns": "Read-only issue records, a sanitized plan, or verified issue IID and independent GET evidence.",
     },
     "gitlab_repository.py": {
         "kind": "gitlab_repository",
@@ -1540,10 +1601,10 @@ COMMANDS: Mapping[str, CommandDefinition] = {
     },
     "gitlab_mr.py": {
         "kind": "gitlab_merge_request",
-        "purpose": "Create a GitLab merge request or update an existing MR's milestone or description.",
-        "use_when": "Open an MR for selected branches or update an existing MR's milestone or description.",
+        "purpose": "Inspect, create, or update GitLab merge requests with independent read-back.",
+        "use_when": "Read project MRs, open an MR for selected branches, or update an existing MR's milestone or description.",
         "requires": (GITLAB_AUTHORITY,),
-        "capabilities": (),
+        "capabilities": ("filters_records",),
         "mutates": True,
         "related": (
             "gitlab_repository.py",
@@ -1552,24 +1613,41 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ),
         "references": ("GitLab merge requests",),
         "required_tools": ("glab",),
-        "side_effects": "Confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
+        "side_effects": "get and list are read-only; confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
         "options": {
             "--project": "exact project path or numeric ID",
-            "--source-branch": "existing source branch for create",
-            "--target-branch": "existing target branch for create",
+            "--source-branch": "existing source branch for create or list filter",
+            "--target-branch": "existing target branch for create or list filter",
             "--title": "MR title for create",
             "--description-file": "file containing the requested MR description for create or update",
-            "--mr-iid": "project-local MR number for update, not its global ID",
+            "--mr-iid": "project-local MR number for get or update, not its global ID",
             "--milestone-id": "global milestone ID, not its project-local IID",
+            "--state": "MR state filter for list (opened|closed|merged|all)",
+            "--limit": "maximum returned MR records for list (1-100, default 20)",
             "--apply": "perform the confirmed MR change",
             "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized operation receipt",
+                read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
             ),
         },
         "subcommands": {
+            "get": {
+                "purpose": "Read one project merge request by IID without mutating.",
+                "required_options": ["--mr-iid"],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/merge_requests/:mr_iid.",
+            },
+            "list": {
+                "purpose": "List bounded project merge requests without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/merge_requests.",
+            },
             "create": {
                 "required_options": ["--source-branch", "--target-branch", "--title"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
@@ -1585,6 +1663,14 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         },
         "examples": [
             {
+                "description": "List open project MRs without mutating",
+                "command": 'gitlab_mr.py list --project "$PROJECT" --state opened --json',
+            },
+            {
+                "description": "Read one project MR by IID without mutating",
+                "command": 'gitlab_mr.py get --project "$PROJECT" --mr-iid 12 --json',
+            },
+            {
                 "description": "Plan an MR",
                 "command": 'gitlab_mr.py create --project "$PROJECT" --source-branch "$BRANCH" --target-branch "$BASE" --title "Consumer example" --description-file description.md',
             },
@@ -1597,7 +1683,7 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "command": 'gitlab_mr.py update --project "$PROJECT" --mr-iid "$MR_IID" --description-file description.md',
             },
         ],
-        "returns": "A plan or verified MR ID, project-local IID and milestone ID.",
+        "returns": "Read-only MR records, a plan, or verified MR ID, project-local IID and milestone ID.",
     },
     "gitlab_wiki.py": {
         "references": (
@@ -1605,36 +1691,64 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "GitLab wiki content",
         ),
         "kind": "gitlab_wiki",
-        "purpose": "Create or update an exact GitLab wiki page with independent read-back.",
-        "use_when": "A selected project wiki page needs requested content.",
+        "purpose": "Inspect, create, or update an exact GitLab wiki page with independent read-back.",
+        "use_when": "A selected project wiki needs inspection or requested content.",
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": (),
         "mutates": True,
-        "side_effects": "Confirmed apply may create or update the selected wiki page.",
+        "side_effects": "get and list are read-only; confirmed apply may create or update the selected wiki page.",
         "options": {
             "--project": "exact project path or numeric ID",
             "--title": "page title for create",
-            "--slug": "exact existing page slug for update",
+            "--slug": "exact existing page slug for get or update",
             "--content-file": "file containing the requested page content",
+            "--limit": "maximum returned wiki records for list (1-100, default 20)",
             "--apply": "perform the validated change",
             "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized, shareable operation receipt",
+                read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
             ),
         },
         "subcommands": {
+            "get": {
+                "purpose": "Read one project wiki page by slug without mutating.",
+                "required_options": ["--slug"],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/wikis/:slug.",
+            },
+            "list": {
+                "purpose": "List bounded project wiki pages without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/wikis.",
+            },
             "create": {
                 "required_options": ["--title", "--content-file"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
             "update": {
                 "required_options": ["--slug", "--content-file"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
+                "mutates": True,
             },
         },
-        "returns": "A sanitized plan or verified wiki slug and independent GET evidence.",
+        "examples": [
+            {
+                "description": "List project wiki pages without mutating",
+                "command": 'gitlab_wiki.py list --project "$PROJECT" --json',
+            },
+            {
+                "description": "Read one project wiki page by slug without mutating",
+                "command": 'gitlab_wiki.py get --project "$PROJECT" --slug home --json',
+            },
+        ],
+        "returns": "Read-only wiki records, a sanitized plan, or verified wiki slug and independent GET evidence.",
     },
     "gitlab_runner.py": {
         "references": (
@@ -2017,8 +2131,35 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
             ),
             "gitlab_mr.py": MappingProxyType(
                 {
-                    "create": (),
-                    "update": (),
+                    "get": ("--project", "--timeout", "--receipt-out"),
+                    "list": (
+                        "--project",
+                        "--state",
+                        "--source-branch",
+                        "--target-branch",
+                        "--search",
+                        "--limit",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
+                    "create": (
+                        "--project",
+                        "--description-file",
+                        "--milestone-id",
+                        "--apply",
+                        "--confirm-plan",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
+                    "update": (
+                        "--project",
+                        "--description-file",
+                        "--milestone-id",
+                        "--apply",
+                        "--confirm-plan",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
                 }
             ),
             "gitlab_pipeline.py": MappingProxyType(
@@ -2134,15 +2275,30 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
             ),
             "gitlab_milestone.py": MappingProxyType(
                 {
-                    "create": ("--description-file", "--start-date", "--due-date"),
+                    "get": (),
+                    "list": ("--state", "--search", "--limit"),
+                    "create": (
+                        "--description-file",
+                        "--start-date",
+                        "--due-date",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
                     "update": (
                         "--title",
                         "--description-file",
                         "--start-date",
                         "--due-date",
                         "--state",
+                        "--apply",
+                        "--confirm-plan",
                     ),
-                    "adjust-time": ("--start-date", "--due-date"),
+                    "adjust-time": (
+                        "--start-date",
+                        "--due-date",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
                 }
             ),
             "gitlab_runner.py": MappingProxyType(
