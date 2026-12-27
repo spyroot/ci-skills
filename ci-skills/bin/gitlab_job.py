@@ -52,15 +52,30 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="minimum age of a pending or created job (default: 600)",
     )
-    return cli
+    from lib.python.core.gitlab.gitlab_combos import extend_job_parser
+
+    return extend_job_parser(cli)
 
 
 def main() -> int:
-    """Parse an exact GitLab job read or bounded project job listing.
+    """Parse an exact GitLab job read, bounded listing, or sanitized log trace.
 
-    :returns: Exit code from the shared GitLab job executor.
+    :returns: Exit code from the shared GitLab job or combo executor.
     """
-    return execute_gitlab_job(build_parser().parse_args())
+    args = build_parser().parse_args()
+    if args.action == "trace" and not args.describe:
+        from lib.python.core.gitlab.gitlab_combos import execute_job_combo
+
+        return execute_job_combo(args)
+    if not args.describe:
+        from lib.python.core.gitlab.gitlab_combos import (
+            reject_unrelated_job_trace_options,
+        )
+
+        rejected = reject_unrelated_job_trace_options(args)
+        if rejected is not None:
+            return rejected
+    return execute_gitlab_job(args)
 
 
 if __name__ == "__main__":

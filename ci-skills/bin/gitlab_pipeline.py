@@ -144,7 +144,9 @@ def build_parser() -> argparse.ArgumentParser:
     cli.add_argument(
         "--receipt-out", metavar="PATH", help="write one portable live result"
     )
-    return cli
+    from lib.python.core.gitlab.gitlab_combos import extend_pipeline_parser
+
+    return extend_pipeline_parser(cli)
 
 
 def _reject_unrelated(args: argparse.Namespace, action: str) -> None:
@@ -179,6 +181,13 @@ def _reject_unrelated(args: argparse.Namespace, action: str) -> None:
         raise ActionError("receipt_out_requires_start_or_watch")
     if action == "get" and args.timeout is not None:
         raise ActionError("timeout_requires_start_or_watch")
+    if (
+        getattr(args, "status", None) is not None
+        or getattr(args, "limit", None) is not None
+        or getattr(args, "max_jobs", None) is not None
+        or getattr(args, "lines", None) is not None
+    ):
+        raise ActionError("pipeline_combo_option_requires_list_or_triage")
 
 
 def _select_target(
@@ -324,6 +333,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.describe:
         sys.stdout.write(json.dumps(describe(SCRIPT), indent=2, sort_keys=True) + "\n")
         return 0
+    if args.action in {"list", "triage"}:
+        from lib.python.core.gitlab.gitlab_combos import execute_pipeline_combo
+
+        return execute_pipeline_combo(args)
     if args.action == "get":
         if args.dry_run and (args.output_dir or args.log_file):
             return _failure(args, KIND, "arguments", "dry_run_cannot_write_output")
