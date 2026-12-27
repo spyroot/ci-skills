@@ -11,7 +11,7 @@ from unittest.mock import Mock, call
 import pytest
 import yaml
 from conftest import import_script_module
-from test_gitlab_agent_connection import NATIVE, OBSERVATION
+from test_gitlab_agent_connection import NATIVE, OBSERVATION, THIRD_CONNECTION_ID
 from test_gitlab_agent_installation import (
     BASELINE,
     IDENTITIES,
@@ -331,7 +331,9 @@ def test_repeat_confirmation_uses_native_proof_without_writes(
                 first, connection=replace(NATIVE, connected_at="2026-01-01T12:00:00Z")
             )
         elif change == "connection_id":
-            first = replace(first, connection=replace(NATIVE, connection_id="44"))
+            first = replace(
+                first, connection=replace(NATIVE, connection_id=THIRD_CONNECTION_ID)
+            )
         elif change == "pod_uid":
             first = replace(first, pod=replace(OBSERVATION, uid="replacement-pod"))
         existing.return_value = PLAN.AgentConnectivity(journal, (first, second))
