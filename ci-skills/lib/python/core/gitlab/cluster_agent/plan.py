@@ -217,18 +217,22 @@ def observe_repeat_connect(
         image,
         timeout=deadline.remaining(),
     )
+    # KAS refreshes connected_at on an active tunnel. Keep it in the verified
+    # observation and receipt, but omit it from the confirmation copy.
+    connections = []
+    for item in sorted(
+        result.connections, key=lambda row: row.connection.connection_id
+    ):
+        identity = asdict(item)
+        del identity["connection"]["connected_at"]
+        connections.append(identity)
     document: JSONObject = {
         **_binding(authorities, selection),
         "operation": CONNECT,
         "ownership": result.record.document,
         "journal_uid": result.record.uid,
         "journal_version": result.record.resource_version,
-        "connections": [
-            asdict(item)
-            for item in sorted(
-                result.connections, key=lambda item: item.connection.connection_id
-            )
-        ],
+        "connections": connections,
     }
     return _observed_digest(document, confirmation), result
 

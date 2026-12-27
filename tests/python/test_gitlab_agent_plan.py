@@ -233,11 +233,19 @@ def test_fresh_connect_confirmation(
 
 
 @pytest.mark.parametrize(
-    ("kind", "changed"),
-    (("connect", False), ("connect", True), ("delete", False), ("delete", True)),
+    ("kind", "change"),
+    (
+        ("connect", "order"),
+        ("connect", "heartbeat"),
+        ("connect", "connection_id"),
+        ("connect", "pod_uid"),
+        ("connect", "revision"),
+        ("delete", "unchanged"),
+        ("delete", "revision"),
+    ),
 )
 def test_repeat_confirmation_uses_native_proof_without_writes(
-    monkeypatch: pytest.MonkeyPatch, kind: str, changed: bool
+    monkeypatch: pytest.MonkeyPatch, kind: str, change: str
 ) -> None:
     """Recheck authoritative facts for each repeat operation before accepting its digest."""
     selection = SELECTION_CASE
@@ -295,7 +303,17 @@ def test_repeat_confirmation_uses_native_proof_without_writes(
             "ownership": journal.document,
             "journal_uid": journal.uid,
             "journal_version": journal.resource_version,
-            "connections": [asdict(first), asdict(second)],
+            "connections": [
+                {
+                    "connection": {
+                        key: value
+                        for key, value in asdict(item.connection).items()
+                        if key != "connected_at"
+                    },
+                    "pod": asdict(item.pod),
+                }
+                for item in (first, second)
+            ],
         }
         existing.assert_called_once_with(
             authorities.gitlab,
@@ -308,6 +326,14 @@ def test_repeat_confirmation_uses_native_proof_without_writes(
             timeout=30,
         )
         absent.assert_not_called()
+        if change == "heartbeat":
+            first = replace(
+                first, connection=replace(NATIVE, connected_at="2026-01-01T12:00:00Z")
+            )
+        elif change == "connection_id":
+            first = replace(first, connection=replace(NATIVE, connection_id="44"))
+        elif change == "pod_uid":
+            first = replace(first, pod=replace(OBSERVATION, uid="replacement-pod"))
         existing.return_value = PLAN.AgentConnectivity(journal, (first, second))
     else:
         expected_document = {
@@ -320,8 +346,9 @@ def test_repeat_confirmation_uses_native_proof_without_writes(
         )
         existing.assert_not_called()
     assert digest == PLAN.plan_digest(expected_document)
-    if changed:
+    if change == "revision":
         session.skill["revision"]["value"] = "b" * 40
+    if change in {"revision", "connection_id", "pod_uid"}:
         with pytest.raises(ValueError, match=f"^{STALE}$"):
             operation(*parameters, confirmation=digest, deadline=deadline)
     else:
