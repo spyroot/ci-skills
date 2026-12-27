@@ -9,7 +9,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Final
@@ -28,9 +28,13 @@ from lib.python.core.runtime import (
 )
 
 _MAX_ARCHIVE_BYTES: Final = 64 * 1024 * 1024
+HELM_RELEASE_NAME_LIMIT: Final = 53
+HELM_OCI_CHART_INVALID: Final = "helm_oci_chart_invalid"
 _RELEASE_NAME: Final = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
 _DIGEST: Final = re.compile(r"[a-f0-9]{64}")
 _ARCHIVE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.tgz")
+_OCI_CHART_NAME: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_CHART_VERSION: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*")
 _RELEASE_NOT_FOUND: Final = "Error: release: not found"
 # These Helm defaults must not redirect the selected context, impersonate a
 # different principal, or hide release history in another storage backend.
@@ -180,6 +184,78 @@ def pull_verified_chart(
             yield VerifiedChart(verified, sha256)
 
 
+@contextmanager
+def pull_oci_chart(
+    registry: str, chart: str, version: str, *, timeout: float
+) -> Iterator[VerifiedChart]:
+    """Pull a version-pinned public OCI Helm chart and bind its archive SHA-256.
+
+    :param registry: Approved ``oci://`` chart repository prefix without trailing slash.
+    :param chart: Exact OCI chart name under ``registry``.
+    :param version: Exact semantic chart version such as ``0.15.1``.
+    :param timeout: Maximum native pull runtime in seconds.
+    :yields: Verified chart snapshot backed by private temporary storage.
+    :ytype: VerifiedChart
+    :raises HelmError: The OCI reference, version, timeout, pull, or archive is invalid.
+    """
+    parsed_registry = urlsplit(registry)
+    try:
+        registry_port = parsed_registry.port
+    except ValueError:
+        raise HelmError(HELM_OCI_CHART_INVALID) from None
+    if (
+        parsed_registry.scheme != "oci"
+        or not parsed_registry.hostname
+        or parsed_registry.username is not None
+        or parsed_registry.password is not None
+        or "?" in registry
+        or "#" in registry
+        or registry_port == 0
+        or registry.endswith("/")
+        or any(not ch.isprintable() or ch.isspace() for ch in registry)
+        or not _OCI_CHART_NAME.fullmatch(chart)
+        or not _CHART_VERSION.fullmatch(version)
+        or ".." in version
+    ):
+        raise HelmError(HELM_OCI_CHART_INVALID)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise HelmError("helm_timeout_invalid")
+    filename = f"{chart}-{version}.tgz"
+    with TemporaryDirectory(prefix="ci-skills-helm-oci-") as directory:
+        workspace = Path(directory)
+        try:
+            result = run_command_bounded(
+                (
+                    "helm",
+                    "pull",
+                    f"{registry}/{chart}",
+                    "--version",
+                    version,
+                    "--destination",
+                    str(workspace),
+                ),
+                timeout=timeout,
+                env=_public_pull_environment(workspace),
+            )
+        except OSError as exc:
+            raise HelmError("helm_command_unavailable") from exc
+        if result.returncode:
+            raise HelmError("helm_pull_" + error_class(result))
+        archive = workspace / filename
+        if archive.is_symlink() or not archive.is_file():
+            raise HelmError("helm_pulled_chart_missing")
+        try:
+            with archive.open("rb") as handle:
+                payload = handle.read(_MAX_ARCHIVE_BYTES + 1)
+        except OSError as exc:
+            raise HelmError("helm_chart_archive_unavailable") from exc
+        if len(payload) > _MAX_ARCHIVE_BYTES:
+            raise HelmError("helm_chart_archive_too_large")
+        digest = hashlib.sha256(payload).hexdigest()
+        with VerifiedChart(archive, digest).snapshot() as verified:
+            yield VerifiedChart(verified, digest)
+
+
 @dataclass(frozen=True)
 class HelmRelease:
     """Report the exact release selected and its latest native revision.
@@ -203,12 +279,18 @@ class HelmRelease:
         :type: str
 
         Native status of the selected revision.
+
+    .. attribute :: chart
+        :type: str
+
+        Chart name and version recorded by Helm history, or empty string.
     """
 
     name: str
     namespace: str
     revision: int
     status: str
+    chart: str = field(default="", compare=False)
 
 
 class HelmClient:
@@ -248,7 +330,10 @@ class HelmClient:
 
     @staticmethod
     def _validate_selection(release: str, namespace: str) -> None:
-        if not _RELEASE_NAME.fullmatch(release) or len(release) > 53:
+        if (
+            not _RELEASE_NAME.fullmatch(release)
+            or len(release) > HELM_RELEASE_NAME_LIMIT
+        ):
             raise HelmError("helm_release_name_invalid")
         if not _RELEASE_NAME.fullmatch(namespace) or len(namespace) > 63:
             raise HelmError("helm_namespace_invalid")
@@ -314,16 +399,18 @@ class HelmClient:
             row = history[0]
             revision = row["revision"]
             status = row["status"]
+            chart_name = row.get("chart", "")
             if (
                 type(revision) is not int
                 or revision < 1
                 or not isinstance(status, str)
                 or not status
+                or not isinstance(chart_name, str)
             ):
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             raise HelmError("helm_history_invalid_response") from None
-        return HelmRelease(release, namespace, revision, status)
+        return HelmRelease(release, namespace, revision, status, chart_name)
 
     def status(
         self, release: str, namespace: str, *, timeout: float | None = None
@@ -400,17 +487,28 @@ class HelmClient:
             raise HelmError("helm_values_invalid") from exc
 
     def _render(
-        self, release: str, namespace: str, chart: Path, values: bytes, deadline: float
+        self,
+        release: str,
+        namespace: str,
+        chart: Path,
+        values: bytes,
+        deadline: float,
+        *,
+        server_dry_run: bool = True,
     ) -> str:
-        result = self._run(
-            namespace,
+        args: list[str] = [
             "template",
             release,
             str(chart),
             "--values",
             "-",
-            "--dry-run=server",
-            "--include-crds",
+        ]
+        if server_dry_run:
+            args.append("--dry-run=server")
+        args.append("--include-crds")
+        result = self._run(
+            namespace,
+            *args,
             deadline=deadline,
             values=values,
             native_timeout=True,
@@ -429,6 +527,7 @@ class HelmClient:
         values: JSONObject,
         *,
         timeout: float | None = None,
+        server_dry_run: bool = True,
     ) -> str:
         """Produce chart manifests for local reconciliation without creating objects.
 
@@ -437,6 +536,8 @@ class HelmClient:
         :param chart: Caller-selected local archive and approved digest.
         :param values: Nonsecret overrides. Passed on stdin, outside native argv.
         :param timeout: Optional remaining workflow seconds.
+        :param server_dry_run: Pass ``--dry-run=server`` when true; set false for
+            charts whose explicit values avoid server-side ``lookup`` calls.
         :returns: Raw rendered manifest for internal use, never a report field.
         :raises HelmError: Invalid input or a failed Helm render.
         """  # noqa: DOC502 - Archive checks and native rendering propagate errors.
@@ -445,7 +546,12 @@ class HelmClient:
         self._verify_target(deadline)
         with chart.snapshot() as path:
             return self._render(
-                release, namespace, path, self._encode_values(values), deadline
+                release,
+                namespace,
+                path,
+                self._encode_values(values),
+                deadline,
+                server_dry_run=server_dry_run,
             )
 
     def install_fresh(
@@ -457,6 +563,7 @@ class HelmClient:
         *,
         verify_absent: Callable[[str], None],
         timeout: float | None = None,
+        server_dry_run: bool = True,
     ) -> HelmRelease:
         """Install a new release after checking its names and chart objects.
 
@@ -467,6 +574,7 @@ class HelmClient:
         :param verify_absent: Caller checks every rendered object by native identity
             and raises before install if any cannot be proved absent.
         :param timeout: Optional remaining workflow seconds.
+        :param server_dry_run: Pass ``--dry-run=server`` during pre-install render.
         :returns: Independently read deployed first release revision.
         :raises HelmError: Invalid input, an existing release, or an unverified install.
         """
@@ -475,7 +583,16 @@ class HelmClient:
         self._verify_target(deadline)
         payload = self._encode_values(values)
         with chart.snapshot() as path:
-            verify_absent(self._render(release, namespace, path, payload, deadline))
+            verify_absent(
+                self._render(
+                    release,
+                    namespace,
+                    path,
+                    payload,
+                    deadline,
+                    server_dry_run=server_dry_run,
+                )
+            )
             if self._status(release, namespace, deadline) is not None:
                 raise HelmError("helm_release_already_exists")
             result = self._run(
@@ -496,6 +613,59 @@ class HelmClient:
         observed = self._status(release, namespace, deadline)
         if observed is None or observed.revision != 1 or observed.status != "deployed":
             raise HelmError("helm_install_unverified")
+        return observed
+
+    def upgrade_existing(
+        self,
+        release: str,
+        namespace: str,
+        chart: VerifiedChart,
+        values: JSONObject,
+        *,
+        expected_revision: int,
+        timeout: float | None = None,
+    ) -> HelmRelease:
+        """Upgrade one verified existing release to the next revision.
+
+        :param release: Exact existing release name.
+        :param namespace: Exact release storage namespace.
+        :param chart: Caller-selected local archive and approved digest.
+        :param values: Nonsecret overrides passed on stdin.
+        :param expected_revision: Positive revision observed before upgrade.
+        :param timeout: Optional remaining workflow seconds.
+        :returns: Independently read deployed release at ``expected_revision + 1``.
+        :raises HelmError: Invalid input, revision drift, or an unverified upgrade.
+        """
+        self._validate_selection(release, namespace)
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise HelmError("helm_upgrade_revision_invalid")
+        deadline = self._deadline(timeout)
+        self._verify_target(deadline)
+        payload = self._encode_values(values)
+        with chart.snapshot() as path:
+            before = self._status(release, namespace, deadline)
+            if before is None or before.revision != expected_revision:
+                raise HelmError("helm_upgrade_revision_mismatch")
+            result = self._run(
+                namespace,
+                "upgrade",
+                release,
+                str(path),
+                "--values",
+                "-",
+                deadline=deadline,
+                values=payload,
+                native_timeout=True,
+            )
+        if result.returncode:
+            raise HelmError("helm_upgrade_" + error_class(result))
+        observed = self._status(release, namespace, deadline)
+        if (
+            observed is None
+            or observed.revision != expected_revision + 1
+            or observed.status != "deployed"
+        ):
+            raise HelmError("helm_upgrade_unverified")
         return observed
 
     def uninstall(

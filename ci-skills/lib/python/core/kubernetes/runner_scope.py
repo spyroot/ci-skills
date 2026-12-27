@@ -10,9 +10,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
+from lib.python.core.cli_api import response_decoder
 from lib.python.core.delivery_state import DeliveryState
+from lib.python.core.github.arc import ARC_SCALE_SET_RESOURCE
 from lib.python.core.json_types import JSONObject, json_object
 from lib.python.core.kubernetes.kinds import (
+    DEPLOYMENT_KIND,
     NAMESPACE_KIND,
 )
 from lib.python.core.kubernetes.kubernetes import (
@@ -28,7 +31,7 @@ from lib.python.core.kubernetes.resources import (
     ResourceSet,
 )
 from lib.python.core.runner_identity import NameSource, ResolvedName
-from lib.python.core.runner_options import kubernetes_runner_name
+from lib.python.core.runner_options import RUNNER_MODE_EPHEMERAL, kubernetes_runner_name
 from lib.python.core.runner_scope import (
     NOT_REQUIRED,
     PENDING,
@@ -39,6 +42,7 @@ from lib.python.core.runner_scope import (
     ScopeSource,
     ScopeState,
 )
+from lib.python.core.runtime import error_class
 from lib.python.sys.status import APPLIED, NO_OP, PASS
 
 if TYPE_CHECKING:
@@ -57,6 +61,10 @@ SELECTOR_OPTION: Final = "-l"
 JSON_OPTIONS: Final = ("-o", "json")
 DEPLOYMENT_RESOURCE: Final = "deployments"
 NAMESPACE_OPTION: Final = "--namespace"
+_MISSING_RESOURCE_TYPE_MARKERS: Final = (
+    "the server doesn't have a resource type",
+    "no matches for kind",
+)
 SPEC_FIELD: Final = "spec"
 TEMPLATE_FIELD: Final = "template"
 INIT_CONTAINERS_FIELD: Final = "initContainers"
@@ -180,19 +188,82 @@ class ObserveGitHubNamespace(K8SCallback["WorkflowAction"]):
             raise KubernetesError(NAMESPACE_READBACK_INVALID) from exc
         return False
 
+    def _owned_arc_scale_sets(
+        self, namespace: str, operation: str | None
+    ) -> tuple[tuple[str, str], ...]:
+        """Resolve owned ephemeral ARC scale sets by template labels and repository URL.
+
+        :param namespace: Namespace in which to list ``AutoscalingRunnerSet`` objects.
+        :param operation: Required operation label, or ``None`` for borrowed namespaces.
+        :returns: Owned operation/name pairs matching repository, host, and explicit name.
+        :raises KubernetesError: Native scale-set listing fails or objects are malformed.
+        """  # noqa: DOC502 - Shared native access and ownership validation propagate errors.
+        workflow = self.action
+        if workflow.target.github is None:
+            return ()
+        expected_url = (
+            f"https://{workflow.target.github.host}/"
+            f"{workflow.repository_identity.reference}"
+        )
+        result = self.kubernetes.command(
+            GET_VERB,
+            ARC_SCALE_SET_RESOURCE,
+            NAMESPACE_OPTION,
+            namespace,
+            *JSON_OPTIONS,
+        )
+        if result.returncode:
+            lowered = result.stderr.lower()
+            if any(marker in lowered for marker in _MISSING_RESOURCE_TYPE_MARKERS):
+                return ()
+            raise KubernetesError(error_class(result))
+        try:
+            decoded = response_decoder().decode(result.stdout)
+            document = KubernetesObject(json_object(decoded))
+            names = []
+            for scale_set in document.objects(ITEMS_FIELD):
+                spec = scale_set.object(SPEC_FIELD)
+                if spec.text("githubConfigUrl") != expected_url:
+                    continue
+                template_meta = spec.object(TEMPLATE_FIELD).object("metadata")
+                native = template_meta.object(LABELS_FIELD).text(OPERATION_LABEL)
+                if not native or (operation is not None and native != operation):
+                    continue
+                resources = ResourceSet(self.kubernetes, namespace, native)
+                if not resources.owns({"metadata": template_meta.document}):
+                    continue
+                name = scale_set.name
+                if (
+                    getattr(self.action.args, "name", None)
+                    and name != self.action.runner.name
+                ):
+                    continue
+                try:
+                    name = kubernetes_runner_name(
+                        ResolvedName(name, NameSource.EXPLICIT)
+                    ).value
+                except ValueError:
+                    continue
+                names.append((native, name))
+            return tuple(names)
+        except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+            raise KubernetesError(NAMESPACE_READBACK_INVALID) from exc
+
     def _owned_runners(
         self, namespace: str, operation: str | None
     ) -> tuple[tuple[str, str], ...]:
         """Resolve native workload names from exact operation labels and provider identity.
 
-        :param namespace: Namespace in which ``_owned_runners`` lists Deployments.
+        :param namespace: Namespace in which ``_owned_runners`` lists Deployments or ARC scale sets.
         :param operation: Operation label value of the namespace. When the value is
             ``None`` (a borrowed namespace named with an explicit override),
-            ``_owned_runners`` selects Deployments by the manager label only and
+            ``_owned_runners`` selects workloads by manager label only and
             accepts any nonempty operation label.
         :returns: Owned operation/name pairs matching repository, host, and explicit override.
-        :raises KubernetesError: Native Deployment objects or ownership observations are malformed.
+        :raises KubernetesError: Native objects or ownership observations are malformed.
         """  # noqa: DOC502 - Shared native access and ownership validation propagate errors.
+        if getattr(self.action, "runner_mode", None) == RUNNER_MODE_EPHEMERAL:
+            return self._owned_arc_scale_sets(namespace, operation)
         selector = f"{MANAGER_LABEL}={MANAGER_VALUE}"
         if operation is not None:
             selector += f",{OPERATION_LABEL}={operation}"
@@ -295,6 +366,19 @@ class ObserveGitHubNamespace(K8SCallback["WorkflowAction"]):
                     name=name,
                     ownership_id=operation,
                 )
+                if getattr(workflow, "arc", None) is not None:
+                    current_arc = workflow.arc
+                    workflow.arc = replace(
+                        current_arc,
+                        namespace=namespace,
+                        scale_set_name=name,
+                        ownership_id=operation,
+                        controller_namespace=(
+                            current_arc.controller_namespace
+                            if current_arc.controller_namespace_explicit
+                            else namespace
+                        ),
+                    )
                 if not getattr(workflow.args, "name", None) and (
                     workflow.resolved_runner_name is None
                     or workflow.resolved_runner_name.value != name
@@ -334,8 +418,13 @@ class ObserveGitHubNamespace(K8SCallback["WorkflowAction"]):
         if workflow.args.action == "update" and not getattr(
             workflow.args, "name", None
         ):
+            update_kind = (
+                ARC_SCALE_SET_RESOURCE
+                if getattr(workflow, "runner_mode", None) == RUNNER_MODE_EPHEMERAL
+                else DEPLOYMENT_KIND
+            )
             current = self.kubernetes.read(
-                "Deployment", workflow.runner.name, workflow.runner.namespace
+                update_kind, workflow.runner.name, workflow.runner.namespace
             )
             if current is None:
                 raise KubernetesError("runner_update_identity_missing: provide --name")

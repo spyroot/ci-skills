@@ -196,7 +196,9 @@ def test_the_contract_accepts_exactly_the_keys_the_parser_accepted() -> None:
         "repository",
         "token_file",
         "required_checks",
+        "arc",
     }
+    assert contract.names(f"{GITHUB_AUTHORITY}.arc") == {"token_file"}
     assert contract.names(GITLAB_AUTHORITY) == {
         "url",
         "token_file",

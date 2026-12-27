@@ -14,6 +14,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
+from lib.python.core.helm.native import HELM_RELEASE_NAME_LIMIT
 from lib.python.core.kubernetes.run_scope import (
     DNS_LABEL_LIMIT,
     dns_token,
@@ -44,6 +45,20 @@ EXECUTOR_KUBERNETES: Final = "kubernetes"
 EXECUTOR_VALUES: Final = (EXECUTOR_SHELL, EXECUTOR_KUBERNETES)
 EXECUTOR_INVALID: Final = "runner_executor_must_be_shell_or_kubernetes"
 
+RUNNER_MODE_PERSISTENT: Final = "persistent"
+RUNNER_MODE_EPHEMERAL: Final = "ephemeral"
+RUNNER_MODE_VALUES: Final = (RUNNER_MODE_PERSISTENT, RUNNER_MODE_EPHEMERAL)
+RUNNER_MODE_INVALID: Final = "runner_mode_must_be_persistent_or_ephemeral"
+DEFAULT_ARC_CHART_VERSION: Final = "0.15.1"
+DEFAULT_ARC_CONTROLLER_RELEASE: Final = "gha-runner-scale-set-controller"
+DEFAULT_ARC_MIN_RUNNERS: Final = 0
+DEFAULT_ARC_MAX_RUNNERS: Final = 1
+ARC_CAPACITY_INVALID: Final = "arc_runner_capacity_invalid"
+ARC_CHART_VERSION_INVALID: Final = "arc_chart_version_invalid"
+ARC_CONTROLLER_RELEASE_INVALID: Final = "arc_controller_release_invalid"
+ARC_OPTIONS_REQUIRE_EPHEMERAL: Final = "arc_options_require_ephemeral_runner_mode"
+ARC_REJECTS_RUNNER_LABELS: Final = "arc_rejects_runner_labels"
+
 
 class RunnerProtection(StrEnum):
     """Native GitLab runner access levels; unrelated to untagged jobs."""
@@ -65,6 +80,96 @@ def parse_executor(value: str | None) -> str:
     if selected not in EXECUTOR_VALUES:
         raise ValueError(EXECUTOR_INVALID)
     return selected
+
+
+def parse_runner_mode(value: str | None) -> str:
+    """Resolve the caller-selected GitHub runner lifecycle mode.
+
+    :param value: Lifecycle mode name; absence selects the persistent Deployment mode.
+    :returns: Canonical runner mode (``persistent`` or ``ephemeral``).
+    :raises ValueError: A present runner mode is not one supported name.
+    """
+    if value is None:
+        return RUNNER_MODE_PERSISTENT
+    selected = value.strip().lower()
+    if selected not in RUNNER_MODE_VALUES:
+        raise ValueError(RUNNER_MODE_INVALID)
+    return selected
+
+
+def parse_arc_capacity(
+    min_value: int | str | None, max_value: int | str | None
+) -> tuple[int, int]:
+    """Validate ephemeral ARC scale-set minimum and maximum runner bounds.
+
+    :param min_value: Optional non-negative idle runner count (default ``0``).
+    :param max_value: Optional positive maximum runner count (default ``1``).
+    :returns: Validated ``(min_runners, max_runners)`` integer pair.
+    :raises ValueError: Either bound is non-integer, out of range, or inverted.
+    """
+    if type(min_value) is bool or type(max_value) is bool:
+        raise ValueError(ARC_CAPACITY_INVALID)
+    try:
+        min_runners = (
+            DEFAULT_ARC_MIN_RUNNERS
+            if min_value is None
+            else int(str(min_value).strip())
+        )
+        max_runners = (
+            DEFAULT_ARC_MAX_RUNNERS
+            if max_value is None
+            else int(str(max_value).strip())
+        )
+    except ValueError as exc:
+        raise ValueError(ARC_CAPACITY_INVALID) from exc
+    if min_runners < 0 or max_runners < 1 or min_runners > max_runners:
+        raise ValueError(ARC_CAPACITY_INVALID)
+    return min_runners, max_runners
+
+
+def parse_arc_chart_version(value: str | None) -> str | None:
+    """Validate an optional explicit ARC Helm chart semantic version.
+
+    :param value: Optional chart version string such as ``0.15.1``.
+    :returns: Trimmed chart version, or ``None`` when omitted.
+    :raises ValueError: A present chart version is blank or contains invalid characters.
+    """
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if (
+        not trimmed
+        or any(not (ch.isascii() and (ch.isalnum() or ch in ".-+")) for ch in trimmed)
+        or trimmed[0] in ".-+"
+        or ".." in trimmed
+    ):
+        raise ValueError(ARC_CHART_VERSION_INVALID)
+    return trimmed
+
+
+def parse_arc_controller_release(value: str | None) -> str:
+    """Validate an ARC controller Helm release name against Helm's 53-char rule.
+
+    :param value: Optional explicit release name; omission returns the default.
+    :returns: Validated DNS-label Helm release name of at most 53 characters.
+    :raises ValueError: Release name is blank, exceeds 53 characters, or is not a
+        lowercase DNS label.
+    """
+    if value is None:
+        return DEFAULT_ARC_CONTROLLER_RELEASE
+    trimmed = value.strip()
+    if (
+        not trimmed
+        or len(trimmed) > HELM_RELEASE_NAME_LIMIT
+        or trimmed[0] == "-"
+        or trimmed[-1] == "-"
+        or any(
+            not (ch.isascii() and (ch.islower() or ch.isdigit() or ch == "-"))
+            for ch in trimmed
+        )
+    ):
+        raise ValueError(ARC_CONTROLLER_RELEASE_INVALID)
+    return trimmed
 
 
 PROTECTION_VALUES: Final = MappingProxyType(

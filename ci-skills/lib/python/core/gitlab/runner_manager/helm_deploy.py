@@ -32,7 +32,11 @@ from lib.python.core.helm.native import (
     HelmRelease,
     pull_verified_chart,
 )
-from lib.python.core.helm.resources import RenderedResource, rendered_resources
+from lib.python.core.helm.resources import (
+    RenderedResource,
+    read_rendered_resource,
+    rendered_resources,
+)
 from lib.python.core.helm.storage import read_helm_storage
 from lib.python.core.json_types import (
     JSONDocument,
@@ -261,12 +265,7 @@ def runner_chart_inventory(
 def _read_rendered(
     service: KubernetesService, resource: RenderedResource
 ) -> JSONObject | None:
-    group, separator, version = resource.api_version.partition("/")
-    if separator:
-        kind = f"{resource.kind.lower()}.{version}.{group}"
-    else:
-        kind = resource.kind
-    return service.read(kind, resource.name, resource.namespace)
+    return read_rendered_resource(service, resource)
 
 
 def verify_runner_chart_absent(
