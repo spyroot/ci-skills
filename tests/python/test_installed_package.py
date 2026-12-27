@@ -706,6 +706,78 @@ def test_installed_python_entrypoints_import_from_unrelated_directory(
         assert str(REPO_ROOT) not in result.stderr
 
 
+@pytest.mark.parametrize("selection", ["registry", "envs_path", "explicit"])
+def test_installed_runtime_preserves_caller(tmp_path: Path, selection: str) -> None:
+    """Use distinct interpreter prefixes even when their binaries are linked.
+
+    :param tmp_path: Isolated home, consumer project and installed package.
+    :param selection: Interpreter lookup source exercised by the command.
+    """
+    from venv import EnvBuilder
+
+    installed = _install_skill(tmp_path)
+    caller = tmp_path / "consumer"
+    skill = tmp_path / "custom envs" / "ci-skills"
+    builder = EnvBuilder(symlinks=True, with_pip=False)
+    builder.create(caller)
+    builder.create(skill)
+    (skill / "conda-meta").mkdir()
+    (skill / "conda-meta" / "history").touch()
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.pathsep.join((str(caller / "bin"), os.defpath)),
+        "CONDA_PREFIX": str(caller),
+        "CONDA_DEFAULT_ENV": caller.name,
+    }
+    if selection == "registry":
+        (tmp_path / ".conda").mkdir()
+        (tmp_path / ".conda" / "environments.txt").write_text(
+            f"{caller}\n{skill}\n", encoding="utf-8"
+        )
+    elif selection == "envs_path":
+        env["CONDA_ENVS_PATH"] = str(skill.parent)
+    else:
+        env["CI_SKILLS_PYTHON"] = str(skill / "bin" / "python")
+
+    command = ["python", str(installed / "bin" / "gitlab_access.py"), "--version"]
+    result = subprocess.run(
+        command,
+        check=False,
+        env=env,
+        cwd=caller,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["prefix"] == str(skill)
+    assert report["executable"] == str(skill / "bin" / "python")
+    assert report["selected_by"] == (
+        "CI_SKILLS_PYTHON" if selection == "explicit" else "ci-skills"
+    )
+    assert report["ppid"] == os.getpid()
+    assert report["pid"] != os.getpid()
+    assert Path(report["cwd"]).samefile(caller)
+    assert report["revision"]["verified"] is True
+    assert report["python_version"] == sys.version.split()[0]
+
+    # An explicit but missing choice must not fall through to another Python.
+    env["CI_SKILLS_PYTHON"] = str(tmp_path / "missing")
+    blocked = subprocess.run(
+        command,
+        check=False,
+        env=env,
+        cwd=caller,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert blocked.returncode != 0
+    assert not blocked.stdout
+    assert "CI_SKILLS_PYTHON" in blocked.stderr
+
+
 CATALOG = import_script_module("lib.python.core.catalog")
 
 DISCOVERY_FAMILIES = {

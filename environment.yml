@@ -3,7 +3,7 @@ name: ci-skills
 channels:
   - conda-forge
 dependencies:
-  - python=3.11
+  - python=3.12
   - pip
   - pytest=9.1.1
   - ruff=0.16.7

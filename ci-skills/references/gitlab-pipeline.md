@@ -9,7 +9,7 @@ Start reports use the [GitLab action result schema](../schemas/results/gitlab-ac
 
 ## Discover and read
 
-Set `CI_SKILLS_ROOT` to the installed skill root as described by [CI Skills](../SKILL.md). Use its prepared Python 3.11
+Set `CI_SKILLS_ROOT` to the installed skill root as described by [CI Skills](../SKILL.md). Use its prepared Python 3.12
 environment, `--describe` for the compact command contract, and `--help` for arguments:
 
 ```bash
