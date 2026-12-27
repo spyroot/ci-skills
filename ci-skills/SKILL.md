@@ -59,13 +59,13 @@ Precedence: `--binding PATH` > `CI_SKILLS_TARGET` (or
 | Read back GitLab target and identity | `gitlab_access.py check` |
 | Inspect a CI job or filter pipeline jobs | `gitlab_job.py get\|list` |
 | Read, start, or watch a GitLab pipeline | `gitlab_pipeline.py get\|start\|watch` |
-| Create or update a GitLab merge request | `gitlab_mr.py create\|update` |
+| Inspect, create, or update a GitLab merge request | `gitlab_mr.py get\|list\|create\|update` |
 | Commit files to a GitLab repository | `gitlab_repository.py commit` |
 | Inspect, protect, or unprotect a GitLab branch | `gitlab_branch_protection.py get\|list\|protect\|unprotect` |
 | Inspect or update a GitLab CI/CD variable | `gitlab_variable.py get\|list\|update` |
-| Create, update, or adjust GitLab milestones | `gitlab_milestone.py create\|update\|adjust-time` |
-| Open a GitLab bug issue | `gitlab_issue.py open-bug` |
-| Create or update a GitLab wiki page | `gitlab_wiki.py create\|update` |
+| Inspect, create, update, or adjust GitLab milestones | `gitlab_milestone.py get\|list\|create\|update\|adjust-time` |
+| Inspect project issues or open a GitLab bug issue | `gitlab_issue.py get\|list\|open-bug` |
+| Inspect, create, or update a GitLab wiki page | `gitlab_wiki.py get\|list\|create\|update` |
 | Manage GitLab runner records, tags, and assignments | `gitlab_runner.py get\|list\|create\|tag\|assign\|delete\|...` |
 | Sync a GitLab-to-GitHub repository mirror | `gitlab_mirror.py sync` |
 | Connect, verify, or delete a GitLab cluster agent | `gitlab_agent.py connect\|verify\|delete` |

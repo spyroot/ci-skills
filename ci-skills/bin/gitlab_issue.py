@@ -11,8 +11,10 @@ from collections.abc import Sequence
 from typing import Optional
 
 import _bootstrap  # noqa: F401
-from lib.python.core.gitlab.gitlab_action import GitLabWorkflow
-from lib.python.core.gitlab.gitlab_actions import action_parser
+from lib.python.core.gitlab.gitlab_resource_read import (
+    build_resource_parser,
+    execute_resource_command,
+)
 
 
 def build_parser() -> ArgumentParser:
@@ -20,7 +22,7 @@ def build_parser() -> ArgumentParser:
 
     :returns: Parser accepting issue operation and common command options.
     """
-    return action_parser("gitlab_issue")
+    return build_resource_parser("gitlab_issue")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -30,7 +32,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     :returns: Existing report exit code.
     """
     args = build_parser().parse_args(argv)
-    return GitLabWorkflow.from_args(args).execute()
+    return execute_resource_command(args)
 
 
 if __name__ == "__main__":

@@ -3909,6 +3909,160 @@ def test_gitlab_variable_receipts_pass_and_tampered_invariants_block(
     assert "var-get.json:variable_get_readback_mismatch" in blocked_get["problems"]
 
 
+def test_resource_read_acceptance_verifies_get_cardinality_and_identity(
+    tmp_path: Path,
+) -> None:
+    """Validate GitLab resource-read receipts and reject empty/wrong-id get proofs.
+
+    :param tmp_path: Temporary directory for the isolated skill repository copy.
+    :returns: None; assertions verify valid reads pass and tampered get proofs fail.
+    """
+    _, skill, rev = _copy_skill_git_repo(tmp_path)
+    setup = _access_setup()
+    access_receipt = _stamp_receipt(setup["access.json"], skill, rev)
+    gitlab_access_receipt = _stamp_receipt(setup["gitlab-access.json"], skill, rev)
+    ctx = _context(setup)
+    plan_digest = "a" * 64
+
+    def _make_receipt(
+        kind: str,
+        operation: str,
+        resource_id: object,
+        records: list[JSONObject],
+        *,
+        truncated: bool = False,
+    ) -> JSONObject:
+        return _stamp_receipt(
+            {
+                "schema_version": "1.1",
+                "kind": kind,
+                "status": STATUS.PASS,
+                "captured_at": NOW.isoformat().replace("+00:00", "Z"),
+                "execution_host": ctx["execution_host"],
+                "origin": ctx["origin"],
+                "target": {"kind": "project", "reference": ctx["target_path"]},
+                "target_file": "~/.ci-skills/target.toml",
+                "target_source": "env:CI_SKILLS_TARGET_FILE;argv:--project",
+                "identity": {
+                    **setup["gitlab-access.json"]["identity"],
+                    "web_url": f"{ctx['origin']}/{ctx['username']}",
+                },
+                "verified_target": {
+                    **setup["gitlab-access.json"]["target"],
+                    "web_url": f"{ctx['origin']}/{ctx['target_path']}",
+                },
+                "credential_source": ctx["credential_source"],
+                "credential_digest": ctx["credential_digest"],
+                "skill": {
+                    "revision": {"source": "git"},
+                    "consuming_project": {"commit": None, "source": None},
+                },
+                "operation": operation,
+                "phase": "READ",
+                "mutated": False,
+                "plan_digest": plan_digest,
+                "plan": {
+                    "operation": operation,
+                    "target_kind": "project",
+                    "target_reference": ctx["target_path"],
+                    "resource_id": resource_id,
+                    "project_ids": None,
+                    "confirmation_ready": True,
+                    "fields": [],
+                    "body_sha256": "b" * 64,
+                    "plan_digest": plan_digest,
+                    "one_time_sink_required": False,
+                },
+                "records": records,
+                "readback": {
+                    "verified": True,
+                    "target_id": ctx["target_id"],
+                    "record_count": len(records),
+                    "truncated": truncated,
+                },
+                "errors": [],
+                "summary": {"record_count": len(records), "error_count": 0},
+            },
+            skill,
+            rev,
+        )
+
+    mr_record: JSONObject = {
+        "id": 101,
+        "iid": 12,
+        "title": "Harden CI",
+        "state": "opened",
+        "source_branch": "feat/harden",
+        "target_branch": "main",
+        "draft": False,
+        "author": "alice",
+        "labels": ["ci"],
+        "milestone_id": None,
+        "merge_status": "can_be_merged",
+        "detailed_merge_status": "mergeable",
+        "sha": "c" * 40,
+        "updated_at": "2026-12-20T10:00:00Z",
+        "web_url": f"{ctx['origin']}/{ctx['target_path']}/-/merge_requests/12",
+    }
+    wiki_record: JSONObject = {
+        "slug": "ops/runbook",
+        "title": "Ops Runbook",
+        "format": "markdown",
+        "encoding": "UTF-8",
+        "content": "hello",
+    }
+
+    valid = ACCEPTANCE.evaluate(
+        {},
+        {
+            "access.json": access_receipt,
+            "gitlab-access.json": gitlab_access_receipt,
+            "mr-get.json": _make_receipt(
+                "gitlab_merge_request", "get", 12, [mr_record]
+            ),
+            "mr-list-empty.json": _make_receipt(
+                "gitlab_merge_request", "list", None, [], truncated=False
+            ),
+            "wiki-get.json": _make_receipt(
+                "gitlab_wiki", "get", "ops/runbook", [wiki_record]
+            ),
+        },
+        skill,
+        NOW,
+        max_age_days=MAX_AGE_DAYS,
+        aggregate=False,
+    )
+    assert valid["status"] == STATUS.PASS, valid["problems"]
+
+    # Tampered get cases: empty records, multiple records, truncated=True, wrong resource ID
+    tampered_cases = {
+        "empty": _make_receipt("gitlab_merge_request", "get", 12, []),
+        "multi": _make_receipt(
+            "gitlab_merge_request", "get", 12, [mr_record, {**mr_record, "iid": 13}]
+        ),
+        "truncated": _make_receipt(
+            "gitlab_merge_request", "get", 12, [mr_record], truncated=True
+        ),
+        "wrong-iid": _make_receipt("gitlab_merge_request", "get", 99, [mr_record]),
+        "wrong-slug": _make_receipt("gitlab_wiki", "get", "other/page", [wiki_record]),
+    }
+    for label, receipt in tampered_cases.items():
+        blocked = ACCEPTANCE.evaluate(
+            {},
+            {
+                "access.json": access_receipt,
+                "gitlab-access.json": gitlab_access_receipt,
+                f"{label}.json": receipt,
+            },
+            skill,
+            NOW,
+            max_age_days=MAX_AGE_DAYS,
+            aggregate=False,
+        )
+        assert blocked["status"] == STATUS.BLOCKED, label
+        assert f"{label}.json:resource_read_get_mismatch" in blocked["problems"], label
+
+
 def test_schema_validator_cache_reuses_invalidates_and_sanitizes_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

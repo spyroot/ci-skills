@@ -175,6 +175,12 @@ jobs:
             ci-skills/lib/python/core/gitlab/variable_options.py \
             ci-skills/lib/python/core/gitlab/gitlab_variable.py \
             ci-skills/bin/gitlab_variable.py \
+            ci-skills/lib/python/core/gitlab/resource_read_options.py \
+            ci-skills/lib/python/core/gitlab/gitlab_resource_read.py \
+            ci-skills/bin/gitlab_mr.py \
+            ci-skills/bin/gitlab_issue.py \
+            ci-skills/bin/gitlab_milestone.py \
+            ci-skills/bin/gitlab_wiki.py \
             ci-skills/lib/python/core/gitlab/gitlab_merge_requests.py \
             ci-skills/lib/python/core/gitlab/gitlab_api.py \
             ci-skills/lib/python/core/gitlab/runner_manager \
@@ -237,6 +243,7 @@ jobs:
             ci-skills/schemas/results/gitlab-action.schema.json \
             ci-skills/schemas/results/gitlab-branch-protection.schema.json \
             ci-skills/schemas/results/gitlab-variable.schema.json \
+            ci-skills/schemas/results/gitlab-resource-read.schema.json \
             ci-skills/schemas/results/gitlab-job-list.schema.json \
             ci-skills/schemas/results/gitlab-pipeline-watch.schema.json \
             ci-skills/schemas/results/toolbox-workflow.schema.json \
