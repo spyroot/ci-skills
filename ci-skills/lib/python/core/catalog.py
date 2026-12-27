@@ -112,7 +112,9 @@ PROJECT_NAMING_OPTIONS: Final = MappingProxyType(
 
 
 # Every API command accepts these. Node diagnostics share the target protocol.
+VERSION_OPTION: Final = "--version"
 UNIVERSAL_OPTIONS: dict[str, str] = {
+    VERSION_OPTION: "print the skill revision, digest and Python runtime as JSON, then exit",
     "--binding": "project-declared target and ordered kubeconfig source resolver",
     "--json": "versioned JSON document",
     "--yaml": "versioned YAML document",
@@ -2086,6 +2088,7 @@ COMMANDS: Mapping[str, CommandDefinition] = {
 
 # Node diagnostics use existing selected Pods through the same API target.
 NODE_LOCAL_OPTIONS: dict[str, str] = {
+    VERSION_OPTION: UNIVERSAL_OPTIONS[VERSION_OPTION],
     "--binding": "project binding for target and ordered kubeconfig sources",
     "--revision": "exact source commit of the installed copy, recorded as a claim",
     "--json": "versioned JSON document",
@@ -2376,6 +2379,7 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
 READ_OPTIONS: Final[Mapping[str, str]] = {
     option: UNIVERSAL_OPTIONS[option]
     for option in (
+        VERSION_OPTION,
         "--json",
         "--yaml",
         "--describe",
@@ -2655,6 +2659,7 @@ DISCOVERY_COMMANDS: Final[Mapping[str, DiscoveryDefinition]] = {
             "--search",
             "--card",
             "--part",
+            VERSION_OPTION,
             "--describe",
             "--dry-run",
             "--log-format",

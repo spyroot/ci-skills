@@ -32,25 +32,60 @@ def _prefixes() -> Iterator[Path]:
         for directory in directories.split(os.pathsep):
             if directory:
                 yield Path(directory).expanduser() / ENVIRONMENT
-        return
 
     current = Path(sys.prefix)
     if current.name == ENVIRONMENT:
         yield current
-    registry = Path.home() / ".conda" / "environments.txt"
+    user_conda = Path.home() / ".conda"
+    registry = user_conda / "environments.txt"
     try:
         with registry.open(encoding="utf-8") as entries:
             for entry in entries:
                 prefix = Path(entry.strip())
                 if prefix.name == ENVIRONMENT:
                     yield prefix
-    except FileNotFoundError:
+    except (OSError, UnicodeError):
         pass
+    yield user_conda / "envs" / ENVIRONMENT
 
     # Conda can disable registration. Its executable still identifies the base.
     conda = os.environ.get("CONDA_EXE")
     if conda:
         yield Path(conda).parent.parent / "envs" / ENVIRONMENT
+
+
+def _compatible(python: Path) -> bool:
+    """Check a discovered interpreter without importing its site packages.
+
+    :param python: Interpreter in a named Conda prefix.
+    :returns: Whether this interpreter runs and meets the skill minimum.
+    """
+    try:
+        if not python.is_file() or not os.access(python, os.X_OK):
+            return False
+        if python.samefile(sys.executable):
+            return sys.version_info[:2] >= MINIMUM
+    except OSError:
+        return False
+
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                str(python),
+                "-IS",
+                "-c",
+                f"import sys; print(sys.version_info[:2] >= {MINIMUM})",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"True"
 
 
 def _interpreter() -> tuple[Path, str]:
@@ -68,10 +103,19 @@ def _interpreter() -> tuple[Path, str]:
             raise SystemExit(f"ci-skills: {OVERRIDE} must name an executable Python")
         return Path(path).absolute(), OVERRIDE
 
+    seen: set[Path] = set()
     for prefix in _prefixes():
-        if prefix.is_absolute() and (prefix / "conda-meta" / "history").is_file():
+        if not prefix.is_absolute() or prefix in seen:
+            continue
+        seen.add(prefix)
+        try:
+            registered = (prefix / "conda-meta" / "history").is_file()
+        except OSError:
+            continue
+        if registered:
             python = prefix / ("python.exe" if os.name == "nt" else "bin/python")
-            return python, ENVIRONMENT
+            if _compatible(python):
+                return python, ENVIRONMENT
     return Path(sys.executable), "current"
 
 
@@ -116,9 +160,12 @@ def _start_command() -> None:
         if python.parent != current.parent or not python.samefile(current):
             if restarted:
                 raise SystemExit(f"ci-skills: check {OVERRIDE}, Python changed twice")
+            flags = "-Es" if sys.flags.no_user_site else "-E"
+            if sys.flags.isolated:
+                flags = "-I"
             os.execve(
                 python,
-                [str(python), "-E", *sys.argv],
+                [str(python), flags, *sys.argv],
                 {**os.environ, RESTARTED: "1"},
             )
     except OSError as error:

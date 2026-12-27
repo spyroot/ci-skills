@@ -586,8 +586,8 @@ def _installed_python_entrypoints(installed: Path) -> tuple[Path, ...]:
     excluded = {"__init__.py", "_bootstrap.py"}
     return tuple(
         path
-        for path in sorted((installed / "bin").glob("*.py"))
-        if path.name not in excluded
+        for path in sorted((installed / "bin").iterdir())
+        if path.is_file() and path.name not in excluded
     )
 
 
@@ -704,42 +704,88 @@ def test_installed_python_entrypoints_import_from_unrelated_directory(
         )
         assert str(REPO_ROOT) not in result.stdout
         assert str(REPO_ROOT) not in result.stderr
+        assert CATALOG.VERSION_OPTION in result.stdout, entrypoint.name
+        for query in (("-h", "--json"), ("--describe", "--json")):
+            contract = subprocess.run(
+                [sys.executable, str(entrypoint), *query],
+                check=True,
+                capture_output=True,
+                cwd=unrelated,
+                env=environment,
+                text=True,
+                timeout=10,
+            )
+            assert CATALOG.VERSION_OPTION in json.loads(contract.stdout)["options"]
 
 
-@pytest.mark.parametrize("selection", ["registry", "envs_path", "explicit"])
+@pytest.mark.parametrize(
+    "selection",
+    ["registry", "envs_path", "explicit", "mixed", "user", "missing", "old"],
+)
 def test_installed_runtime_preserves_caller(tmp_path: Path, selection: str) -> None:
     """Use distinct interpreter prefixes even when their binaries are linked.
 
     :param tmp_path: Isolated home, consumer project and installed package.
     :param selection: Interpreter lookup source exercised by the command.
     """
+    from shutil import copyfile
     from venv import EnvBuilder
 
     installed = _install_skill(tmp_path)
     caller = tmp_path / "consumer"
-    skill = tmp_path / "custom envs" / "ci-skills"
-    builder = EnvBuilder(symlinks=True, with_pip=False)
+    user_conda = tmp_path / ".conda"
+    directory = user_conda / "envs" if selection == "user" else tmp_path / "custom envs"
+    skill = directory / "ci-skills"
+    windows = os.name == "nt"
+    builder = EnvBuilder(symlinks=not windows, with_pip=False)
     builder.create(caller)
     builder.create(skill)
+    caller_python = Path(builder.ensure_directories(caller).env_exe)
+    skill_python = skill / ("python.exe" if windows else "bin/python")
+    if windows:
+        copyfile(builder.ensure_directories(skill).env_exe, skill_python)
     (skill / "conda-meta").mkdir()
     (skill / "conda-meta" / "history").touch()
     env = {
         "HOME": str(tmp_path),
-        "PATH": os.pathsep.join((str(caller / "bin"), os.defpath)),
+        "USERPROFILE": str(tmp_path),
+        "PATH": os.pathsep.join((str(caller_python.parent), os.defpath)),
         "CONDA_PREFIX": str(caller),
         "CONDA_DEFAULT_ENV": caller.name,
     }
-    if selection == "registry":
-        (tmp_path / ".conda").mkdir()
-        (tmp_path / ".conda" / "environments.txt").write_text(
+    if windows:
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    if selection == "explicit":
+        env["CI_SKILLS_PYTHON"] = str(skill_python)
+    elif selection == "envs_path":
+        env["CONDA_ENVS_PATH"] = str(directory)
+    elif selection == "user":
+        (user_conda / "environments.txt").write_bytes(b"\xff")
+    else:
+        user_conda.mkdir()
+        (user_conda / "environments.txt").write_text(
             f"{caller}\n{skill}\n", encoding="utf-8"
         )
-    elif selection == "envs_path":
-        env["CONDA_ENVS_PATH"] = str(skill.parent)
-    else:
-        env["CI_SKILLS_PYTHON"] = str(skill / "bin" / "python")
+        if selection != "registry":
+            configured = caller / "envs"
+            env["CONDA_ENVS_PATH"] = str(configured)
+            if selection in {"missing", "old"}:
+                stale = configured / skill.name
+                (stale / "conda-meta").mkdir(parents=True)
+                (stale / "conda-meta" / "history").touch()
+                if selection == "old":
+                    executable = stale / skill_python.relative_to(skill)
+                    executable.parent.mkdir(exist_ok=True)
+                    install_executable(
+                        executable.parent, executable.name, "#!/bin/sh\necho False\n"
+                    )
 
-    command = ["python", str(installed / "bin" / "gitlab_access.py"), "--version"]
+    command = [
+        str(caller_python),
+        "-s",
+        str(installed / "bin" / "gitlab_access.py"),
+        CATALOG.VERSION_OPTION,
+    ]
     result = subprocess.run(
         command,
         check=False,
@@ -751,16 +797,30 @@ def test_installed_runtime_preserves_caller(tmp_path: Path, selection: str) -> N
     )
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
-    assert report["prefix"] == str(skill)
-    assert report["executable"] == str(skill / "bin" / "python")
+    assert Path(report["prefix"]).samefile(skill)
+    assert Path(report["executable"]).samefile(skill_python)
     assert report["selected_by"] == (
         "CI_SKILLS_PYTHON" if selection == "explicit" else "ci-skills"
     )
-    assert report["ppid"] == os.getpid()
+    if not windows:
+        assert report["ppid"] == os.getpid()
     assert report["pid"] != os.getpid()
     assert Path(report["cwd"]).samefile(caller)
     assert report["revision"]["verified"] is True
     assert report["python_version"] == sys.version.split()[0]
+
+    if selection == "mixed":
+        mixed = subprocess.run(
+            [*command, "check"],
+            check=False,
+            env=env,
+            cwd=caller,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert mixed.returncode != 0
+        assert "alone" in mixed.stderr
 
     # An explicit but missing choice must not fall through to another Python.
     env["CI_SKILLS_PYTHON"] = str(tmp_path / "missing")
