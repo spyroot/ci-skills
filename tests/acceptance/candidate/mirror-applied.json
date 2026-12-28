@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-27T04:29:18.658511+00:00",
+  "captured_at": "2026-12-28T00:27:26.738993+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "726a7a80c5455abca924a6c27e41efa10a99790bd8174e7f62e569a1620f63bf",
+  "plan_digest": "aef416d133a50b46289ca786262b17d52154d142ffa706f646c7327b1bd537c8",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1513328595,
+        "id": 1514422649,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 89,
+        "id": 98,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-27T04:29:13.947Z",
+        "last_successful_update_at": "2026-12-28T00:27:21.698Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "aec3049819b20cb21f49992b37847eb059a7640d3d7ecedbee9dd525e969978b",
-    "file_count": 348,
-    "functional_digest": "b3e6b531b1b236441c14d3223c1e9cb004c8c5bcc1620fbe58fbc7b3bc0eab67",
+    "digest": "902075e04613ecdc08e4c241115b300c73a4b3d434fb1b286285d9be3f23b021",
+    "file_count": 351,
+    "functional_digest": "28ad7fe707a1cefbeaa18322ce8ff645f15e851bd2128c995a89fbda6a7323db",
     "revision": {
       "source": "installer_record",
-      "value": "00c3df57eec6ca282f2a5e3df4ae5838f76f864f",
+      "value": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "00c3df57eec6ca282f2a5e3df4ae5838f76f864f"
+  "tested_revision": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb"
 }
