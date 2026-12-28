@@ -114,6 +114,11 @@ shared_paths = [
     "ci-skills/lib/python/core/gitlab/resource_read_options.py",
     "ci-skills/lib/python/core/gitlab/gitlab_resource_read.py",
 ]
+"tests/python/test_gitlab_combos.py" = [
+    "ci-skills/lib/python/core/gitlab/combo_options.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_combos.py",
+    "ci-skills/lib/python/core/cli.py",
+]
 "tests/python/test_mutation_cache.py" = ["tools/skillkit/mutation_cache.py"]
 "tests/python/test_mutation_scope.py" = ["tools/skillkit/mutation_scope.py"]
 # Registered contract, CLI, fixture, and legacy test suites without dedicated
@@ -133,7 +138,7 @@ shared_paths = [
 "tests/python/test_ci15_contracts.py" = []
 "tests/python/test_ci15_project_name.py" = []
 "tests/python/test_cilium_core.py" = []
-"tests/python/test_cli_contract.py" = []
+"tests/python/test_cli_contract.py" = ["ci-skills/lib/python/core/cli.py"]
 "tests/python/test_collectors.py" = []
 "tests/python/test_command_authorities.py" = []
 "tests/python/test_endpoints.py" = []
@@ -155,7 +160,7 @@ shared_paths = [
 "tests/python/test_gitlab_binding_cli.py" = []
 "tests/python/test_gitlab_consumer_actions.py" = []
 "tests/python/test_gitlab_create_concurrency.py" = []
-"tests/python/test_gitlab_job_cli.py" = []
+"tests/python/test_gitlab_job_cli.py" = ["ci-skills/lib/python/core/cli.py"]
 "tests/python/test_gitlab_jobs.py" = []
 "tests/python/test_gitlab_mirror.py" = []
 "tests/python/test_gitlab_pipeline_start.py" = []
@@ -204,7 +209,7 @@ shared_paths = [
 "tests/python/test_runtime_stdin.py" = []
 "tests/python/test_schema.py" = []
 "tests/python/test_skill_package.py" = []
-"tests/python/test_status_cli.py" = []
+"tests/python/test_status_cli.py" = ["ci-skills/lib/python/core/cli.py"]
 "tests/python/test_target_profiles.py" = []
 "tests/python/test_target_resolution.py" = []
 "tests/python/test_target_runtime.py" = []

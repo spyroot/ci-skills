@@ -70,6 +70,12 @@ from lib.python.core.gitlab.cluster_agent.evidence import (
     check_agent_receipt,
     check_agent_series,
 )
+from lib.python.core.gitlab.combo_options import (
+    GITLAB_COMBO_MUTATING_OPERATIONS,
+    GITLAB_COMBO_READ_OPERATIONS,
+    GITLAB_COMBO_RESULT_SCHEMA,
+    is_gitlab_combo_operation,
+)
 from lib.python.core.gitlab.gitlab_actions import (
     RUNNER_CONTROLS,
     runner_control_plan_digest,
@@ -376,12 +382,21 @@ RESOURCE_READ_ID_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "gitlab_wiki": "slug",
     }
 )
+COMBO_RECEIPT_OPERATIONS: Final[frozenset[OperationKey]] = frozenset(
+    {(kind, operation, None) for kind, operation in GITLAB_COMBO_READ_OPERATIONS}
+    | {
+        (kind, operation, action)
+        for kind, operation in GITLAB_COMBO_MUTATING_OPERATIONS
+        for action in (APPLIED, NO_OP)
+    }
+)
 SUPPORTED_GITLAB_OPERATIONS: Final = (
     REQUIRED_GITLAB_OPERATIONS
     | RUNNER_CONTROL_OPERATIONS
     | BRANCH_PROTECTION_RECEIPT_OPERATIONS
     | VARIABLE_RECEIPT_OPERATIONS
     | RESOURCE_READ_RECEIPT_OPERATIONS
+    | COMBO_RECEIPT_OPERATIONS
 )
 SUPPORTED_REQUIRED_OPERATIONS: Final[frozenset[OperationKey]] = (
     SUPPORTED_GITLAB_OPERATIONS
@@ -1961,7 +1976,11 @@ def _check_gitlab_receipt(
     """  # noqa: DOC502 - Context indexing and shared validators propagate failures.
     problems = _check_common(name, receipt, digest, now, max_age_days)
     kind = required[KIND_FIELD]
-    if kind not in GITLAB_RECEIPT_KINDS or receipt.get(KIND_FIELD) != kind:
+    operation = required.get("operation") if kind != "gitlab_access" else None
+    if (
+        kind not in GITLAB_RECEIPT_KINDS
+        and not is_gitlab_combo_operation(kind, operation)
+    ) or receipt.get(KIND_FIELD) != kind:
         problems.append(f"{name}:kind_unexpected")
     for field in (EXECUTION_HOST_FIELD, "origin"):
         if receipt.get(field) != required.get(field):
@@ -1991,7 +2010,6 @@ def _check_gitlab_receipt(
         or target.get("full_path") != required.get("target_path")
     ):
         problems.append(f"{name}:target_mismatch")
-    operation = required.get("operation") if kind != "gitlab_access" else None
     readback = receipt.get("readback")
     if kind == "gitlab_access":
         if not {"identity_read", "target_read"} <= set(
@@ -2030,7 +2048,9 @@ def _check_gitlab_receipt(
                 prefix="variable",
             )
         )
-    elif is_resource_read_operation(kind, operation):
+    elif is_resource_read_operation(kind, operation) or (
+        isinstance(operation, str) and (kind, operation) in GITLAB_COMBO_READ_OPERATIONS
+    ):
         records = receipt.get("records")
         summary = receipt.get("summary")
         if (
@@ -2049,8 +2069,10 @@ def _check_gitlab_receipt(
             or receipt.get("errors")
         ):
             problems.append(f"{name}:operation_readback_missing")
-        elif operation == "get" and not _resource_read_get_verified(
-            kind, receipt, readback, records
+        elif (
+            is_resource_read_operation(kind, operation)
+            and operation == "get"
+            and not _resource_read_get_verified(kind, receipt, readback, records)
         ):
             problems.append(f"{name}:resource_read_get_mismatch")
     elif (
@@ -3660,7 +3682,7 @@ def _check_targeted_receipt(
                 receipt, "results/ocp-node-onboard.schema.json"
             )
             problems.extend(_check_ocp_verify_readback(name, receipt))
-        elif kind in GITLAB_RECEIPT_KINDS:
+        elif kind in GITLAB_RECEIPT_KINDS or is_gitlab_combo_operation(kind, operation):
             context = _gitlab_context(
                 receipt
                 if kind == "gitlab_access"
@@ -3697,6 +3719,8 @@ def _check_targeted_receipt(
                 review.validate_receipt_schema(
                     receipt, GITLAB_RESOURCE_READ_RESULT_SCHEMA
                 )
+            elif is_gitlab_combo_operation(kind, operation):
+                review.validate_receipt_schema(receipt, GITLAB_COMBO_RESULT_SCHEMA)
             elif (
                 kind in {"gitlab_repository", "gitlab_merge_request"}
                 or operation_key in RUNNER_CONTROL_OPERATIONS
@@ -3708,7 +3732,7 @@ def _check_targeted_receipt(
                 if operation != "commit":
                     problems.append(f"{name}:operation_unexpected")
             elif kind == "gitlab_merge_request":
-                if operation not in {"get", "list", "create", "update"}:
+                if operation not in {"get", "list", "audit", "create", "update"}:
                     problems.append(f"{name}:operation_unexpected")
             elif operation_key not in SUPPORTED_GITLAB_OPERATIONS:
                 problems.append(f"{name}:receipt_not_declared")

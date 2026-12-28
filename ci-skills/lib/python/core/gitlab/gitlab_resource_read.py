@@ -207,7 +207,7 @@ def _reject_fields(args: Namespace, fields: Sequence[str], reason: str) -> None:
     """
     for name in fields:
         value = getattr(args, name, None)
-        if value is not None and value != []:
+        if value is not None and value is not False and value != []:
             raise ActionError(reason)
 
 
@@ -260,7 +260,7 @@ def _prepare_issue(args: Namespace) -> PreparedOperation:
     if args.action == "get":
         _reject_fields(
             args,
-            ("label", "state", "search", "limit"),
+            ("label", "milestone", "state", "search", "limit"),
             "get_rejects_list_options",
         )
         iid = _positive(getattr(args, "issue_iid", None), "issue_iid")
@@ -277,6 +277,9 @@ def _prepare_issue(args: Namespace) -> PreparedOperation:
         raise ActionError("duplicate_label")
     if labels:
         body["labels"] = ",".join(labels)
+    milestone = _optional_text(getattr(args, "milestone", None), "milestone")
+    if milestone is not None:
+        body["milestone"] = milestone
     search = _optional_text(getattr(args, "search", None), "search")
     if search is not None:
         body["search"] = search
@@ -292,7 +295,7 @@ def _prepare_milestone(args: Namespace) -> PreparedOperation:
     """  # noqa: DOC502 - helper validators raise ActionError.
     _reject_fields(
         args,
-        ("title", "description_file", "start_date", "due_date"),
+        ("title", "description_file", "start_date", "due_date", "allow_open_issues"),
         f"{args.action}_rejects_mutation_options",
     )
     if args.action == "get":
@@ -347,11 +350,15 @@ def reject_read_only_options(kind: str, args: Namespace) -> None:
     elif kind == "gitlab_issue":
         _reject_fields(
             args,
-            ("issue_iid", "state", "search", "limit"),
+            ("issue_iid", "milestone", "state", "search", "limit"),
             f"{operation}_rejects_read_options",
         )
     elif kind == "gitlab_milestone":
-        _reject_fields(args, ("search", "limit"), f"{operation}_rejects_read_options")
+        _reject_fields(
+            args,
+            ("search", "limit", "live_plan", "allow_open_issues"),
+            f"{operation}_rejects_read_options",
+        )
         if getattr(args, "state", None) == "all":
             raise ActionError("milestone_state_invalid")
     elif kind == "gitlab_wiki":
@@ -828,7 +835,7 @@ class ReadIssue(GitLabResourceRead):
         filters = self._filters()
         limit = _parse_limit(filters.get("limit"))
         query: dict[str, str] = {}
-        for key in ("state", "labels", "search"):
+        for key in ("state", "labels", "milestone", "search"):
             value = filters.get(key)
             if isinstance(value, str) and value:
                 query[key] = value
@@ -1001,6 +1008,7 @@ def build_resource_parser(kind: str) -> ArgumentParser:
         cli.add_argument(
             "--issue-iid", type=int, help="project-local issue IID for get"
         )
+        cli.add_argument("--milestone", help="exact milestone title filter for list")
         cli.add_argument(
             "--state",
             choices=ISSUE_READ_STATES,

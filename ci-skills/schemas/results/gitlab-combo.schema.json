@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spyroot/ci-skills/schemas/results/gitlab-combo.schema.json",
+  "title": "GitLab atomic read and combo workflow result",
+  "description": "Versioned envelope for gitlab_pipeline.py list|triage, gitlab_job.py trace, gitlab_mr.py audit, and gitlab_milestone.py close-out. Read operations require independent GitLab GET read-back; close-out requires live-plan confirmation and independent post-write GET read-back.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "status", "captured_at", "errors", "summary"],
+  "properties": {
+    "schema_version": {"$ref": "gitlab-runner-tag.schema.json#/properties/schema_version"},
+    "kind": {"enum": ["gitlab_pipeline", "gitlab_job", "gitlab_merge_request", "gitlab_milestone"]},
+    "status": {"enum": ["DRY_RUN", "PLANNED", "PASS", "PARTIAL", "BLOCKED"]},
+    "captured_at": {"$ref": "gitlab-runner-tag.schema.json#/properties/captured_at"},
+    "execution_host": {"$ref": "gitlab-runner-tag.schema.json#/properties/execution_host"},
+    "tested_revision": {"$ref": "gitlab-runner-tag.schema.json#/properties/tested_revision"},
+    "origin": {"$ref": "gitlab-runner-tag.schema.json#/properties/origin"},
+    "routing": {"$ref": "gitlab-runner-tag.schema.json#/$defs/routing"},
+    "target": {"$ref": "gitlab-runner-tag.schema.json#/properties/target"},
+    "target_file": {"$ref": "gitlab-runner-tag.schema.json#/properties/target_file"},
+    "target_source": {"$ref": "gitlab-runner-tag.schema.json#/properties/target_source"},
+    "operation": {"enum": ["list", "trace", "triage", "audit", "close-out"]},
+    "phase": {"enum": ["OFFLINE_PLAN", "LIVE_PLAN", "ACCESS", "READ", "APPLY"]},
+    "plan_digest": {"$ref": "gitlab-runner-tag.schema.json#/properties/plan_digest"},
+    "plan": {"$ref": "#/$defs/plan"},
+    "mutated": {"type": ["boolean", "null"]},
+    "result_action": {"enum": ["APPLIED", "NO_OP"]},
+    "records": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "oneOf": [
+          {"$ref": "#/$defs/pipeline_summary"},
+          {"$ref": "#/$defs/job_trace"},
+          {"$ref": "#/$defs/pipeline_triage"},
+          {"$ref": "#/$defs/mr_audit"},
+          {"$ref": "#/$defs/milestone_close_out"}
+        ]
+      }
+    },
+    "readback": {
+      "oneOf": [
+        {"$ref": "#/$defs/read_readback"},
+        {"$ref": "#/$defs/live_plan_readback"},
+        {"$ref": "#/$defs/milestone_close_out"},
+        {"$ref": "gitlab-runner-tag.schema.json#/$defs/failed_readback"}
+      ]
+    },
+    "identity": {"$ref": "gitlab-runner-tag.schema.json#/$defs/identity"},
+    "verified_target": {"$ref": "gitlab-runner-tag.schema.json#/$defs/verified_target"},
+    "credential_source": {"$ref": "gitlab-runner-tag.schema.json#/properties/credential_source"},
+    "credential_digest": {"$ref": "gitlab-runner-tag.schema.json#/properties/credential_digest"},
+    "skill": {"$ref": "gitlab-runner-tag.schema.json#/$defs/skill"},
+    "cleanup": {"$ref": "gitlab-runner-tag.schema.json#/$defs/cleanup"},
+    "report_files": {"$ref": "gitlab-runner-tag.schema.json#/$defs/report_files"},
+    "errors": {"$ref": "gitlab-runner-tag.schema.json#/properties/errors"},
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_count", "error_count"],
+      "properties": {
+        "record_count": {"type": "integer", "minimum": 0, "maximum": 100},
+        "error_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["operation"]},
+      "then": {"required": ["phase", "plan", "plan_digest", "origin", "target", "target_file", "target_source", "records", "mutated"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"enum": ["list", "trace", "triage", "audit"]}}},
+      "then": {
+        "required": ["operation", "readback", "identity", "verified_target", "credential_source", "credential_digest", "skill", "tested_revision"],
+        "properties": {
+          "phase": {"const": "READ"},
+          "mutated": {"const": false},
+          "errors": {"maxItems": 0},
+          "readback": {"$ref": "#/$defs/read_readback"},
+          "summary": {"properties": {"error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"const": "close-out"}}},
+      "then": {
+        "required": ["operation", "result_action", "readback", "cleanup", "identity", "verified_target", "credential_source", "credential_digest", "skill", "tested_revision"],
+        "properties": {
+          "phase": {"const": "APPLY"},
+          "mutated": {"type": "boolean"},
+          "errors": {"maxItems": 0},
+          "records": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/milestone_close_out"}},
+          "readback": {"$ref": "#/$defs/milestone_close_out"},
+          "summary": {"properties": {"record_count": {"const": 1}, "error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "PLANNED"}}},
+      "then": {
+        "required": ["operation", "readback", "identity", "verified_target", "credential_source", "credential_digest", "skill", "tested_revision"],
+        "properties": {
+          "operation": {"const": "close-out"},
+          "phase": {"const": "LIVE_PLAN"},
+          "mutated": {"const": false},
+          "records": {"maxItems": 0},
+          "errors": {"maxItems": 0},
+          "readback": {"$ref": "#/$defs/live_plan_readback"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"const": "list"}}},
+      "then": {"properties": {"kind": {"const": "gitlab_pipeline"}, "records": {"items": {"$ref": "#/$defs/pipeline_summary"}}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"const": "trace"}}},
+      "then": {"properties": {"kind": {"const": "gitlab_job"}, "records": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/job_trace"}}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"const": "triage"}}},
+      "then": {"properties": {"kind": {"const": "gitlab_pipeline"}, "records": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/pipeline_triage"}}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "PASS"}, "operation": {"const": "audit"}}},
+      "then": {"properties": {"kind": {"const": "gitlab_merge_request"}, "records": {"items": {"$ref": "#/$defs/mr_audit"}}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "DRY_RUN"}}},
+      "then": {
+        "required": ["operation"],
+        "properties": {
+          "phase": {"const": "OFFLINE_PLAN"},
+          "mutated": {"const": false},
+          "records": {"maxItems": 0},
+          "errors": {"maxItems": 0},
+          "summary": {"properties": {"record_count": {"const": 0}, "error_count": {"const": 0}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "BLOCKED"}}},
+      "then": {
+        "properties": {
+          "errors": {"minItems": 1},
+          "summary": {"properties": {"error_count": {"minimum": 1}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation", "target_kind", "target_reference", "resource_id",
+        "project_ids", "confirmation_ready", "fields", "body_sha256",
+        "plan_digest", "one_time_sink_required"
+      ],
+      "properties": {
+        "operation": {"$ref": "#/properties/operation"},
+        "target_kind": {"enum": ["project", "group"]},
+        "target_reference": {"type": "string", "minLength": 1},
+        "resource_id": {"type": ["integer", "string", "null"], "minimum": 1, "minLength": 1},
+        "project_ids": {"type": "null"},
+        "confirmation_ready": {"type": "boolean"},
+        "fields": {"$ref": "gitlab-runner-delete.schema.json#/properties/plan/properties/fields"},
+        "body_sha256": {"$ref": "gitlab-runner-tag.schema.json#/properties/plan/properties/body_sha256"},
+        "plan_digest": {"$ref": "#/properties/plan_digest"},
+        "one_time_sink_required": {"const": false},
+        "close_out_snapshot": {"$ref": "#/$defs/close_out_snapshot"}
+      }
+    },
+    "read_readback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "target_id", "record_count", "truncated"],
+      "properties": {
+        "verified": {"const": true},
+        "target_id": {"type": "integer", "minimum": 1},
+        "record_count": {"type": "integer", "minimum": 0, "maximum": 100},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "live_plan_readback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "close_out_snapshot"],
+      "properties": {
+        "verified": {"const": true},
+        "close_out_snapshot": {"$ref": "#/$defs/close_out_snapshot"}
+      }
+    },
+    "close_out_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["milestone_id", "title", "state", "start_date", "due_date", "open_issue_count", "open_issue_iids", "open_issues_truncated", "allow_open_issues"],
+      "properties": {
+        "milestone_id": {"type": "integer", "minimum": 1},
+        "title": {"type": "string", "minLength": 1},
+        "state": {"enum": ["active", "closed"]},
+        "start_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "due_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "open_issue_count": {"type": "integer", "minimum": 0},
+        "open_issue_iids": {"type": "array", "maxItems": 100, "items": {"type": "integer", "minimum": 1}},
+        "open_issues_truncated": {"type": "boolean"},
+        "allow_open_issues": {"type": "boolean"}
+      }
+    },
+    "pipeline_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "ref", "sha", "web_url"],
+      "properties": {
+        "id": {"type": "integer", "minimum": 1},
+        "iid": {"type": ["integer", "null"], "minimum": 1},
+        "status": {"type": "string", "minLength": 1},
+        "ref": {"type": "string", "minLength": 1},
+        "sha": {"type": "string", "minLength": 1},
+        "source": {"type": ["string", "null"]},
+        "created_at": {"type": ["string", "null"]},
+        "updated_at": {"type": ["string", "null"]},
+        "web_url": {"type": ["string", "null"]}
+      }
+    },
+    "job_trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_id", "lines", "line_count", "total_lines", "byte_count", "truncated"],
+      "properties": {
+        "job_id": {"type": "integer", "minimum": 1},
+        "lines": {"type": "array", "maxItems": 500, "items": {"type": "string"}},
+        "line_count": {"type": "integer", "minimum": 0, "maximum": 500},
+        "total_lines": {"type": "integer", "minimum": 0},
+        "byte_count": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "failed_job_triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_id", "name", "stage", "status", "failure_reason", "runner_id", "runner_description", "web_url", "trace"],
+      "properties": {
+        "job_id": {"type": "integer", "minimum": 1},
+        "name": {"type": "string", "minLength": 1},
+        "stage": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "failure_reason": {"type": ["string", "null"]},
+        "runner_id": {"type": ["integer", "null"], "minimum": 1},
+        "runner_description": {"type": ["string", "null"]},
+        "web_url": {"type": ["string", "null"]},
+        "trace": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/job_trace"}]}
+      }
+    },
+    "pipeline_triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pipeline", "failed_job_count", "failed_jobs_truncated", "failed_jobs"],
+      "properties": {
+        "pipeline": {"$ref": "#/$defs/pipeline_summary"},
+        "failed_job_count": {"type": "integer", "minimum": 0},
+        "failed_jobs_truncated": {"type": "boolean"},
+        "failed_jobs": {"type": "array", "maxItems": 10, "items": {"$ref": "#/$defs/failed_job_triage"}}
+      }
+    },
+    "mr_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mr", "head_pipeline", "failed_job_ids", "discussion_count", "unresolved_discussions", "discussions_truncated", "ready_to_merge", "blockers"],
+      "properties": {
+        "mr": {"$ref": "gitlab-resource-read.schema.json#/$defs/merge_request"},
+        "head_pipeline": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/pipeline_summary"}]},
+        "failed_job_ids": {"type": "array", "maxItems": 100, "items": {"type": "integer", "minimum": 1}},
+        "discussion_count": {"type": "integer", "minimum": 0},
+        "unresolved_discussions": {"type": "integer", "minimum": 0},
+        "discussions_truncated": {"type": "boolean"},
+        "ready_to_merge": {"type": "boolean"},
+        "blockers": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "milestone_close_out": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "verified", "milestone_id", "title", "state", "start_date", "due_date", "open_issue_count", "open_issues_truncated", "allow_open_issues"],
+      "properties": {
+        "action": {"enum": ["APPLIED", "NO_OP"]},
+        "verified": {"type": "boolean"},
+        "mutated": {"type": "boolean"},
+        "reconciled": {"type": "boolean"},
+        "milestone_id": {"type": "integer", "minimum": 1},
+        "title": {"type": "string", "minLength": 1},
+        "state": {"enum": ["active", "closed"]},
+        "start_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "due_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "open_issue_count": {"type": "integer", "minimum": 0},
+        "open_issues_truncated": {"type": "boolean"},
+        "allow_open_issues": {"type": "boolean"}
+      }
+    }
+  }
+}

@@ -177,6 +177,9 @@ jobs:
             ci-skills/bin/gitlab_variable.py \
             ci-skills/lib/python/core/gitlab/resource_read_options.py \
             ci-skills/lib/python/core/gitlab/gitlab_resource_read.py \
+            ci-skills/lib/python/core/gitlab/combo_options.py \
+            ci-skills/lib/python/core/gitlab/gitlab_combos.py \
+            ci-skills/bin/gitlab_job.py \
             ci-skills/bin/gitlab_mr.py \
             ci-skills/bin/gitlab_issue.py \
             ci-skills/bin/gitlab_milestone.py \
@@ -244,6 +247,7 @@ jobs:
             ci-skills/schemas/results/gitlab-branch-protection.schema.json \
             ci-skills/schemas/results/gitlab-variable.schema.json \
             ci-skills/schemas/results/gitlab-resource-read.schema.json \
+            ci-skills/schemas/results/gitlab-combo.schema.json \
             ci-skills/schemas/results/gitlab-job-list.schema.json \
             ci-skills/schemas/results/gitlab-pipeline-watch.schema.json \
             ci-skills/schemas/results/toolbox-workflow.schema.json \
@@ -566,7 +570,7 @@ jobs:
   mutation-focused:
     name: mutation-focused
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     container:
       image: *ci_runner_image
     steps:

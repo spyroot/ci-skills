@@ -50,7 +50,7 @@ from lib.python.core.portable import write_portable_receipt
 from lib.python.core.project_binding import resolve_target as resolve_project_target
 from lib.python.core.project_binding import resolve_target_file
 from lib.python.core.report import emit, render_value
-from lib.python.core.runtime import sanitize
+from lib.python.core.runtime import redact_tree, sanitize
 from lib.python.core.target import (
     GitLabSelection,
     Target,
@@ -350,8 +350,8 @@ def _failure(
     else:
         try:
             sys.stdout.write(emit(data, mode))
-        except (RuntimeError, OSError):
-            sys.stdout.write(json.dumps(data, sort_keys=True) + "\n")
+        except (RuntimeError, OSError, TypeError, KeyError, ValueError):
+            sys.stdout.write(json.dumps(redact_tree(data), sort_keys=True) + "\n")
     return 2
 
 

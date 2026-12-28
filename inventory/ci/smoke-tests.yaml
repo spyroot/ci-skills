@@ -80,7 +80,7 @@ jobs:
     requiredTools: [bash, git, jq, mutmut, python, tar]
     artifactUnderTest: repository
     mutation: test-directory-only
-    timeoutSeconds: 3600
+    timeoutSeconds: 7200
     evidencePath: reports/smoke/mutation-focused.json
     cleanupPolicy: job-temporary-directory
     releaseBlocking: true

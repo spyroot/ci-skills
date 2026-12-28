@@ -11,6 +11,10 @@ from collections.abc import Sequence
 from typing import Optional
 
 import _bootstrap  # noqa: F401
+from lib.python.core.gitlab.gitlab_combos import (
+    execute_milestone_close_out,
+    extend_milestone_close_out_parser,
+)
 from lib.python.core.gitlab.gitlab_resource_read import (
     build_resource_parser,
     execute_resource_command,
@@ -22,7 +26,7 @@ def build_parser() -> ArgumentParser:
 
     :returns: Parser accepting milestone operation and common command options.
     """
-    return build_resource_parser("gitlab_milestone")
+    return extend_milestone_close_out_parser(build_resource_parser("gitlab_milestone"))
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -32,6 +36,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     :returns: Existing report exit code.
     """
     args = build_parser().parse_args(argv)
+    if args.action == "close-out" and not args.describe:
+        return execute_milestone_close_out(args)
     return execute_resource_command(args)
 
 
