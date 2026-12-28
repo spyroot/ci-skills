@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-27T20:20:07.530509+00:00",
+  "captured_at": "2026-12-28T00:06:11.609126+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "cdccc223af18bf1e09a29805fab5f8e0cef367ed17571c79a065ff71fa5fd623",
+  "plan_digest": "c07d6c4ff02faadfd197a1069b8185b7b4ffa074f3aacfa652174de64b955a49",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1514227587,
+        "id": 1514407783,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 92,
+        "id": 97,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-27T20:19:58.764Z",
+        "last_successful_update_at": "2026-12-28T00:06:04.594Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "fa3f2ab5d72adf90ae8adda13d414f2b5c52d657f8d62668eb1283656c69b0e3",
+    "digest": "b6fffefd33fc12e43945cf44addf5f4c984634f6cb163a1a69896c30f67be651",
     "file_count": 348,
-    "functional_digest": "c05948215ff9dd1eb8b968f4191c408b5ad78b16763d39f937421c5d0f6632a0",
+    "functional_digest": "9aae60a3e529b4180af7bd97db89a8e9ff290396a820e5e042d40cbf597fc6c6",
     "revision": {
       "source": "installer_record",
-      "value": "862382ea9ddc735d43edba698d2380e269efb05e",
+      "value": "220235e1636aa071ac17cce9e37a50e3e9de1f55",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "862382ea9ddc735d43edba698d2380e269efb05e"
+  "tested_revision": "220235e1636aa071ac17cce9e37a50e3e9de1f55"
 }
