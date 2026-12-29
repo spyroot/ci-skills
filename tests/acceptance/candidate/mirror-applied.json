@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-28T00:06:11.609126+00:00",
+  "captured_at": "2026-12-29T21:31:03.973633+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "c07d6c4ff02faadfd197a1069b8185b7b4ffa074f3aacfa652174de64b955a49",
+  "plan_digest": "07164afe8effee260bc703b26f1a529cb9c74bfed206cdc28a4f5f3fc4bb1c10",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1514407783,
+        "id": 1517233474,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 97,
+        "id": 104,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-28T00:06:04.594Z",
+        "last_successful_update_at": "2026-12-29T21:30:52.805Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "b6fffefd33fc12e43945cf44addf5f4c984634f6cb163a1a69896c30f67be651",
-    "file_count": 348,
-    "functional_digest": "9aae60a3e529b4180af7bd97db89a8e9ff290396a820e5e042d40cbf597fc6c6",
+    "digest": "283110daaf1210548b2b549c39920ee24556f1a5d2ccbb31984de0b04a123168",
+    "file_count": 351,
+    "functional_digest": "46ca2d7d857c93eb84efc995d5c559bc4a6b933fffdddb3da1a52e12a8a2aa15",
     "revision": {
       "source": "installer_record",
-      "value": "220235e1636aa071ac17cce9e37a50e3e9de1f55",
+      "value": "67c3663e787e9e6a0d408b138e216306274ed906",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "220235e1636aa071ac17cce9e37a50e3e9de1f55"
+  "tested_revision": "67c3663e787e9e6a0d408b138e216306274ed906"
 }

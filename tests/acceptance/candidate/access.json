@@ -1,6 +1,6 @@
 {
   "blocking_live_checks": [],
-  "captured_at": "2026-12-27T23:55:46.806954+00:00",
+  "captured_at": "2026-12-29T21:21:57.819006+00:00",
   "consuming_project": {
     "commit": null,
     "source": null
@@ -22,18 +22,18 @@
       "namespace": "openshift-storage",
       "osd_count": 12,
       "pod_count": 15,
-      "readback_sha256": "f5bc99855ef8874fe69ddce6c7afddf2a1bc3c77d1acc6cd9df523f0583ac72b",
+      "readback_sha256": "7eba43e586dc3cf6b09f6f33eae6c574778ae67679d1502944b563e86ace2484",
       "record_count": 15,
       "status": "PASS"
     },
     "cilium_status": {
       "access_proven": true,
       "agent_health": {
-        "passed": 7,
+        "passed": 9,
         "total": 13
       },
       "ciliumnode_count": 13,
-      "error_count": 6,
+      "error_count": 4,
       "errors": [
         {
           "reason": "timeout",
@@ -45,22 +45,14 @@
         },
         {
           "reason": "timeout",
-          "source": "cilium-dc8pf"
+          "source": "cilium-9kvdj"
         },
         {
           "reason": "timeout",
-          "source": "cilium-p4t6d"
-        },
-        {
-          "reason": "timeout",
-          "source": "cilium-tz64s"
-        },
-        {
-          "reason": "timeout",
-          "source": "cilium-zccqw"
+          "source": "cilium-crv4v"
         }
       ],
-      "readback_sha256": "f5558fdbbea184d5310d8bf7e8d3fe25ec63b023e9efefaa8dfb752e8fa70e7b",
+      "readback_sha256": "bfdba907e136c525fae8027b37669d86d9cf524c89bd73ba5ddfd64f72329de0",
       "record_count": 13,
       "status": "PARTIAL"
     },
@@ -68,8 +60,8 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "8f918ff113045741c904f0e4abea833985c86d04891e6528b3bb1d9f4361166c",
-      "record_count": 8785,
+      "readback_sha256": "ea4364a591ad10959d2b4515ab940b4214892a8b6d147aebd1474ea68c6a8962",
+      "record_count": 10131,
       "status": "PASS"
     },
     "gitlab_job": {
@@ -83,7 +75,7 @@
         "trace_line_count": 59
       },
       "job_url": "https://gitlab.dcloud.run/hott/test/-/jobs/59277",
-      "readback_sha256": "aafc168296f116266574d22b5598df97588aa21c0a4a9b3e290740c0c1f86d75",
+      "readback_sha256": "5713defb6b334d1215b19d928bb6ffbc6c3103ee79ec322097ccd98cbe1381ba",
       "record_count": 1,
       "status": "PASS"
     },
@@ -91,19 +83,19 @@
       "access_proven": true,
       "error_count": 0,
       "errors": [],
-      "readback_sha256": "2e20c241b05c7605c252e7c249c17b49eeb231984b993a78ea26e46775081dc3",
-      "record_count": 94,
+      "readback_sha256": "ff552e2d0b45f20fd05b67a62141734afdec0ac7935e3aaf305b5b7c088ff4c0",
+      "record_count": 93,
       "resource_counts": {
-        "attachments": 45,
+        "attachments": 44,
         "csidrivers": 6,
         "csinodes": 13,
         "daemonsets": 46,
         "deployments": 261,
         "nodes": 13,
-        "pods": 1084,
-        "pvcs": 86,
-        "pvs": 94,
-        "replicasets": 945,
+        "pods": 1069,
+        "pvcs": 85,
+        "pvs": 93,
+        "replicasets": 952,
         "statefulsets": 15,
         "storageclasses": 10
       },
@@ -125,12 +117,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "b6fffefd33fc12e43945cf44addf5f4c984634f6cb163a1a69896c30f67be651",
-    "file_count": 348,
-    "functional_digest": "9aae60a3e529b4180af7bd97db89a8e9ff290396a820e5e042d40cbf597fc6c6",
+    "digest": "283110daaf1210548b2b549c39920ee24556f1a5d2ccbb31984de0b04a123168",
+    "file_count": 351,
+    "functional_digest": "46ca2d7d857c93eb84efc995d5c559bc4a6b933fffdddb3da1a52e12a8a2aa15",
     "revision": {
       "source": "installer_record",
-      "value": "220235e1636aa071ac17cce9e37a50e3e9de1f55",
+      "value": "67c3663e787e9e6a0d408b138e216306274ed906",
       "verified": true
     }
   },
@@ -214,5 +206,5 @@
       "server": "https://api.ww-cai-cisco-live.dcloud.local:6443"
     }
   },
-  "tested_revision": "220235e1636aa071ac17cce9e37a50e3e9de1f55"
+  "tested_revision": "67c3663e787e9e6a0d408b138e216306274ed906"
 }
