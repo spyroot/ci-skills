@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-28T15:03:48.790623+00:00",
+  "captured_at": "2026-12-29T22:59:54.326346+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "248194878401681d854aec40d66931412dd61d97923c1cc54489cde85137aa49",
+  "plan_digest": "c932d7ee9d3381a44d1369ee1b00d89b6860cfb4ff5ba9e11540e3c5267bd4ee",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1515289735,
+        "id": 1517311039,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 101,
+        "id": 105,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-28T15:03:38.486Z",
+        "last_successful_update_at": "2026-12-29T22:59:47.453Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "0433812b6e6bc5848fe363c8d3665fffc3b766c03e80d5554c79b1322c755803",
+    "digest": "839db0e843d605a9249b33302569cf3cece3f8b58f631e0235ea0bb2f5d9a82b",
     "file_count": 352,
-    "functional_digest": "e0f82822a0c50334846aae1cc287377000e6386b95ab19a31bff67a9c5a02723",
+    "functional_digest": "467c4bdc4aa82bdf400b07f0846e74797aa641a392837e42f635746554a3deff",
     "revision": {
       "source": "installer_record",
-      "value": "601dfe226abbf46e7eb383cb7d2e802b77aac2f5",
+      "value": "b55f84f885ee1eab02d774a5f8cd87c37670caeb",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "601dfe226abbf46e7eb383cb7d2e802b77aac2f5"
+  "tested_revision": "b55f84f885ee1eab02d774a5f8cd87c37670caeb"
 }
