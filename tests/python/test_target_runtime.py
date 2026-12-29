@@ -611,6 +611,18 @@ def test_target_mutation_hardening_all_contracts(
     endpoints = import_script_module("lib.python.core.endpoints")
     paths_mod = import_script_module("lib.python.core.paths")
     skill_root = paths_mod.SKILL_ROOT
+    priv_tbl = endpoints.GITLAB_PRIVATE_TABLE
+    pub_tbl = endpoints.GITLAB_PUBLIC_TABLE
+    routing_tbl = endpoints.GITLAB_ROUTING_TABLE
+    gl_opt = endpoints.GITLAB_TARGET_OPTION
+    argv_pfx = endpoints.ROUTING_ARGV_PREFIX
+    pub_req = endpoints.GITLAB_INSTANCE_REQUIRED.format(table=pub_tbl)
+    k8s_pair_unk = endpoints.GITLAB_ROUTING_PAIRING_UNKNOWN.format(
+        routing=routing_tbl, authority="kubernetes"
+    )
+    harbor_pair_unk = endpoints.GITLAB_ROUTING_PAIRING_UNKNOWN.format(
+        routing=routing_tbl, authority="harbor"
+    )
 
     # 1. GitLabSelection.from_args and validate
     sel_pub = target_mod.GitLabSelection.from_args(
@@ -635,61 +647,48 @@ def test_target_mutation_hardening_all_contracts(
     assert str(err_unk.value) == endpoints.GITLAB_SELECTOR_UNKNOWN
 
     # 2. GitLabRouting.parse, select, route_for, instance_required, pairing_unknown
-    assert (
-        target_mod.GitLabRouting.instance_required("gitlab_public")
-        == "gitlab_public_target_required"
-    )
-    assert (
-        target_mod.GitLabRouting.pairing_unknown("harbor")
-        == "gitlab_routing_harbor_unknown"
-    )
-    default_routing = target_mod.GitLabRouting.parse(
-        {}, {"gitlab_private": "gitlab_private"}
-    )
+    assert target_mod.GitLabRouting.instance_required(pub_tbl) == pub_req
+    assert target_mod.GitLabRouting.pairing_unknown("harbor") == harbor_pair_unk
+    default_routing = target_mod.GitLabRouting.parse({}, {priv_tbl: priv_tbl})
     assert default_routing.default == endpoints.GITLAB_DEFAULT_INSTANCE
     assert (
-        default_routing.routes["gitlab_private"].selected_by
+        default_routing.routes[priv_tbl].selected_by
         == endpoints.ROUTING_SELECTED_BY_DEFAULT
     )
 
     with pytest.raises(target_mod.TargetError) as err_rt_tbl:
-        target_mod.GitLabRouting.parse(
-            {"gitlab_routing": "bad"}, {"gitlab_private": "gitlab_private"}
-        )
+        target_mod.GitLabRouting.parse({routing_tbl: "bad"}, {priv_tbl: priv_tbl})
     assert (
         str(err_rt_tbl.value)
         == f"{endpoints.GITLAB_ROUTING_TABLE} must be a TOML table"
     )
 
-    two_inst = {"gitlab_private": "gitlab_private", "gitlab_public": "gitlab.public"}
+    two_inst = {priv_tbl: priv_tbl, pub_tbl: "gitlab.public"}
     parsed_explicit = target_mod.GitLabRouting.parse(
         {
             "kubernetes": {},
             "harbor": {},
-            "gitlab_routing": {
-                "default": "gitlab_public",
-                "gitlab_private": {"kubernetes": "kubernetes", "harbor": "harbor"},
-                "gitlab_public": {},
+            routing_tbl: {
+                "default": pub_tbl,
+                priv_tbl: {"kubernetes": "kubernetes", "harbor": "harbor"},
+                pub_tbl: {},
             },
         },
         two_inst,
     )
-    assert parsed_explicit.default == "gitlab_public"
+    assert parsed_explicit.default == pub_tbl
     assert (
-        parsed_explicit.routes["gitlab_private"].selected_by
+        parsed_explicit.routes[priv_tbl].selected_by
         == endpoints.ROUTING_SELECTED_BY_DEFAULT
     )
-    assert (
-        parsed_explicit.route_for("gitlab.public")
-        == parsed_explicit.routes["gitlab_public"]
-    )
+    assert parsed_explicit.route_for("gitlab.public") == parsed_explicit.routes[pub_tbl]
     assert parsed_explicit.route_for("missing") is None
 
     parsed_implicit_default = target_mod.GitLabRouting.parse(
         {
-            "gitlab_routing": {
-                "gitlab_private": {},
-                "gitlab_public": {},
+            routing_tbl: {
+                priv_tbl: {},
+                pub_tbl: {},
             }
         },
         two_inst,
@@ -700,63 +699,61 @@ def test_target_mutation_hardening_all_contracts(
         with pytest.raises(target_mod.TargetError) as err_def:
             target_mod.GitLabRouting.parse(
                 {
-                    "gitlab_routing": {
+                    routing_tbl: {
                         "default": bad_default,
-                        "gitlab_private": {},
+                        priv_tbl: {},
                     }
                 },
-                {"gitlab_private": "gitlab_private"},
+                {priv_tbl: priv_tbl},
             )
         assert str(err_def.value) == endpoints.GITLAB_ROUTING_DEFAULT_UNKNOWN
 
     with pytest.raises(target_mod.TargetError) as err_row_unk:
         target_mod.GitLabRouting.parse(
-            {"gitlab_routing": {"gitlab_private": {}, "gitlab_public": {}}},
-            {"gitlab_private": "gitlab_private"},
+            {routing_tbl: {priv_tbl: {}, pub_tbl: {}}},
+            {priv_tbl: priv_tbl},
         )
     assert str(err_row_unk.value) == endpoints.GITLAB_ROUTING_ROW_UNKNOWN
 
     with pytest.raises(target_mod.TargetError) as err_row_miss:
         target_mod.GitLabRouting.parse(
-            {"gitlab_routing": {"gitlab_private": {}}},
+            {routing_tbl: {priv_tbl: {}}},
             two_inst,
         )
     assert str(err_row_miss.value) == endpoints.GITLAB_ROUTING_ROW_MISSING
 
     with pytest.raises(target_mod.TargetError) as err_row_bad:
         target_mod.GitLabRouting.parse(
-            {"gitlab_routing": {"gitlab_private": "bad"}},
-            {"gitlab_private": "gitlab_private"},
+            {routing_tbl: {priv_tbl: "bad"}},
+            {priv_tbl: priv_tbl},
         )
-    assert "gitlab_routing.gitlab_private" in str(err_row_bad.value)
+    assert f"{routing_tbl}.{priv_tbl}" in str(err_row_bad.value)
 
     # Pairing validation: wrong authority in data, missing from data, non-str in data
     for bad_pair_data, expected_pair_err in (
         (
             {
-                "gitlab_private": {},
-                "gitlab_routing": {"gitlab_private": {"kubernetes": "gitlab_private"}},
+                priv_tbl: {},
+                routing_tbl: {priv_tbl: {"kubernetes": priv_tbl}},
             },
-            "gitlab_routing_kubernetes_unknown",
+            k8s_pair_unk,
         ),
         (
             {
-                "gitlab_routing": {"gitlab_private": {"harbor": "harbor"}},
+                routing_tbl: {priv_tbl: {"harbor": "harbor"}},
             },
-            "gitlab_routing_harbor_unknown",
+            harbor_pair_unk,
         ),
         (
             {
                 123: {},
-                "gitlab_routing": {"gitlab_private": {"kubernetes": 123}},
+                routing_tbl: {priv_tbl: {"kubernetes": 123}},
             },
-            "gitlab_routing_kubernetes_unknown",
+            k8s_pair_unk,
         ),
     ):
         with pytest.raises(target_mod.TargetError) as err_pair:
-            target_mod.GitLabRouting.parse(
-                bad_pair_data, {"gitlab_private": "gitlab_private"}
-            )
+            target_mod.GitLabRouting.parse(bad_pair_data, {priv_tbl: priv_tbl})
         assert str(err_pair.value) == expected_pair_err
 
     # GitLabRouting.select
@@ -770,13 +767,13 @@ def test_target_mutation_hardening_all_contracts(
         parsed_implicit_default.select(
             target_mod.GitLabSelection("public", None)
         ).selected_by
-        == "argv:--gitlab=public"
+        == f"{argv_pfx}{gl_opt}=public"
     )
     with pytest.raises(target_mod.TargetError) as err_req_inst:
         default_routing.select(target_mod.GitLabSelection("public", None))
-    assert str(err_req_inst.value) == "gitlab_public_target_required"
+    assert str(err_req_inst.value) == pub_req
 
-    legacy_routing = target_mod.GitLabRouting.parse({}, {"gitlab_private": "gitlab"})
+    legacy_routing = target_mod.GitLabRouting.parse({}, {priv_tbl: "gitlab"})
     assert (
         legacy_routing.select(target_mod.GitLabSelection(None, None)).selected_by
         == endpoints.ROUTING_SELECTED_BY_LEGACY
@@ -795,10 +792,13 @@ def test_target_mutation_hardening_all_contracts(
         url="https://gl.example.test",
         host="gl.example.test",
         route=target_mod.GitLabRoute(
-            "gitlab_private", None, None, "argv:--gitlab=private"
+            priv_tbl, None, None, f"{argv_pfx}{gl_opt}=private"
         ),
     )
-    assert gl_with_route.selection_source("user:/t") == "user:/t;argv:--gitlab=private"
+    assert (
+        gl_with_route.selection_source("user:/t")
+        == f"user:/t;{argv_pfx}{gl_opt}=private"
+    )
 
     reg_a = target_mod.RegistryTarget("https://a.example.test", "a.example.test")
     reg_b = target_mod.RegistryTarget("https://b.example.test", "b.example.test")
@@ -828,7 +828,9 @@ def test_target_mutation_hardening_all_contracts(
         source_kind="user",
         target_reference="user:t.toml",
     )
-    assert populated_t.selection_source("user:/t") == "user:/t;argv:--gitlab=private"
+    assert (
+        populated_t.selection_source("user:/t") == f"user:/t;{argv_pfx}{gl_opt}=private"
+    )
     assert populated_t.selection_report() == {
         "target_file": str(tmp_path / "t.toml"),
         "target_source": "user",
@@ -979,34 +981,32 @@ def test_target_mutation_hardening_all_contracts(
 
     with pytest.raises(target_mod.TargetError) as decl_dup:
         target_mod._declared_instances(
-            {"gitlab": {"url": "https://a.b"}, "gitlab_private": {"url": "https://a.b"}}
+            {"gitlab": {"url": "https://a.b"}, priv_tbl: {"url": "https://a.b"}}
         )
     assert str(decl_dup.value) == endpoints.GITLAB_PRIVATE_DECLARED_TWICE
-    assert dict(target_mod._declared_instances({"gitlab_public": {}})) == {
-        "gitlab_public": "gitlab_public"
-    }
+    assert dict(target_mod._declared_instances({pub_tbl: {}})) == {pub_tbl: pub_tbl}
     assert dict(
         target_mod._declared_instances(
             {"gitlab": {endpoints.GITLAB_LEGACY_PUBLIC_KEY: {}}}
         )
-    ) == {"gitlab_public": f"gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"}
+    ) == {pub_tbl: f"gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"}
 
-    target_mod._reject_nested("not-dict", "gitlab_private")
+    target_mod._reject_nested("not-dict", priv_tbl)
     with pytest.raises(target_mod.TargetError) as nest_err:
-        target_mod._reject_nested({"z": {}, "a": {}}, "gitlab_private")
+        target_mod._reject_nested({"z": {}, "a": {}}, priv_tbl)
     assert str(nest_err.value) == target_mod.NESTED_TABLE_DIAGNOSTIC.format(
-        path="gitlab_private.a",
-        parent="gitlab_private",
+        path=f"{priv_tbl}.a",
+        parent=priv_tbl,
         child="a",
         advice=target_mod.GITLAB_INSTANCE_ADVICE,
     )
 
     with pytest.raises(target_mod.TargetError) as ts_nest:
-        target_mod._table_settings({"gitlab_private": {"sub": {}}}, "gitlab_private")
-    assert "gitlab_private.sub" in str(ts_nest.value)
+        target_mod._table_settings({priv_tbl: {"sub": {}}}, priv_tbl)
+    assert f"{priv_tbl}.sub" in str(ts_nest.value)
     with pytest.raises(target_mod.TargetError) as ts_unk:
-        target_mod._table_settings({"gitlab_private": {"bad": 1}}, "gitlab_private")
-    assert "gitlab_private" in str(ts_unk.value)
+        target_mod._table_settings({priv_tbl: {"bad": 1}}, priv_tbl)
+    assert priv_tbl in str(ts_unk.value)
     with pytest.raises(target_mod.TargetError) as ts_leg_bad:
         target_mod._table_settings({"gitlab": "bad"}, "gitlab")
     assert str(ts_leg_bad.value) == "gitlab must be a table"
@@ -1039,8 +1039,8 @@ def test_target_mutation_hardening_all_contracts(
             endpoints.GITLAB_LEGACY_PUBLIC_KEY: {"url": "https://gitlab.com"},
             "alt": {"url": "https://alt.example.test"},
         },
-        "gitlab_routing": {
-            "gitlab_public": {"kubernetes": "kubernetes", "harbor": "harbor"},
+        routing_tbl: {
+            pub_tbl: {"kubernetes": "kubernetes", "harbor": "harbor"},
         },
     }
     sg_tbl, sg_route = target_mod._select_gitlab(
@@ -1052,23 +1052,23 @@ def test_target_mutation_hardening_all_contracts(
         f"gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}",
         "kubernetes",
         "harbor",
-        f'argv:--gitlab-profile="{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"',
+        f'{argv_pfx}{gl_opt}-profile="{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"',
     )
     sg_tbl2, sg_route2 = target_mod._select_gitlab(
         sg_data_paired, target_mod.GitLabSelection(None, "alt")
     )
     assert sg_tbl2 == {"url": "https://alt.example.test"}
     assert sg_route2 == target_mod.GitLabRoute(
-        "gitlab.alt", None, None, 'argv:--gitlab-profile="alt"'
+        "gitlab.alt", None, None, f'{argv_pfx}{gl_opt}-profile="alt"'
     )
 
     # 6. _parse_gitlab and _load_gitlab (deprecation logging)
-    rt_priv = target_mod.GitLabRoute("gitlab_private", None, None, "default")
+    rt_priv = target_mod.GitLabRoute(priv_tbl, None, None, "default")
     with pytest.raises(target_mod.TargetError) as pg_url:
         target_mod._parse_gitlab(
             {"url": "http://bad.test"}, rt_priv, skill_root, target_directory=tmp_path
         )
-    assert "gitlab_private.url" in str(pg_url.value)
+    assert f"{priv_tbl}.url" in str(pg_url.value)
     for bad_rid in (True, "1", 0, -1):
         with pytest.raises(target_mod.TargetError) as pg_rid:
             target_mod._parse_gitlab(
@@ -1078,8 +1078,7 @@ def test_target_mutation_hardening_all_contracts(
                 target_directory=tmp_path,
             )
         assert (
-            str(pg_rid.value)
-            == "gitlab_private.runner_id must be a positive numeric ID"
+            str(pg_rid.value) == f"{priv_tbl}.runner_id must be a positive numeric ID"
         )
     with pytest.raises(target_mod.TargetError) as pg_tok:
         target_mod._parse_gitlab(
@@ -1088,7 +1087,7 @@ def test_target_mutation_hardening_all_contracts(
             skill_root,
             target_directory=tmp_path,
         )
-    assert "gitlab_private.token_file" in str(pg_tok.value)
+    assert f"{priv_tbl}.token_file" in str(pg_tok.value)
     with pytest.raises(target_mod.TargetError) as pg_proj:
         target_mod._parse_gitlab(
             {"url": "https://gl.example.test", "project": "/bad"},
@@ -1096,7 +1095,7 @@ def test_target_mutation_hardening_all_contracts(
             skill_root,
             target_directory=tmp_path,
         )
-    assert "gitlab_private.project" in str(pg_proj.value)
+    assert f"{priv_tbl}.project" in str(pg_proj.value)
     with pytest.raises(target_mod.TargetError) as pg_grp:
         target_mod._parse_gitlab(
             {"url": "https://gl.example.test", "group": "/bad"},
@@ -1104,7 +1103,7 @@ def test_target_mutation_hardening_all_contracts(
             skill_root,
             target_directory=tmp_path,
         )
-    assert "gitlab_private.group" in str(pg_grp.value)
+    assert f"{priv_tbl}.group" in str(pg_grp.value)
 
     parsed_gl = target_mod._parse_gitlab(
         {
@@ -1129,7 +1128,7 @@ def test_target_mutation_hardening_all_contracts(
     monkeypatch.setattr(target_mod, "log_event", _spy_log)
     # Modern table: no deprecation log
     target_mod._load_gitlab(
-        {"gitlab_private": {"url": "https://gl.example.test"}},
+        {priv_tbl: {"url": "https://gl.example.test"}},
         target_mod.GitLabSelection(None, None),
         skill_root,
         target_directory=tmp_path,
@@ -1163,7 +1162,7 @@ def test_target_mutation_hardening_all_contracts(
         assert kw_l["persist"] is expected_persist
         assert kw_l["details"] == {
             target_mod.GITLAB_DEPRECATION_TABLE_KEY: "gitlab.public",
-            endpoints.ROUTING_SELECTED_BY_KEY: 'argv:--gitlab-profile="public"',
+            endpoints.ROUTING_SELECTED_BY_KEY: f'{argv_pfx}{gl_opt}-profile="public"',
             target_mod.GITLAB_DEPRECATION_REPLACEMENT_KEY: target_mod.GITLAB_REPLACEMENT,
         }
 
@@ -1173,7 +1172,7 @@ def test_target_mutation_hardening_all_contracts(
     target_mod._load_gitlab(
         {
             "gitlab": {"url": "https://priv.example.test"},
-            "gitlab_public": {"url": "https://gitlab.com"},
+            pub_tbl: {"url": "https://gitlab.com"},
         },
         target_mod.GitLabSelection("public", None),
         skill_root,
@@ -1215,7 +1214,7 @@ def test_target_mutation_hardening_all_contracts(
         (
             '[gitlab]\nurl = "https://priv.example.test"\ntoken_file = "gl.tok"\n'
             '[gitlab.alt]\nurl = "https://alt.example.test"\n'
-            '[gitlab_public]\nurl = "https://gitlab.com"\ntoken_file = "gl.tok"\n'
+            f'[{pub_tbl}]\nurl = "https://gitlab.com"\ntoken_file = "gl.tok"\n'
         ),
         encoding="utf-8",
     )
@@ -1228,7 +1227,7 @@ def test_target_mutation_hardening_all_contracts(
 
     gl_bad_tok = tmp_path / "gl-bad-tok.toml"
     gl_bad_tok.write_text(
-        f'[gitlab_private]\nurl = "https://priv.example.test"\ntoken_file = "{skill_root / "x"}"\n',
+        f'[{priv_tbl}]\nurl = "https://priv.example.test"\ntoken_file = "{skill_root / "x"}"\n',
         encoding="utf-8",
     )
     with pytest.raises(target_mod.TargetError):
@@ -1567,7 +1566,7 @@ def test_target_mutation_hardening_all_contracts(
 
     assert (
         target_mod._legacy_compat(
-            {"gitlab_routing": {}}, target_mod.GitLabSelection(None, None), None
+            {routing_tbl: {}}, target_mod.GitLabSelection(None, None), None
         )
         is False
     )
@@ -1582,18 +1581,18 @@ def test_target_mutation_hardening_all_contracts(
     gl_pub_target = target_mod.GitLabTarget(
         "https://gitlab.com",
         "gitlab.com",
-        route=target_mod.GitLabRoute("gitlab_public", None, None, "default"),
+        route=target_mod.GitLabRoute(pub_tbl, None, None, "default"),
     )
     assert (
         target_mod._legacy_compat(
-            {"gitlab_public": {}}, target_mod.GitLabSelection(None, None), gl_pub_target
+            {pub_tbl: {}}, target_mod.GitLabSelection(None, None), gl_pub_target
         )
         is False
     )
 
     with pytest.raises(target_mod.TargetError) as rt_err_both:
         target_mod._routed_tables(
-            target_mod.GitLabRoute("gitlab_private", None, None, "default"),
+            target_mod.GitLabRoute(priv_tbl, None, None, "default"),
             ("kubernetes", "harbor"),
             legacy_compat=True,
         )
@@ -1603,7 +1602,7 @@ def test_target_mutation_hardening_all_contracts(
     )
     assert (
         target_mod._routed_tables(
-            target_mod.GitLabRoute("gitlab_private", None, "harbor_custom", "default"),
+            target_mod.GitLabRoute(priv_tbl, None, "harbor_custom", "default"),
             ("harbor",),
             legacy_compat=False,
         )["harbor"]
@@ -1636,9 +1635,9 @@ def test_target_mutation_hardening_all_contracts(
     routed_missing_k8s = tmp_path / "routed-miss.toml"
     routed_missing_k8s.write_text(
         (
-            '[gitlab_private]\nurl = "https://priv.example.test"\n'
+            f'[{priv_tbl}]\nurl = "https://priv.example.test"\n'
             '[kubernetes]\ncontext = "c"\nserver = "https://api.example.test"\n'
-            "[gitlab_routing]\ngitlab_private = {}\n"
+            f"[{routing_tbl}]\n{priv_tbl} = {{}}\n"
         ),
         encoding="utf-8",
     )

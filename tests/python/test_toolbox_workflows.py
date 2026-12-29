@@ -1992,7 +1992,9 @@ def test_toolbox_actions_mutation_hardening_all_contracts(
         WORKFLOWS, "report", lambda *a: rep_calls.append(a) or real_report(*a)
     )
 
-    route_obj = TARGET.GitLabRoute("gitlab_private", "kubernetes", "harbor", "default")
+    route_obj = TARGET.GitLabRoute(
+        endpoints.GITLAB_PRIVATE_TABLE, "kubernetes", "harbor", "default"
+    )
     routed_target = TARGET.Target(
         github=base_target.github,
         gitlab=TARGET.GitLabTarget(
