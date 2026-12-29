@@ -184,7 +184,7 @@ def read_chart_index(
     if len(raw) > MAX_RESPONSE_BYTES:
         raise HelmError("chart_index_too_large")
     try:
-        document = yaml.load(raw.decode("utf-8"), Loader=BuildConfigLoader)
+        document = yaml.load(raw.decode(), Loader=BuildConfigLoader)
     except (yaml.YAMLError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise HelmError("chart_index_invalid") from exc
     if not isinstance(document, Mapping):
@@ -435,7 +435,7 @@ def manager_pod_rows(
     for pod in items:
         if not isinstance(pod, Mapping):
             raise KubernetesError("pod_list_invalid")
-        metadata, status = pod.get("metadata", {}), pod.get("status", {})
+        metadata, status = pod.get("metadata"), pod.get("status", {})
         if not isinstance(metadata, Mapping) or not isinstance(status, Mapping):
             raise KubernetesError("pod_list_invalid")
         if metadata.get("deletionTimestamp"):
@@ -452,7 +452,7 @@ def manager_pod_rows(
         for container in statuses:
             if not isinstance(container, Mapping):
                 raise KubernetesError("pod_list_invalid")
-            state = container.get("state", {})
+            state = container.get("state")
             running = isinstance(state, Mapping) and isinstance(
                 state.get("running"), Mapping
             )
@@ -588,7 +588,7 @@ class RunnerTokenSecret:
                 "-",
                 "-o",
                 _SECRET_OUTPUT,
-                input_data=json.dumps(document).encode("utf-8"),
+                input_data=json.dumps(document).encode(),
             )
         if result.returncode:
             raise KubernetesError("runner_token_secret_write_unconfirmed")
@@ -858,7 +858,7 @@ class DeployKubernetesManagerChart(
         )
         values["fullnameOverride"] = runner.name
         first_release = HelmRelease(release_name, namespace, 1, _DEPLOYED)
-        inventory: tuple[RenderedResource, ...] = ()
+        inventory: tuple[RenderedResource, ...]
 
         def _recheck(manifest: str) -> None:
             if token.read() != token_uid:

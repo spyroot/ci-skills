@@ -204,21 +204,51 @@ def test_runner_mode_and_arc_option_parsers() -> None:
     assert OPTIONS.parse_arc_capacity(None, None) == (0, 1)
     assert OPTIONS.parse_arc_capacity(1, 3) == (1, 3)
     assert OPTIONS.parse_arc_capacity(2, 2) == (2, 2)
-    with pytest.raises(ValueError, match=OPTIONS.ARC_CAPACITY_INVALID):
-        OPTIONS.parse_arc_capacity(-1, 1)
-    with pytest.raises(ValueError, match=OPTIONS.ARC_CAPACITY_INVALID):
-        OPTIONS.parse_arc_capacity(0, 0)
-    with pytest.raises(ValueError, match=OPTIONS.ARC_CAPACITY_INVALID):
-        OPTIONS.parse_arc_capacity(3, 2)
-    with pytest.raises(ValueError, match=OPTIONS.ARC_CAPACITY_INVALID):
-        OPTIONS.parse_arc_capacity(True, 1)
+    for bad_min, bad_max in (
+        (-1, 1),
+        (0, 0),
+        (3, 2),
+        (True, 1),
+        (False, 1),
+        (0, True),
+        (0, False),
+        ("not-int", 1),
+        (0, "not-int"),
+    ):
+        with pytest.raises(ValueError, match=f"^{OPTIONS.ARC_CAPACITY_INVALID}$"):
+            OPTIONS.parse_arc_capacity(bad_min, bad_max)
 
     assert OPTIONS.parse_arc_chart_version(None) is None
     assert OPTIONS.parse_arc_chart_version(" 0.15.1 ") == "0.15.1"
-    with pytest.raises(ValueError, match="arc_chart_version_invalid"):
-        OPTIONS.parse_arc_chart_version(" ")
-    with pytest.raises(ValueError, match="arc_chart_version_invalid"):
-        OPTIONS.parse_arc_chart_version("../bad")
+    assert OPTIONS.parse_arc_chart_version("X0.15.1+build-1") == "X0.15.1+build-1"
+    for bad_ver in (" ", "../bad", ".0.15.1", "-0.15.1", "+0.15.1", "0..1", "0.15/1"):
+        with pytest.raises(ValueError, match=f"^{OPTIONS.ARC_CHART_VERSION_INVALID}$"):
+            OPTIONS.parse_arc_chart_version(bad_ver)
+
+    assert OPTIONS.parse_arc_controller_release(" a-1b ") == "a-1b"
+    assert OPTIONS.parse_arc_controller_release("a-b") == "a-b"
+    assert OPTIONS.parse_arc_controller_release("0-9") == "0-9"
+    for bad_rel in (
+        "",
+        "   ",
+        "-abc",
+        "abc-",
+        "Abc",
+        "a_b",
+        "a.b",
+        "a\u00e9",
+        "a" * 54,
+    ):
+        with pytest.raises(
+            ValueError, match=f"^{OPTIONS.ARC_CONTROLLER_RELEASE_INVALID}$"
+        ):
+            OPTIONS.parse_arc_controller_release(bad_rel)
+
+    identity_mod = import_script_module("lib.python.core.runner_identity")
+    exact_limit = identity_mod.ResolvedName(
+        "a" * OPTIONS.RUNNER_NAME_LIMIT, identity_mod.NameSource.EXPLICIT
+    )
+    assert OPTIONS.kubernetes_runner_name(exact_limit) == exact_limit
 
 
 def test_target_parses_github_arc_token_file_and_rejects_unknown_keys(
@@ -1890,6 +1920,12 @@ def test_arc_cleanup_secret_rollback_and_delete_controller_barriers(
     st_unowned.failed = True
     assert deploy_unowned.cleanup() == {}
 
+    deploy_never_ran = ARC.DeployArcScaleSet(action)
+    st_never = _state(k8s, controller=controller)
+    deploy_never_ran.bind(st_never)
+    st_never.failed = True
+    assert deploy_never_ran.cleanup() == {}
+
     # 2. Failed run after _apply_secrets + install_fresh deletes BOTH Secrets & waits for Pods.
     k8s2 = _FakeK8S()
     fake_chart = HELM.VerifiedChart(tmp_path / "ss.tgz", "e" * 64)
@@ -2149,3 +2185,937 @@ def test_helm_pull_oci_and_upgrade_existing_negative_paths(
     )
     with pytest.raises(HELM.HelmError, match="helm_upgrade_unverified"):
         client.upgrade_existing("rel", "ns", chart, {}, expected_revision=1, timeout=10)
+
+
+def test_arc_mutation_hardening_all_contracts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exercise every exact contract, forwarding argument, and return payload in ``core.github.arc``."""
+    action = _arc_action(tmp_path)
+
+    # _controller_owned requires all three labels simultaneously.
+    assert (
+        ARC._controller_owned(
+            {
+                "metadata": {
+                    "labels": {
+                        ARC.ARC_MANAGED_BY_LABEL: RESOURCES.MANAGER_VALUE,
+                        RESOURCES.OPERATION_LABEL: "other",
+                        ARC.RUN_ID_LABEL: OWNERSHIP_ID,
+                    }
+                }
+            },
+            OWNERSHIP_ID,
+        )
+        is False
+    )
+    assert (
+        ARC._controller_owned(
+            {
+                "metadata": {
+                    "labels": {
+                        ARC.ARC_MANAGED_BY_LABEL: "other",
+                        RESOURCES.OPERATION_LABEL: OWNERSHIP_ID,
+                        ARC.RUN_ID_LABEL: OWNERSHIP_ID,
+                    }
+                }
+            },
+            OWNERSHIP_ID,
+        )
+        is False
+    )
+
+    # arc_scale_set_values strips only trailing '/', never trailing 'X'.
+    vals_x = ARC.arc_scale_set_values(
+        github_host="github.com",
+        repository="owner/repo",
+        scale_set_name="ss-1",
+        token_secret_name="tok-sec",
+        registry_secret_name="reg-sec",
+        image="reg/img:v1",
+        source_root="/opt/runnerX/",
+        min_runners=0,
+        max_runners=2,
+        controller_namespace="ctrl-ns",
+        controller_service_account="ctrl-sa",
+        ownership_id=OWNERSHIP_ID,
+    )
+    assert vals_x["template"]["spec"]["containers"][0]["command"] == [
+        "/opt/runnerX/run.sh"
+    ]
+
+    # _controller_deployments and _scale_set_pods pass exact -o json argv and handle missing items key.
+    json_argvs: list[tuple[str, ...]] = []
+
+    class _JsonSpyK8S(_FakeK8S):
+        def json(self, *args: str) -> Any:
+            json_argvs.append(args)
+            return {}
+
+    spy_k8s = _JsonSpyK8S()
+    assert ARC._controller_deployments(spy_k8s, "ctrl-ns", "ctrl-rel") == ()
+    assert json_argvs[-1] == (
+        "get",
+        "deployments",
+        "-n",
+        "ctrl-ns",
+        "-l",
+        f"{ARC.ARC_HELM_INSTANCE_LABEL}=ctrl-rel",
+        "-o",
+        "json",
+    )
+    assert ARC._scale_set_pods(spy_k8s, "run-ns", "ss-1") == ()
+    assert json_argvs[-1] == (
+        "get",
+        "pods",
+        "-n",
+        "run-ns",
+        "-l",
+        f"{ARC.ARC_LISTENER_LABEL}=ss-1",
+        "-o",
+        "json",
+    )
+
+    # _verify_rendered_absent skips CRD via continue (not break) and still checks later objects.
+    k8s_crd = _FakeK8S()
+    k8s_crd.put(
+        "deployment.v1.apps",
+        "existing-dep",
+        "ctrl-ns",
+        {"metadata": {"name": "existing-dep"}},
+    )
+    manifest_crd_then_dep = (
+        "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: x.example.com\n---\n"
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: existing-dep\n"
+    )
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match="helm_resource_already_exists"
+    ):
+        ARC._verify_rendered_absent(
+            k8s_crd, "ctrl-ns", manifest_crd_then_dep, ARC._ARC_CONTROLLER_TYPES
+        )
+
+    # _wait_scale_set_absent and _wait_pods_absent exact sleep clamp and == deadline boundary.
+    clock = [0.0]
+    sleeps: list[float] = []
+    monkeypatch.setattr(ARC.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ARC.time,
+        "sleep",
+        lambda secs: (sleeps.append(float(secs)), clock.__setitem__(0, 1.0)),
+    )
+    k8s_wait = _FakeK8S()
+    k8s_wait.put(
+        ARC.ARC_SCALE_SET_RESOURCE, "ss-1", "run-ns", {"metadata": {"name": "ss-1"}}
+    )
+    # First call at t=0.0 sets deadline=1.0, advance to 0.8 before sleep calculation via custom clock sequence.
+    clock_seq = iter([0.0, 0.8, 0.8, 1.0])
+    monkeypatch.setattr(ARC.time, "monotonic", lambda: next(clock_seq))
+    with pytest.raises(KUBERNETES.KubernetesError) as ss_wait_err:
+        ARC._wait_scale_set_absent(k8s_wait, "run-ns", "ss-1", 1)
+    assert str(ss_wait_err.value) == ARC.ARC_SCALE_SET_STILL_PRESENT
+    assert sleeps == [pytest.approx(0.2)]
+
+    sleeps.clear()
+    k8s_wait.pod_polls = [
+        [{"metadata": {"name": "p1"}}],
+        [{"metadata": {"name": "p1"}}],
+    ]
+    clock_seq_p = iter([0.0, 0.8, 0.8, 1.0])
+    monkeypatch.setattr(ARC.time, "monotonic", lambda: next(clock_seq_p))
+    with pytest.raises(KUBERNETES.KubernetesError) as pod_wait_err:
+        ARC._wait_pods_absent(k8s_wait, "run-ns", "ss-1", 1)
+    assert str(pod_wait_err.value) == ARC.ARC_PODS_STILL_PRESENT
+    assert sleeps == [pytest.approx(0.2)]
+    monkeypatch.undo()
+
+    # observe_arc_controller: exact status args, absent fields, present with empty deployments and storage=None.
+    k8s_obs = _FakeK8S()
+    status_calls: list[tuple[Any, Any, Any]] = []
+    fake_helm = SimpleNamespace(
+        status=lambda rel, ns, timeout=None: (
+            status_calls.append((rel, ns, timeout)) or None
+        )
+    )
+    absent_obs = ARC.observe_arc_controller(k8s_obs, action, helm=fake_helm)  # type: ignore[arg-type]
+    assert status_calls == [
+        (action.controller_release, action.controller_namespace, action.timeout)
+    ]
+    assert absent_obs == ARC.ArcControllerObservation(
+        namespace=action.controller_namespace,
+        release=action.controller_release,
+        present=False,
+        owned=False,
+        borrowed=False,
+        chart_version="0.15.1",
+        revision=None,
+        service_account=ARC._default_controller_sa(action.controller_release),
+        storage_uid=None,
+    )
+
+    present_rel = HELM.HelmRelease(
+        name=action.controller_release,
+        namespace=action.controller_namespace,
+        revision=4,
+        status="deployed",
+        chart=f"{ARC.ARC_CONTROLLER_CHART}-0.15.1",
+    )
+    storage_calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        ARC,
+        "read_helm_storage",
+        lambda k, r: storage_calls.append((k, r)) or None,
+    )
+    fake_helm_present = SimpleNamespace(status=lambda _r, _n, timeout=None: present_rel)
+    present_obs = ARC.observe_arc_controller(k8s_obs, action, helm=fake_helm_present)  # type: ignore[arg-type]
+    assert storage_calls == [(k8s_obs, present_rel)]
+    assert present_obs == ARC.ArcControllerObservation(
+        namespace=action.controller_namespace,
+        release=action.controller_release,
+        present=True,
+        owned=False,
+        borrowed=True,
+        chart_version="0.15.1",
+        revision=4,
+        service_account=ARC._default_controller_sa(action.controller_release),
+        storage_uid=None,
+    )
+
+    # ObserveArcController.run: exact lowercase "namespace" read and full result dict.
+    read_kinds: list[tuple[str, str, str]] = []
+    orig_read = k8s_obs.read
+
+    def _spy_read(kind: str, name: str, namespace: str) -> Any:
+        read_kinds.append((kind, name, namespace))
+        return orig_read(kind, name, namespace)
+
+    monkeypatch.setattr(k8s_obs, "read", _spy_read)
+    k8s_obs.put(
+        "namespace", "explicit-ctrl-ns", "", {"metadata": {"name": "explicit-ctrl-ns"}}
+    )
+    explicit_action = replace(
+        action,
+        controller_namespace="explicit-ctrl-ns",
+        controller_namespace_explicit=True,
+    )
+    monkeypatch.setattr(ARC, "observe_arc_controller", lambda _k, _a: absent_obs)
+    obs_cb = ARC.ObserveArcController(explicit_action)
+    obs_cb.bind(_state(k8s_obs))
+    assert obs_cb.run() == {
+        "verified": True,
+        "action": STATUS.VERIFIED,
+        "namespace": absent_obs.namespace,
+        "release": absent_obs.release,
+        "present": False,
+        "ownership": ARC.ArcControllerOwnership.PLANNED_OWNED.value,
+        "chart_version": "0.15.1",
+        "service_account": absent_obs.service_account,
+    }
+    assert read_kinds == [("namespace", "explicit-ctrl-ns", "")]
+    monkeypatch.undo()
+
+    # DeployArcController: __init__, present owned NO_OP, missing deployment, fresh install, unverified checks, cleanup.
+    k8s_ctrl = _FakeK8S()
+    deploy_ctrl = ARC.DeployArcController(action)
+    assert deploy_ctrl._installed_release is None
+
+    # Present owned controller when state.arc_controller is None -> observes, verifies rollout, returns exact dict.
+    owned_present = ARC.ArcControllerObservation(
+        namespace="ctrl-ns",
+        release="ctrl-rel",
+        present=True,
+        owned=True,
+        borrowed=False,
+        chart_version="0.15.1",
+        revision=2,
+        service_account="ctrl-sa",
+        storage_uid="st-uid-1",
+    )
+    obs_args: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(
+        ARC,
+        "observe_arc_controller",
+        lambda k, a, helm=None: obs_args.append((k, a, helm)) or owned_present,
+    )
+    st_ctrl = _state(k8s_ctrl)
+    deploy_ctrl.bind(st_ctrl)
+    with pytest.raises(KUBERNETES.KubernetesError) as dep_miss:
+        deploy_ctrl.run()
+    assert str(dep_miss.value) == ARC.ARC_CONTROLLER_DEPLOYMENT_MISSING
+    assert obs_args == [(k8s_ctrl, action, None)]
+    assert st_ctrl.arc_controller == owned_present
+
+    ctrl_dep_key = ("ctrl-ns", f"{ARC.ARC_HELM_INSTANCE_LABEL}=ctrl-rel")
+    k8s_ctrl.deployments[ctrl_dep_key] = [
+        {
+            "metadata": {
+                "name": "arc-ctrl-dep",
+                "uid": "dep-uid-1",
+                "labels": _owned_labels(),
+            }
+        }
+    ]
+    rollout_calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        k8s_ctrl, "wait_rollout", lambda k, n, ns: rollout_calls.append((k, n, ns))
+    )
+    st_ctrl2 = _state(k8s_ctrl)
+    deploy_ctrl2 = ARC.DeployArcController(action)
+    deploy_ctrl2.bind(st_ctrl2)
+    assert deploy_ctrl2.run() == {
+        "verified": True,
+        "action": STATUS.NO_OP,
+        "ownership": ARC.ArcControllerOwnership.OWNED.value,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+        "chart_version": "0.15.1",
+        "revision": 2,
+        "service_account": "ctrl-sa",
+        "storage_uid": "st-uid-1",
+    }
+    assert rollout_calls == [("deployment", "arc-ctrl-dep", "ctrl-ns")]
+
+    # Fresh controller install path: exact pull_oci_chart args, verify_absent invoked, post-install checks.
+    from contextlib import contextmanager
+
+    pull_calls: list[tuple[Any, Any, Any, Any]] = []
+    fake_chart_obj = SimpleNamespace(path=tmp_path / "c.tgz", sha256="a" * 64)
+
+    @contextmanager
+    def _spy_pull(reg: Any, chart: Any, ver: Any, *, timeout: Any = None) -> Any:
+        pull_calls.append((reg, chart, ver, timeout))
+        yield fake_chart_obj
+
+    monkeypatch.setattr(ARC, "pull_oci_chart", _spy_pull)
+    install_calls: list[dict[str, Any]] = []
+    ctrl_installed_rel = HELM.HelmRelease(
+        "ctrl-rel", "ctrl-ns", 1, "deployed", "gha-runner-scale-set-controller-0.15.1"
+    )
+
+    def _spy_install_fresh(
+        self_c: Any,
+        rel: Any,
+        ns: Any,
+        chart: Any,
+        values: Any,
+        *,
+        verify_absent: Any,
+        timeout: Any = None,
+        server_dry_run: Any = True,
+    ) -> Any:
+        install_calls.append(
+            {
+                "client": self_c,
+                "rel": rel,
+                "ns": ns,
+                "chart": chart,
+                "values": values,
+                "verify_absent": verify_absent,
+                "timeout": timeout,
+                "server_dry_run": server_dry_run,
+            }
+        )
+        # Prove verify_absent actually calls _verify_rendered_absent (not lambda m: None).
+        k8s_ctrl.put(
+            "deployment.v1.apps",
+            "preexisting-ctrl",
+            "ctrl-ns",
+            {"metadata": {"name": "preexisting-ctrl"}},
+        )
+        with pytest.raises(
+            KUBERNETES.KubernetesError, match="helm_resource_already_exists"
+        ):
+            verify_absent(
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: preexisting-ctrl\n"
+            )
+        k8s_ctrl.objects.pop(
+            ("deployment.v1.apps", "preexisting-ctrl", "ctrl-ns"), None
+        )
+        return ctrl_installed_rel
+
+    monkeypatch.setattr(ARC.HelmClient, "install_fresh", _spy_install_fresh)
+    absent_ctrl = ARC.ArcControllerObservation(
+        namespace="ctrl-ns",
+        release="ctrl-rel",
+        present=False,
+        owned=False,
+        borrowed=False,
+        chart_version="0.15.1",
+        revision=None,
+        service_account="ctrl-sa",
+        storage_uid=None,
+    )
+    # Post-install deployments missing -> exact ARC_CONTROLLER_DEPLOYMENT_MISSING.
+    k8s_ctrl.deployments[ctrl_dep_key] = []
+    deploy_missing_dep = ARC.DeployArcController(action)
+    deploy_missing_dep.bind(_state(k8s_ctrl, controller=absent_ctrl))
+    with pytest.raises(KUBERNETES.KubernetesError) as miss_post:
+        deploy_missing_dep.run()
+    assert str(miss_post.value) == ARC.ARC_CONTROLLER_DEPLOYMENT_MISSING
+
+    # Post-install unverified permutations (not present, not owned, no storage_uid).
+    ctrl_dep_key = ("ctrl-ns", f"{ARC.ARC_HELM_INSTANCE_LABEL}=ctrl-rel")
+    k8s_ctrl.deployments[ctrl_dep_key] = [
+        {
+            "metadata": {
+                "name": "arc-ctrl-dep",
+                "uid": "dep-uid-1",
+                "labels": _owned_labels(),
+            }
+        }
+    ]
+    for bad_refreshed in (
+        replace(owned_present, present=False),
+        replace(owned_present, owned=False),
+        replace(owned_present, storage_uid=None),
+    ):
+        monkeypatch.setattr(
+            ARC, "observe_arc_controller", lambda _k, _a, helm=None, r=bad_refreshed: r
+        )
+        cb_bad = ARC.DeployArcController(action)
+        cb_bad.bind(_state(k8s_ctrl, controller=absent_ctrl))
+        with pytest.raises(KUBERNETES.KubernetesError) as unv_err:
+            cb_bad.run()
+        assert str(unv_err.value) == ARC.ARC_CONTROLLER_UNVERIFIED
+
+    # Full fresh controller install success + exact return payload + cleanup (True and False).
+    obs_args.clear()
+    rollout_calls.clear()
+    pull_calls.clear()
+    install_calls.clear()
+    monkeypatch.setattr(
+        ARC,
+        "observe_arc_controller",
+        lambda k, a, helm=None: obs_args.append((k, a, helm)) or owned_present,
+    )
+    cb_fresh = ARC.DeployArcController(action)
+    st_fresh = _state(k8s_ctrl, controller=absent_ctrl)
+    cb_fresh.bind(st_fresh)
+    res_fresh = cb_fresh.run()
+    assert pull_calls == [
+        (ARC.ARC_CHART_REGISTRY, ARC.ARC_CONTROLLER_CHART, "0.15.1", action.timeout)
+    ]
+    assert install_calls[-1]["chart"] is fake_chart_obj
+    assert install_calls[-1]["timeout"] == action.timeout
+    assert rollout_calls == [("deployment", "arc-ctrl-dep", "ctrl-ns")]
+    assert obs_args[-1][2] is install_calls[-1]["client"]
+    assert res_fresh == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "ownership": ARC.ArcControllerOwnership.OWNED.value,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+        "chart_version": "0.15.1",
+        "revision": 1,
+        "service_account": "ctrl-sa",
+        "storage_uid": "st-uid-1",
+        "deployment_uid": "dep-uid-1",
+    }
+
+    uninstall_calls: list[tuple[Any, Any, Any]] = []
+    uninstall_returns = [False, True]
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "uninstall",
+        lambda _s, rel, ns, timeout=None: (
+            uninstall_calls.append((rel, ns, timeout)) or uninstall_returns.pop(0)
+        ),
+    )
+    st_fresh.failed = True
+    assert cb_fresh.cleanup() == {
+        "action": STATUS.NO_OP,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+    }
+    assert cb_fresh._installed_release is None
+    assert uninstall_calls[-1] == ("ctrl-rel", "ctrl-ns", action.timeout)
+    cb_fresh._installed_release = ("ctrl-rel", "ctrl-ns")
+    assert cb_fresh.cleanup() == {
+        "action": STATUS.APPLIED,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+    }
+    monkeypatch.undo()
+
+    # DeployArcScaleSet: __init__, _apply_secrets, _verify_scale_set_readback, run (NO_OP/APPLIED/upgrade/fresh), cleanup.
+    k8s_ss = _FakeK8S()
+    ss_cb = ARC.DeployArcScaleSet(action)
+    assert ss_cb._resources is None
+    st_ss = _state(k8s_ss, controller=owned_present)
+    ss_cb.bind(st_ss)
+
+    # _apply_secrets checks exact registry_secret labels and Opaque token secret document.
+    rs_sec = RESOURCES.ResourceSet(k8s_ss, action.namespace, action.ownership_id)
+    reg_name, tok_name = ss_cb._apply_secrets(rs_sec, "tok-secret-val")
+    assert reg_name == action.scale_set_name + ARC.REGISTRY_SECRET_SUFFIX
+    assert tok_name == action.scale_set_name + ARC.ARC_TOKEN_SECRET_SUFFIX
+    reg_doc = k8s_ss.read("secret", reg_name, action.namespace)
+    tok_doc = k8s_ss.read("secret", tok_name, action.namespace)
+    assert (
+        reg_doc["metadata"]["labels"][RESOURCES.OPERATION_LABEL] == action.ownership_id
+    )
+    assert reg_doc["metadata"]["labels"][ARC.RUN_ID_LABEL] == action.ownership_id
+    assert tok_doc["apiVersion"] == ARC.POD_API
+    assert tok_doc["type"] == "Opaque"
+    assert (
+        tok_doc["metadata"]["labels"][RESOURCES.OPERATION_LABEL] == action.ownership_id
+    )
+    assert tok_doc["metadata"]["labels"][ARC.RUN_ID_LABEL] == action.ownership_id
+
+    # _verify_scale_set_readback boundaries: valid min/max/containers so only uid or url fails.
+    valid_tail = {
+        "minRunners": action.min_runners,
+        "maxRunners": action.max_runners,
+        "template": {
+            "spec": {"containers": [{"name": ARC.RUNNER_CONTAINER, "image": "img:1"}]}
+        },
+    }
+    for bad_obj, exp_url, exp_img in (
+        (
+            {
+                "metadata": {},
+                "spec": {
+                    "githubConfigUrl": "https://github.com/owner/repo",
+                    **valid_tail,
+                },
+            },
+            "https://github.com/owner/repo",
+            "img:1",
+        ),
+        ({"metadata": {"uid": "u1"}, "spec": dict(valid_tail)}, "None", "img:1"),
+        ({"metadata": {"uid": "u1"}, "spec": dict(valid_tail)}, "XXXX", "img:1"),
+        (
+            {
+                "metadata": {"uid": "u1"},
+                "spec": {
+                    "githubConfigUrl": "https://github.com/owner/repo",
+                    "minRunners": action.min_runners,
+                    "maxRunners": action.max_runners,
+                    "template": {
+                        "spec": {"containers": [{"name": ARC.RUNNER_CONTAINER}]}
+                    },
+                },
+            },
+            "https://github.com/owner/repo",
+            "None",
+        ),
+        (
+            {
+                "metadata": {"uid": "u1"},
+                "spec": {
+                    "githubConfigUrl": "https://github.com/owner/repo",
+                    "minRunners": action.min_runners,
+                    "maxRunners": action.max_runners,
+                    "template": {
+                        "spec": {"containers": [{"name": ARC.RUNNER_CONTAINER}]}
+                    },
+                },
+            },
+            "https://github.com/owner/repo",
+            "XXXX",
+        ),
+    ):
+        with pytest.raises(KUBERNETES.KubernetesError) as rb_err:
+            ss_cb._verify_scale_set_readback(
+                bad_obj, expected_url=exp_url, expected_image=exp_img
+            )
+        assert str(rb_err.value) == ARC.ARC_SCALE_SET_READBACK_MISMATCH
+
+    # DeployArcScaleSet.run: fresh install, existing matching (secrets changed -> APPLIED, unchanged -> NO_OP), upgrade, borrowed controller.
+    expected_runner_image = f"harbor.example.test/toolbox/runner@sha256:{'a' * 64}"
+    ss_obj_valid = {
+        "metadata": {"name": action.scale_set_name, "uid": "ss-uid-1"},
+        "spec": {
+            "githubConfigUrl": "https://github.com/owner/repo",
+            "minRunners": action.min_runners,
+            "maxRunners": action.max_runners,
+            "template": {
+                "metadata": {"labels": _owned_labels()},
+                "spec": {
+                    "containers": [
+                        {"name": ARC.RUNNER_CONTAINER, "image": expected_runner_image}
+                    ]
+                },
+            },
+        },
+    }
+    k8s_ss.put(
+        ARC.ARC_SCALE_SET_RESOURCE,
+        action.scale_set_name,
+        action.namespace,
+        ss_obj_valid,
+    )
+    ss_rel_1 = HELM.HelmRelease(
+        action.scale_set_name,
+        action.namespace,
+        1,
+        "deployed",
+        f"{ARC.ARC_SCALE_SET_CHART}-0.15.1",
+    )
+    ss_rel_2 = HELM.HelmRelease(
+        action.scale_set_name,
+        action.namespace,
+        2,
+        "deployed",
+        f"{ARC.ARC_SCALE_SET_CHART}-0.15.1",
+    )
+    ss_status_calls: list[tuple[Any, Any, Any]] = []
+    ss_status_ret: list[Any] = [None, ss_rel_1, ss_rel_1, ss_rel_1]
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "status",
+        lambda _s, r, n, timeout=None: (
+            ss_status_calls.append((r, n, timeout)) or ss_status_ret.pop(0)
+        ),
+    )
+    ss_pull_calls: list[tuple[Any, Any, Any, Any]] = []
+
+    @contextmanager
+    def _spy_ss_pull(reg: Any, chart: Any, ver: Any, *, timeout: Any = None) -> Any:
+        ss_pull_calls.append((reg, chart, ver, timeout))
+        yield fake_chart_obj
+
+    monkeypatch.setattr(ARC, "pull_oci_chart", _spy_ss_pull)
+    ss_storage_calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        ARC,
+        "read_helm_storage",
+        lambda k, r: (
+            ss_storage_calls.append((k, r)) or SimpleNamespace(uid="ss-st-uid")
+        ),
+    )
+    ss_install_calls: list[dict[str, Any]] = []
+
+    def _spy_ss_install(
+        _s: Any,
+        rel: Any,
+        ns: Any,
+        chart: Any,
+        values: Any,
+        *,
+        verify_absent: Any,
+        timeout: Any = None,
+        server_dry_run: Any = True,
+    ) -> Any:
+        ss_install_calls.append({"chart": chart, "values": values, "timeout": timeout})
+        k8s_ss.put(
+            "serviceaccount",
+            "preexisting-sa",
+            action.namespace,
+            {"metadata": {"name": "preexisting-sa"}},
+        )
+        with pytest.raises(
+            KUBERNETES.KubernetesError, match="helm_resource_already_exists"
+        ):
+            verify_absent(
+                "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: preexisting-sa\n"
+            )
+        k8s_ss.objects.pop(("serviceaccount", "preexisting-sa", action.namespace), None)
+        return ss_rel_1
+
+    monkeypatch.setattr(ARC.HelmClient, "install_fresh", _spy_ss_install)
+    ss_values_match_calls: list[tuple[Any, Any, Any]] = []
+    ss_values_match_ret = [True, True, False]
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "values_match",
+        lambda _s, rel, vals, timeout=None: (
+            ss_values_match_calls.append((rel, vals, timeout))
+            or ss_values_match_ret.pop(0)
+        ),
+    )
+    ss_upgrade_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "upgrade_existing",
+        lambda _s, r, n, ch, vals, *, expected_revision, timeout=None: (
+            ss_upgrade_calls.append(
+                {"chart": ch, "timeout": timeout, "rev": expected_revision}
+            )
+            or ss_rel_2
+        ),
+    )
+
+    # 1) Fresh install
+    k8s_ss.objects.pop(("secret", reg_name, action.namespace), None)
+    k8s_ss.objects.pop(("secret", tok_name, action.namespace), None)
+    st_fresh_ss = _state(k8s_ss, controller=owned_present)
+    cb_ss_fresh = ARC.DeployArcScaleSet(action)
+    cb_ss_fresh.bind(st_fresh_ss)
+    res_ss_fresh = cb_ss_fresh.run()
+    assert ss_status_calls[-1] == (
+        action.scale_set_name,
+        action.namespace,
+        action.timeout,
+    )
+    assert ss_pull_calls[-1] == (
+        ARC.ARC_CHART_REGISTRY,
+        ARC.ARC_SCALE_SET_CHART,
+        "0.15.1",
+        action.timeout,
+    )
+    assert ss_install_calls[-1]["chart"] is fake_chart_obj
+    assert ss_install_calls[-1]["timeout"] == action.timeout
+    assert ss_install_calls[-1]["values"]["runnerScaleSetName"] == action.scale_set_name
+    assert ss_install_calls[-1]["values"]["githubConfigSecret"] == tok_name
+    assert ss_install_calls[-1]["values"]["template"]["spec"]["imagePullSecrets"] == [
+        {"name": reg_name}
+    ]
+    assert ss_install_calls[-1]["values"]["controllerServiceAccount"] == {
+        "namespace": "ctrl-ns",
+        "name": "ctrl-sa",
+    }
+    assert ss_storage_calls[-1] == (k8s_ss, ss_rel_1)
+    assert res_ss_fresh == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "runner_mode": ARC.RUNNER_MODE_EPHEMERAL,
+        "namespace": action.namespace,
+        "scale_set_name": action.scale_set_name,
+        "scale_set_uid": "ss-uid-1",
+        "github_config_url": "https://github.com/owner/repo",
+        "chart_version": "0.15.1",
+        "revision": 1,
+        "storage_uid": "ss-st-uid",
+        "min_runners": action.min_runners,
+        "max_runners": action.max_runners,
+        "image": expected_runner_image,
+        "controller_namespace": "ctrl-ns",
+        "controller_release": "ctrl-rel",
+        "controller_ownership": ARC.ArcControllerOwnership.OWNED.value,
+        "secret_types": [ARC.PULL_SECRET_TYPE, "Opaque"],
+    }
+    assert st_fresh_ss.deployment_result == res_ss_fresh
+
+    # 2) Existing matching values, secrets unchanged -> NO_OP, borrowed controller -> controller_ownership=borrowed.
+    borrowed_ctrl = replace(owned_present, owned=False, borrowed=True)
+    cb_ss_noop = ARC.DeployArcScaleSet(action)
+    cb_ss_noop.bind(_state(k8s_ss, controller=borrowed_ctrl))
+    res_ss_noop = cb_ss_noop.run()
+    assert res_ss_noop["action"] == STATUS.NO_OP
+    assert (
+        res_ss_noop["controller_ownership"] == ARC.ArcControllerOwnership.BORROWED.value
+    )
+    assert ss_values_match_calls[-1][0] is ss_rel_1
+    assert ss_values_match_calls[-1][2] == action.timeout
+
+    # 3) Existing matching values, secrets changed -> APPLIED (not NO_OP!).
+    k8s_ss.objects.pop(("secret", tok_name, action.namespace), None)
+    cb_ss_sec = ARC.DeployArcScaleSet(action)
+    cb_ss_sec.bind(_state(k8s_ss, controller=owned_present))
+    assert cb_ss_sec.run()["action"] == STATUS.APPLIED
+
+    # 4) Existing non-matching values -> upgrade_existing receives exact chart + timeout.
+    ss_pull_calls.clear()
+    cb_ss_upg = ARC.DeployArcScaleSet(action)
+    cb_ss_upg.bind(_state(k8s_ss, controller=owned_present))
+    assert cb_ss_upg.run()["revision"] == 2
+    assert ss_pull_calls[-1] == (
+        ARC.ARC_CHART_REGISTRY,
+        ARC.ARC_SCALE_SET_CHART,
+        "0.15.1",
+        action.timeout,
+    )
+    assert ss_upgrade_calls[-1] == {
+        "chart": fake_chart_obj,
+        "timeout": action.timeout,
+        "rev": 1,
+    }
+
+    # DeployArcScaleSet.cleanup all combinations (created only, evidence APPLIED only, evidence NO_OP only, release + waits).
+    wait_ss_calls: list[tuple[Any, Any, Any, Any]] = []
+    wait_pod_calls: list[tuple[Any, Any, Any, Any]] = []
+    monkeypatch.setattr(
+        ARC,
+        "_wait_scale_set_absent",
+        lambda k, ns, n, t: wait_ss_calls.append((k, ns, n, t)),
+    )
+    monkeypatch.setattr(
+        ARC,
+        "_wait_pods_absent",
+        lambda k, ns, n, t: wait_pod_calls.append((k, ns, n, t)),
+    )
+    cl_uninstall: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "uninstall",
+        lambda _s, r, n, timeout=None: cl_uninstall.append((r, n, timeout)) or False,
+    )
+
+    def _cleanup_case(
+        created: list[Any], evidence: list[dict[str, str]], installed: Any
+    ) -> dict[str, Any]:
+        rec_called: list[bool] = []
+        cb_c = ARC.DeployArcScaleSet(action)
+        st_c = _state(k8s_ss)
+        st_c.failed = True
+        cb_c.bind(st_c)
+        cb_c._installed_release = installed
+        cb_c._resources = SimpleNamespace(
+            created=created, evidence=evidence, recover=lambda: rec_called.append(True)
+        )  # type: ignore[assignment]
+        out = cb_c.cleanup()
+        assert cb_c._installed_release is None
+        return {"out": out, "recovered": bool(rec_called)}
+
+    c_noop = _cleanup_case([], [{"action": STATUS.NO_OP}], None)
+    assert c_noop == {"out": {}, "recovered": False}
+    c_created = _cleanup_case(
+        [("Secret", "s1")], [], (action.scale_set_name, action.namespace)
+    )
+    assert c_created == {
+        "out": {
+            "action": STATUS.APPLIED,
+            "namespace": action.namespace,
+            "scale_set_name": action.scale_set_name,
+            "release_removed": False,
+        },
+        "recovered": True,
+    }
+    assert cl_uninstall[-1] == (action.scale_set_name, action.namespace, action.timeout)
+    assert wait_pod_calls[-1] == (
+        k8s_ss,
+        action.namespace,
+        action.scale_set_name,
+        action.timeout,
+    )
+    c_ev = _cleanup_case([], [{"action": STATUS.APPLIED}], None)
+    assert c_ev["recovered"] is True
+    assert c_ev["out"]["release_removed"] is False
+
+    # DeleteArcScaleSet.run: exact args, single-secret removal, release-only removal, exact dict.
+    del_status_calls: list[tuple[Any, Any, Any]] = []
+    del_status_seq = [None, ss_rel_1]
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "status",
+        lambda _s, r, n, timeout=None: (
+            del_status_calls.append((r, n, timeout)) or del_status_seq.pop(0)
+        ),
+    )
+    del_uninst_calls: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "uninstall",
+        lambda _s, r, n, timeout=None: del_uninst_calls.append((r, n, timeout)) or True,
+    )
+    # Case 1: only token secret exists (release absent, registry absent) -> APPLIED, secrets_removed=True.
+    k8s_ss.objects.pop(("secret", reg_name, action.namespace), None)
+    k8s_ss.put(
+        "secret",
+        tok_name,
+        action.namespace,
+        {"metadata": {"name": tok_name, "labels": _owned_labels()}},
+    )
+    wait_ss_calls.clear()
+    wait_pod_calls.clear()
+    del_ss1 = ARC.DeleteArcScaleSet(action)
+    del_ss1.bind(_state(k8s_ss))
+    assert del_ss1.run() == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "runner_mode": ARC.RUNNER_MODE_EPHEMERAL,
+        "namespace": action.namespace,
+        "scale_set_name": action.scale_set_name,
+        "release_removed": False,
+        "secrets_removed": True,
+    }
+    assert del_status_calls[-1] == (
+        action.scale_set_name,
+        action.namespace,
+        action.timeout,
+    )
+    assert wait_ss_calls[-1] == (
+        k8s_ss,
+        action.namespace,
+        action.scale_set_name,
+        action.timeout,
+    )
+    assert wait_pod_calls[-1] == (
+        k8s_ss,
+        action.namespace,
+        action.scale_set_name,
+        action.timeout,
+    )
+
+    # Case 2: only release exists (no secrets) -> APPLIED, release_removed=True, secrets_removed=False.
+    del_ss2 = ARC.DeleteArcScaleSet(action)
+    del_ss2.bind(_state(k8s_ss))
+    assert del_ss2.run() == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "runner_mode": ARC.RUNNER_MODE_EPHEMERAL,
+        "namespace": action.namespace,
+        "scale_set_name": action.scale_set_name,
+        "release_removed": True,
+        "secrets_removed": False,
+    }
+    assert del_uninst_calls[-1] == (
+        action.scale_set_name,
+        action.namespace,
+        action.timeout,
+    )
+
+    # DeleteArcController.run: helm=client forwarded, exact dicts for absent, borrowed, owned (APPLIED and NO_OP).
+    ctrl_del_obs_calls: list[Any] = []
+    ctrl_del_seq = [absent_ctrl, borrowed_ctrl, owned_present, owned_present]
+    monkeypatch.setattr(
+        ARC,
+        "observe_arc_controller",
+        lambda _k, _a, helm=None: (
+            ctrl_del_obs_calls.append(helm) or ctrl_del_seq.pop(0)
+        ),
+    )
+    ctrl_uninst_calls: list[tuple[Any, Any, Any]] = []
+    ctrl_uninst_ret = [True, False]
+    monkeypatch.setattr(
+        ARC.HelmClient,
+        "uninstall",
+        lambda _s, r, n, timeout=None: (
+            ctrl_uninst_calls.append((r, n, timeout)) or ctrl_uninst_ret.pop(0)
+        ),
+    )
+    monkeypatch.setattr(ARC, "_scale_set_pods", lambda *_a: [])
+
+    dc1 = ARC.DeleteArcController(action)
+    dc1.bind(_state(k8s_ss))
+    assert dc1.run() == {
+        "verified": True,
+        "action": STATUS.NO_OP,
+        "ownership": ARC.ArcControllerOwnership.ABSENT.value,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+        "preserved": False,
+    }
+    assert isinstance(ctrl_del_obs_calls[-1], ARC.HelmClient)
+
+    dc2 = ARC.DeleteArcController(action)
+    dc2.bind(_state(k8s_ss))
+    assert dc2.run() == {
+        "verified": True,
+        "action": STATUS.NO_OP,
+        "ownership": ARC.ArcControllerOwnership.BORROWED.value,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+        "chart_version": "0.15.1",
+        "preserved": True,
+    }
+
+    k8s_ss.objects.pop(
+        (ARC.ARC_SCALE_SET_RESOURCE, action.scale_set_name, action.namespace), None
+    )
+    dc3 = ARC.DeleteArcController(action)
+    dc3.bind(_state(k8s_ss))
+    assert dc3.run() == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "ownership": ARC.ArcControllerOwnership.OWNED.value,
+        "namespace": "ctrl-ns",
+        "release": "ctrl-rel",
+        "preserved": False,
+    }
+    assert ctrl_uninst_calls[-1] == ("ctrl-rel", "ctrl-ns", action.timeout)
+
+    dc4 = ARC.DeleteArcController(action)
+    dc4.bind(_state(k8s_ss))
+    assert dc4.run()["action"] == STATUS.NO_OP

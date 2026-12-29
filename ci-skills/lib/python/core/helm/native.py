@@ -114,7 +114,7 @@ def _public_archive_name(url: str) -> str:
         port = parsed.port
     except ValueError:
         raise HelmError("helm_chart_url_invalid") from None
-    name = parsed.path.rsplit("/", 1)[-1]
+    name = parsed.path.rpartition("/")[2]
     if (
         parsed.scheme != "https"
         or not parsed.hostname
@@ -314,7 +314,7 @@ class HelmClient:
     def _deadline(self, timeout: float | None) -> float:
         limit = self._kubernetes.timeout
         if timeout is not None:
-            if not math.isfinite(timeout) or timeout <= 0:
+            if not math.isfinite(timeout):
                 raise HelmError("helm_timeout_invalid")
             limit = min(limit, timeout)
         if not math.isfinite(limit) or limit <= 0:
@@ -482,7 +482,7 @@ class HelmClient:
     @staticmethod
     def _encode_values(values: JSONObject) -> bytes:
         try:
-            return json.dumps(values, allow_nan=False).encode("utf-8")
+            return json.dumps(values, allow_nan=False).encode()
         except (TypeError, ValueError) as exc:
             raise HelmError("helm_values_invalid") from exc
 

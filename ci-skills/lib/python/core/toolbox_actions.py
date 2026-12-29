@@ -304,10 +304,10 @@ class WorkflowAction(SkillAction):
         ownership_id = None
         if args.kind == "harbor_push":
             return
-        namespace = getattr(args, "namespace", "") or (
+        namespace = getattr(args, "namespace", None) or (
             self.spec.namespace if self.spec else ""
         )
-        name = getattr(args, "name", "") or (self.spec.app if self.spec else "")
+        name = getattr(args, "name", None) or (self.spec.app if self.spec else "")
         if args.kind == "create_selfhosted_runner":
             self.repository_identity = resolve_repository(
                 self.target.github.repository if self.target.github else None
@@ -337,7 +337,7 @@ class WorkflowAction(SkillAction):
             name = self.resolved_runner_name.value
         if not namespace or not name:
             raise ValueError("namespace_and_name_required")
-        source_root = getattr(args, "runner_root", "") or ""
+        source_root = getattr(args, "runner_root", None) or ""
         labels = (
             runner_tags(
                 tuple(getattr(args, "label", [])),
@@ -437,7 +437,7 @@ class WorkflowAction(SkillAction):
         self._validate()
         args = self.args
         self.context.args = args
-        selected_spec = getattr(args, "spec", "")
+        selected_spec = getattr(args, "spec", None)
         if selected_spec:
             self.spec = ToolboxSpec.from_path(Path(selected_spec).expanduser())
         if args.action in ("create", "update") and self.spec is None:
@@ -635,12 +635,11 @@ class WorkflowAction(SkillAction):
         self,
         factory: Callable[[], WorkflowExecutor[DeliveryState]],
         output: MutableMapping[str, JSONValue],
-    ) -> bool:
+    ) -> None:
         """Prepare and run the workflow selected by the caller's known mode.
 
         :param factory: Constructs the already ordered callback collection after preparation.
         :param output: Report whose status and target identity this method updates.
-        :returns: Whether a live executor was created rather than an offline plan.
         :raises ValueError: If inputs or operation-specific verification are invalid.
         :raises OSError: If configured files or native commands cannot be accessed.
         :raises APIError: If registry or GitHub operations fail.
@@ -655,11 +654,10 @@ class WorkflowAction(SkillAction):
         if self.args.dry_run:
             self.digest = self.fingerprint()
             output["status"] = DRY_RUN
-            return False
+            return
         executor = factory()
         executor.run()
         output["status"] = PASS if self.args.apply else PLANNED
-        return True
 
     def execute(self, factory: Callable[[], WorkflowExecutor[DeliveryState]]) -> int:
         """Run the declared workflow and emit its existing versioned report envelope.
@@ -677,11 +675,10 @@ class WorkflowAction(SkillAction):
             return emit_result(describe(COMMAND_BY_KIND[args.kind]), args)
         output = report(args.kind, "", {}, [], [])
         errors: MutableSequence[JSONObject] = []
-        executed = False
         if args.log_level == "debug" and args.log_file:
             output["trace_artifact"] = str(args.log_file)
         try:
-            executed = self._execute(factory, output)
+            self._execute(factory, output)
         except (
             ValueError,
             OSError,
@@ -722,7 +719,7 @@ class WorkflowAction(SkillAction):
         if routing is not None:
             output[ROUTING_RESULT_KEY] = routing.as_dict()
             output["schema_version"] = ROUTED_RESULT_SCHEMA_VERSION
-        if executed or self.context.results:
+        if output["status"] in (PASS, PLANNED) or self.context.results:
             output["cleanup"] = {
                 "status": BLOCKED if self.context.cleanup_failures else PASS,
                 "failures": copy_json(self.context.cleanup_failures),
@@ -773,12 +770,12 @@ class ConfirmWorkflow(HarborCallback[WorkflowAction]):
         if workflow.spec is not None and workflow.resolved_base is None:
             digest = self.state.harbor.inspect(workflow.spec.base_image)
             workflow.resolved_base = image_at_digest(workflow.spec.base_image, digest)
-        source = getattr(workflow.args, "source_image", "")
+        source = getattr(workflow.args, "source_image", None)
         if source:
             digest = self.state.harbor.inspect(source)
             workflow.resolved_source = image_at_digest(source, digest)
             self.state.source_image = workflow.resolved_source
-        image = getattr(workflow.args, "image", "")
+        image = getattr(workflow.args, "image", None)
         if image:
             self.state.published_image = published_image(image)
         workflow.prepare_build_candidate(self.state)
@@ -996,12 +993,12 @@ class DeleteToolbox(RegistryToolboxCallback):
         }
         if current is not None and resources.owns(current):
             annotations = build_annotations(current)
-            image = annotations.get(IMAGE_ANNOTATION, "")
+            image = annotations.get(IMAGE_ANNOTATION)
             prefix = (
                 f"{self.state.harbor.target.host}/{self.state.harbor.target.project}/"
                 f"{spec.image_repository}:"
             )
-            if image.startswith(prefix):
+            if image and image.startswith(prefix):
                 reference = image[len(prefix) :]
                 digest = annotations.get(DIGEST_ANNOTATION)
                 if (

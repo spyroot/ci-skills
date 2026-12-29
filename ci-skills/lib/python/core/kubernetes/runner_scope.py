@@ -33,7 +33,6 @@ from lib.python.core.kubernetes.resources import (
 from lib.python.core.runner_identity import NameSource, ResolvedName
 from lib.python.core.runner_options import RUNNER_MODE_EPHEMERAL, kubernetes_runner_name
 from lib.python.core.runner_scope import (
-    NOT_REQUIRED,
     PENDING,
     ScopeObservation,
     ScopeOwnership,
@@ -145,7 +144,6 @@ def observe_namespace(
             else ScopeOwnership.BORROWED,
             state=ScopeState.PRESENT,
             retention=ScopeRetention.RETAINED if owned else ScopeRetention.PRESERVED,
-            cleanup_status=NOT_REQUIRED,
         )
     state.runner_scopes[key] = result
     return result
@@ -454,7 +452,7 @@ class DeleteGitHubNamespace(K8SCallback["WorkflowAction"]):
         key = scope_key(ScopePurpose.RUNNER, workflow.runner.namespace)
         before = self.state.runner_scopes[key]
         current = self.kubernetes.read(NAMESPACE_KIND, before.namespace, "")
-        changed = False
+        action_status = NO_OP
         if current is not None:
             uid = KubernetesObject(current).metadata.required_text(UID_FIELD)
             if before.uid != uid:
@@ -463,9 +461,10 @@ class DeleteGitHubNamespace(K8SCallback["WorkflowAction"]):
                 resources = ResourceSet(self.kubernetes, "", workflow.runner.operation)
                 if not resources.owns(current):
                     raise KubernetesError("runner_namespace_ownership_mismatch")
-                changed = resources.delete(
+                if resources.delete(
                     NAMESPACE_KIND, before.namespace, expected_uid=before.uid
-                )
+                ):
+                    action_status = APPLIED
         elif before.ownership == ScopeOwnership.BORROWED:
             raise KubernetesError("borrowed_namespace_preservation_failed")
         after = observe_namespace(
@@ -488,6 +487,6 @@ class DeleteGitHubNamespace(K8SCallback["WorkflowAction"]):
             )
         return {
             "verified": True,
-            "action": APPLIED if changed else NO_OP,
+            "action": action_status,
             "namespace": before.namespace,
         }

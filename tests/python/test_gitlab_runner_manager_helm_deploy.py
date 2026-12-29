@@ -16,7 +16,7 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Final, Optional
+from typing import Final, Optional, Self
 
 import pytest
 import yaml
@@ -1838,3 +1838,1076 @@ def test_workflow_composes_kubernetes_executor_paths(
         absent = replace(action.context, found_scopes=())
         assert type(deferred[0].factory(present)) is RUN_SCOPE.RemoveScope
         assert type(deferred[0].factory(absent)) is ABSTRACT_CALLBACK.LocalCallback
+
+
+def test_helm_deploy_mutation_hardening_all_contracts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise every exact boundary, error reason, and forwarded argument in ``helm_deploy``."""
+    import math
+    from urllib.error import URLError
+
+    # 1. read_instance_version
+    bad_gl = SimpleNamespace(
+        api=SimpleNamespace(get_json=lambda _s, _p: ["not-mapping"]),
+        session=object(),
+    )
+    with pytest.raises(CALLBACKS.ActionError) as v_err:
+        HELM_DEPLOY.read_instance_version(bad_gl)  # type: ignore[arg-type]
+    assert str(v_err.value) == "gitlab_version_readback_invalid"
+    empty_gl = SimpleNamespace(
+        api=SimpleNamespace(get_json=lambda _s, _p: {"version": ""}),
+        session=object(),
+    )
+    with pytest.raises(CALLBACKS.ActionError) as v_err2:
+        HELM_DEPLOY.read_instance_version(empty_gl)  # type: ignore[arg-type]
+    assert str(v_err2.value) == "gitlab_version_readback_invalid"
+
+    # 2. read_chart_index
+    for bad_repo in (
+        "http://charts.example.test",
+        "https:///no-host",
+        "https://user@charts.example.test",
+        "https://:pass@charts.example.test",
+        "https://charts.example.test?q=1",
+        "https://charts.example.test#frag",
+        "https://[::1",
+    ):
+        with pytest.raises(HELM_NATIVE.HelmError) as r_err:
+            HELM_DEPLOY.read_chart_index(bad_repo, timeout=5.0)
+        assert str(r_err.value) == "chart_repository_invalid"
+
+    for bad_t in (0, -1, math.nan, math.inf):
+        with pytest.raises(HELM_NATIVE.HelmError) as t_err:
+            HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=bad_t)
+        assert str(t_err.value) == "chart_index_timeout_invalid"
+
+    open_calls: list[tuple[str, float]] = []
+    read_sizes: list[int] = []
+    open_payloads: list[object] = []
+
+    class _FakeResp:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self, n: int = -1) -> bytes:
+            read_sizes.append(n)
+            return self._data[:n] if n >= 0 else self._data
+
+    class _FakeOpener:
+        def open(self, req: object, *, timeout: float) -> _FakeResp:
+            open_calls.append((req.full_url, timeout))  # type: ignore[attr-defined]
+            nxt = open_payloads.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return _FakeResp(nxt)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(HELM_DEPLOY, "build_opener", lambda: _FakeOpener())
+    valid_index = yaml.safe_dump(
+        {"entries": {HELM_DEPLOY.CHART_NAME: [{"version": "0.82.0"}]}}
+    ).encode("utf-8")
+    open_payloads.append(valid_index)
+    assert HELM_DEPLOY.read_chart_index(
+        "https://charts.example.test/subX/", timeout=0.5
+    ) == ({"version": "0.82.0"},)
+    assert open_calls[-1] == ("https://charts.example.test/subX/index.yaml", 0.5)
+    assert read_sizes[-1] == HELM_DEPLOY.MAX_RESPONSE_BYTES + 1
+
+    open_payloads.append(URLError("down"))
+    with pytest.raises(HELM_NATIVE.HelmError) as u_err:
+        HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=1.0)
+    assert str(u_err.value) == "chart_index_unavailable"
+
+    monkeypatch.setattr(HELM_DEPLOY, "MAX_RESPONSE_BYTES", len(valid_index))
+    open_payloads.append(valid_index)
+    assert (
+        len(HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=1.0))
+        == 1
+    )
+    open_payloads.append(valid_index + b" ")
+    with pytest.raises(HELM_NATIVE.HelmError) as big_err:
+        HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=1.0)
+    assert str(big_err.value) == "chart_index_too_large"
+    monkeypatch.setattr(HELM_DEPLOY, "MAX_RESPONSE_BYTES", 1024 * 1024)
+
+    for bad_yaml in (b"\xff", b": [unclosed", b"- list\n"):
+        open_payloads.append(bad_yaml)
+        with pytest.raises(HELM_NATIVE.HelmError) as y_err:
+            HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=1.0)
+        assert str(y_err.value) == "chart_index_invalid"
+
+    for bad_entries in (
+        b"entries: []\n",
+        b"entries: {}\n",
+        b"entries:\n  gitlab-runner: not-a-list\n",
+        b"entries:\n  gitlab-runner:\n    - version: '1'\n    - bad-item\n",
+    ):
+        open_payloads.append(bad_entries)
+        with pytest.raises(HELM_NATIVE.HelmError) as e_err:
+            HELM_DEPLOY.read_chart_index("https://charts.example.test", timeout=1.0)
+        assert str(e_err.value) == "chart_index_entries_invalid"
+
+    # 3. resolve_runner_chart forwards repository and timeout
+    idx_calls: list[tuple[str, float]] = []
+    monkeypatch.setattr(HELM_DEPLOY, "read_instance_version", lambda _g: GITLAB_VERSION)
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "read_chart_index",
+        lambda repo, *, timeout: idx_calls.append((repo, timeout)) or INDEX_ENTRIES,
+    )
+    resolved_direct = HELM_DEPLOY.resolve_runner_chart(
+        object(),
+        requested=None,
+        timeout=12.0,
+        repository="https://charts.gitlab.io",  # type: ignore[arg-type]
+    )
+    assert idx_calls == [("https://charts.gitlab.io", 12.0)]
+    assert resolved_direct.selection.chart_version == CHART_VERSION
+    monkeypatch.undo()
+
+    # 4. runner_chart_inventory: 5 docs with duplicate kind (len==5, unique kinds==4)
+    dup_kind_manifest = (
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d1\n---\n"
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c1\n---\n"
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c2\n---\n"
+        "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: r1\n---\n"
+        "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: rb1\n"
+    )
+    with pytest.raises(HELM_NATIVE.HelmError) as inv_err:
+        HELM_DEPLOY.runner_chart_inventory(dup_kind_manifest, NAMESPACE)
+    assert str(inv_err.value) == "runner_chart_inventory_mismatch"
+
+    # 5. verify_runner_chart_absent
+    cluster = HelmCluster()
+    with pytest.raises(KUBERNETES.KubernetesError) as abs_empty:
+        HELM_DEPLOY.verify_runner_chart_absent(cluster, ())
+    assert str(abs_empty.value) == "runner_chart_inventory_missing"
+    res_item = HELM_DEPLOY.RenderedResource("v1", "ConfigMap", "cm-1", NAMESPACE)
+    cluster.objects[("configmap", NAMESPACE, "cm-1")] = {"metadata": {"name": "cm-1"}}
+    with pytest.raises(KUBERNETES.KubernetesError) as abs_col:
+        HELM_DEPLOY.verify_runner_chart_absent(cluster, (res_item,))
+    assert str(abs_col.value) == "runner_chart_resource_collision"
+
+    # 6. observe_runner_chart_resources
+    with pytest.raises(KUBERNETES.KubernetesError) as obs_empty:
+        HELM_DEPLOY.observe_runner_chart_resources(cluster, "rel", NAMESPACE, ())
+    assert str(obs_empty.value) == "runner_chart_inventory_missing"
+
+    cluster.objects.clear()
+    with pytest.raises(KUBERNETES.KubernetesError) as obs_abs:
+        HELM_DEPLOY.observe_runner_chart_resources(
+            cluster, "rel", NAMESPACE, (res_item,)
+        )
+    assert str(obs_abs.value) == "runner_chart_resource_absent"
+
+    def _valid_chart_doc(
+        *,
+        kind: str = "ConfigMap",
+        api_version: str = "v1",
+        name: str = "cm-1",
+        ns: str | None = NAMESPACE,
+        deletion: str | None = None,
+        manager: str = "Helm",
+        rel: str = "rel",
+        rel_ns: str = NAMESPACE,
+    ) -> dict[str, object]:
+        meta: dict[str, object] = {
+            "name": name,
+            "uid": "uid-cm-1",
+            "labels": {HELM_DEPLOY._HELM_MANAGER: manager},
+            "annotations": {
+                HELM_DEPLOY._HELM_RELEASE_NAME: rel,
+                HELM_DEPLOY._HELM_RELEASE_NAMESPACE: rel_ns,
+            },
+        }
+        if ns is not None:
+            meta["namespace"] = ns
+        if deletion is not None:
+            meta["deletionTimestamp"] = deletion
+        return {"apiVersion": api_version, "kind": kind, "metadata": meta}
+
+    # Valid with empty namespace (tests `or ""` vs `or "XXXX"`).
+    empty_ns_item = HELM_DEPLOY.RenderedResource("v1", "ConfigMap", "cm-1", "")
+    cluster.objects[("configmap", "", "cm-1")] = _valid_chart_doc(ns=None, rel_ns="")
+    observed_ok = HELM_DEPLOY.observe_runner_chart_resources(
+        cluster, "rel", "", (empty_ns_item,)
+    )
+    assert observed_ok == (
+        HELM_DEPLOY.ObservedRunnerChartResource(empty_ns_item, "uid-cm-1"),
+    )
+
+    # Every single owner mismatch condition independently.
+    for bad_doc in (
+        _valid_chart_doc(kind="ServiceAccount"),
+        _valid_chart_doc(api_version="apps/v1"),
+        _valid_chart_doc(name="wrong-name"),
+        _valid_chart_doc(ns="wrong-ns"),
+        _valid_chart_doc(deletion="2026-01-01T00:00:00Z"),
+        _valid_chart_doc(manager="Other"),
+        _valid_chart_doc(rel="other-rel"),
+        _valid_chart_doc(rel_ns="other-ns"),
+    ):
+        cluster.objects[("configmap", NAMESPACE, "cm-1")] = bad_doc
+        with pytest.raises(KUBERNETES.KubernetesError) as own_err:
+            HELM_DEPLOY.observe_runner_chart_resources(
+                cluster, "rel", NAMESPACE, (res_item,)
+            )
+        assert str(own_err.value) == "runner_chart_resource_owner_mismatch"
+
+    cluster.objects[("configmap", NAMESPACE, "cm-1")] = {"metadata": "not-a-dict"}
+    with pytest.raises(KUBERNETES.KubernetesError) as inv_res_err:
+        HELM_DEPLOY.observe_runner_chart_resources(
+            cluster, "rel", NAMESPACE, (res_item,)
+        )
+    assert str(inv_res_err.value) == "runner_chart_resource_invalid"
+
+    # 7. runner_deployment_helm_owned
+    def _dep_doc(
+        *,
+        ns: str | None = NAMESPACE,
+        deletion: str | None = None,
+        manager: str = "Helm",
+        rel: str = "rel",
+        rel_ns: str = NAMESPACE,
+    ) -> dict[str, object]:
+        return _valid_chart_doc(
+            kind="Deployment",
+            api_version="apps/v1",
+            name=rel,
+            ns=ns,
+            deletion=deletion,
+            manager=manager,
+            rel=rel,
+            rel_ns=rel_ns,
+        )
+
+    assert (
+        HELM_DEPLOY.runner_deployment_helm_owned(
+            _dep_doc(ns=None, rel_ns=""), "rel", ""
+        )
+        is True
+    )
+    for bad_dep in (
+        _dep_doc(deletion="2026-01-01T00:00:00Z"),
+        _dep_doc(manager="Other"),
+        _dep_doc(rel="other"),
+        _dep_doc(rel_ns="other"),
+    ):
+        assert (
+            HELM_DEPLOY.runner_deployment_helm_owned(bad_dep, "rel", NAMESPACE) is False
+        )
+    with pytest.raises(KUBERNETES.KubernetesError) as dep_meta_err:
+        HELM_DEPLOY.runner_deployment_helm_owned(
+            {
+                "kind": "Deployment",
+                "metadata": {"name": "rel", "namespace": NAMESPACE, "labels": "bad"},
+            },
+            "rel",
+            NAMESPACE,
+        )
+    assert str(dep_meta_err.value) == "runner_deployment_metadata_invalid"
+
+    # 8. runner_deployment_pod_selector
+    selector_with_prefix = (
+        "- list-doc\n---\n"
+        "kind: Deployment\n"
+        "spec:\n"
+        "  template:\n"
+        "    metadata:\n"
+        "      labels:\n"
+        "        app: mgr\n"
+        "        release: r1\n"
+    )
+    assert (
+        HELM_DEPLOY.runner_deployment_pod_selector(selector_with_prefix, NAMESPACE)
+        == "app=mgr,release=r1"
+    )
+    for missing_labels_yaml in (
+        "kind: Deployment\nspec: bad\n",
+        "kind: Deployment\nspec:\n  template: bad\n",
+        "kind: Deployment\nspec:\n  template:\n    metadata: bad\n",
+        "kind: Deployment\nspec:\n  template:\n    metadata:\n      labels: []\n",
+        "kind: Deployment\nspec:\n  template:\n    metadata:\n      labels: {}\n",
+    ):
+        with pytest.raises(HELM_NATIVE.HelmError) as pl_err:
+            HELM_DEPLOY.runner_deployment_pod_selector(missing_labels_yaml, NAMESPACE)
+        assert str(pl_err.value) == "runner_deployment_pod_labels_missing"
+
+    for invalid_labels_yaml in (
+        "kind: Deployment\nspec:\n  template:\n    metadata:\n      labels:\n        1: ok\n",
+        "kind: Deployment\nspec:\n  template:\n    metadata:\n      labels:\n        app: 1\n",
+    ):
+        with pytest.raises(HELM_NATIVE.HelmError) as pli_err:
+            HELM_DEPLOY.runner_deployment_pod_selector(invalid_labels_yaml, NAMESPACE)
+        assert str(pli_err.value) == "runner_deployment_pod_labels_invalid"
+
+    with pytest.raises(HELM_NATIVE.HelmError) as ren_inv:
+        HELM_DEPLOY.runner_deployment_pod_selector(": [bad", NAMESPACE)
+    assert str(ren_inv.value) == "runner_deployment_render_invalid"
+    with pytest.raises(HELM_NATIVE.HelmError) as ren_miss:
+        HELM_DEPLOY.runner_deployment_pod_selector("kind: ConfigMap\n", NAMESPACE)
+    assert str(ren_miss.value) == "runner_deployment_render_missing"
+
+    # 9. manager_pod_rows
+    for bad_pod_list in (
+        "not-mapping",
+        {"items": "not-list"},
+        {"items": ["not-mapping"]},
+        {"items": [{"metadata": "bad", "status": {}}]},
+        {"items": [{"metadata": {}, "status": "bad"}]},
+        {"items": [{"metadata": {}, "status": {}}]},
+        {
+            "items": [
+                {
+                    "metadata": {"uid": 1, "name": "p"},
+                    "status": {"containerStatuses": []},
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "metadata": {"uid": "u", "name": 1},
+                    "status": {"containerStatuses": []},
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "metadata": {"uid": "u", "name": "p"},
+                    "status": {"containerStatuses": "bad"},
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "metadata": {"uid": "u", "name": "p"},
+                    "status": {"containerStatuses": ["bad"]},
+                }
+            ]
+        },
+    ):
+        with pytest.raises(KUBERNETES.KubernetesError) as pl_bad:
+            HELM_DEPLOY.manager_pod_rows(
+                bad_pod_list, MANAGER_IMAGE, MANAGER_REPOSITORY
+            )  # type: ignore[arg-type]
+        assert str(pl_bad.value) == "pod_list_invalid"
+
+    # Terminating pod before healthy pod is skipped via continue (not break).
+    good_pod = {
+        "metadata": {"name": "pod-ok", "uid": "uid-ok"},
+        "status": {
+            "containerStatuses": [
+                {
+                    "image": MANAGER_IMAGE,
+                    "imageID": f"{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+                    "state": {"running": {"startedAt": "2026-01-01T00:00:00Z"}},
+                }
+            ]
+        },
+    }
+    terminating_pod = {
+        "metadata": {
+            "name": "pod-del",
+            "uid": "uid-del",
+            "deletionTimestamp": "2026-01-01T00:00:00Z",
+        },
+        "status": {
+            "containerStatuses": [
+                {
+                    "image": MANAGER_IMAGE,
+                    "imageID": f"{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+                    "state": {"running": {"startedAt": "2026-01-01T00:00:00Z"}},
+                }
+            ]
+        },
+    }
+    no_status_pod = {"metadata": {"name": "pod-no-status", "uid": "uid-no-status"}}
+    assert HELM_DEPLOY.manager_pod_rows(
+        {"items": [terminating_pod, no_status_pod, good_pod]},
+        MANAGER_IMAGE,
+        MANAGER_REPOSITORY,
+    ) == [
+        {
+            "name": "pod-ok",
+            "uid": "uid-ok",
+            "image_id": f"{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+        }
+    ]
+
+    # Missing containerStatuses, non-running state, missing state, double @sha256: -> manager_pod_readback_missing.
+    for empty_rows_doc in (
+        {"items": [{"metadata": {"name": "p", "uid": "u"}, "status": {}}]},
+        {
+            "items": [
+                {
+                    "metadata": {"name": "p", "uid": "u"},
+                    "status": {"containerStatuses": [{"image": MANAGER_IMAGE}]},
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "metadata": {"name": "p", "uid": "u"},
+                    "status": {
+                        "containerStatuses": [
+                            {
+                                "image": MANAGER_IMAGE,
+                                "imageID": f"{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+                                "state": {"waiting": {}},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "metadata": {"name": "p", "uid": "u"},
+                    "status": {
+                        "containerStatuses": [
+                            {
+                                "image": MANAGER_IMAGE,
+                                "imageID": f"other.invalid/x@sha256:{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+                                "state": {"running": {}},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+    ):
+        with pytest.raises(KUBERNETES.KubernetesError) as mr_err:
+            HELM_DEPLOY.manager_pod_rows(
+                empty_rows_doc, MANAGER_IMAGE, MANAGER_REPOSITORY
+            )
+        assert str(mr_err.value) == "manager_pod_readback_missing"
+
+    # 10. runner_token_secret_name and RunnerTokenSecret
+    scope = RUN_SCOPE.RunScope(RUN_ID, NAMESPACE, True)
+    sec_name = HELM_DEPLOY.runner_token_secret_name(scope, "custom-mgr")
+    assert sec_name.startswith("custom-mgr-")
+
+    rs_spy: list[tuple[object, str, str]] = []
+    real_rs = HELM_DEPLOY.ResourceSet
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "ResourceSet",
+        lambda s, n, r: rs_spy.append((s, n, r)) or real_rs(s, n, r),
+    )
+    tok_sec = HELM_DEPLOY.RunnerTokenSecret(cluster, scope, "custom-mgr")
+    assert rs_spy == [(cluster, NAMESPACE, RUN_ID)]
+    assert tok_sec._metadata["namespace"] == NAMESPACE
+    assert set(tok_sec._metadata) == {"name", "namespace", "labels"}
+    monkeypatch.setattr(HELM_DEPLOY, "ResourceSet", real_rs)
+
+    good_fields = [
+        "v1",
+        "Secret",
+        NAMESPACE,
+        tok_sec.name,
+        "uid-tok-42",
+        RESOURCES.MANAGER_VALUE,
+        RUN_ID,
+        RUN_ID,
+        "Opaque",
+        "true",
+        "live",
+        HELM_VALUES.RUNNER_TOKEN_SECRET_KEY,
+    ]
+    assert tok_sec._uid("\n".join(good_fields)) == "uid-tok-42"
+    legacy_fields = [*good_fields[:-1], HELM_DEPLOY._LEGACY_TOKEN_PROJECTION]
+    assert tok_sec._uid("\n".join(legacy_fields), allow_legacy=True) == "uid-tok-42"
+    for bad_fields in (
+        legacy_fields,
+        good_fields[:-1],
+        ["v2", *good_fields[1:]],
+        [*good_fields[:4], "   ", *good_fields[5:]],
+        [*good_fields[:5], "wrong-mgr", *good_fields[6:]],
+    ):
+        with pytest.raises(KUBERNETES.KubernetesError) as uid_err:
+            tok_sec._uid("\n".join(bad_fields))
+        assert str(uid_err.value) == "runner_token_secret_identity_mismatch"
+
+    cmd_log: list[tuple[tuple[str, ...], bytes | None]] = []
+    cmd_res: list[RUNTIME.CommandResult] = []
+
+    def _spy_cmd(*args: str, input_data: bytes | None = None) -> RUNTIME.CommandResult:
+        cmd_log.append((args, input_data))
+        return cmd_res.pop(0)
+
+    monkeypatch.setattr(cluster, "command", _spy_cmd)
+    cmd_res.append(RUNTIME.CommandResult(("kubectl",), 1, "", "err"))
+    with pytest.raises(KUBERNETES.KubernetesError) as rd_err:
+        tok_sec.read()
+    assert str(rd_err.value) == "runner_token_secret_read_unconfirmed"
+    assert cmd_log[-1][0] == (
+        "-n",
+        NAMESPACE,
+        "get",
+        f"secret/{tok_sec.name}",
+        "--ignore-not-found",
+        "-o",
+        HELM_DEPLOY._SECRET_OUTPUT,
+    )
+
+    cmd_res.append(RUNTIME.CommandResult(("kubectl",), 1, "", "err"))
+    with pytest.raises(KUBERNETES.KubernetesError) as cr_err:
+        tok_sec.create("secret-val")
+    assert str(cr_err.value) == "runner_token_secret_write_unconfirmed"
+    assert cmd_log[-1][0] == ("create", "-f", "-", "-o", HELM_DEPLOY._SECRET_OUTPUT)
+    assert json.loads(cmd_log[-1][1].decode("utf-8"))["apiVersion"] == "v1"
+
+    cmd_res.extend(
+        [
+            RUNTIME.CommandResult(("kubectl",), 0, "\n".join(good_fields), ""),
+            RUNTIME.CommandResult(("kubectl",), 0, "", ""),
+        ]
+    )
+    with pytest.raises(KUBERNETES.KubernetesError) as cr_rb:
+        tok_sec.create("secret-val")
+    assert str(cr_rb.value) == "runner_token_secret_readback_mismatch"
+    monkeypatch.undo()
+
+    # 11. pause_runner
+    read_rec_calls: list[tuple[object, ...]] = []
+    put_calls: list[tuple[object, str, dict[str, object]]] = []
+    fake_session = SimpleNamespace(target_kind="project")
+    fake_api = SimpleNamespace(put_json=lambda s, p, b: put_calls.append((s, p, b)))
+    fake_gl = SimpleNamespace(api=fake_api, session=fake_session, target_id=99)
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "read_runner_record",
+        lambda *a: read_rec_calls.append(a) or {"paused": False},
+    )
+    with pytest.raises(CALLBACKS.ActionError) as pause_err:
+        HELM_DEPLOY.pause_runner(fake_gl, 73)  # type: ignore[arg-type]
+    assert str(pause_err.value) == "runner_pause_readback_mismatch"
+    assert read_rec_calls == [(fake_api, fake_session, "project", 99, 73)]
+
+    # 12. wait_for_running_jobs
+    job_responses: list[object] = [{}, "str-bad", b"bytes-bad", ["not-mapping"]]
+    job_gl = SimpleNamespace(
+        api=SimpleNamespace(get_json=lambda _s, _p: job_responses.pop(0)),
+        session=fake_session,
+    )
+    for _ in range(4):
+        with pytest.raises(CALLBACKS.ActionError) as jr_err:
+            HELM_DEPLOY.wait_for_running_jobs(job_gl, 73, timeout=1.0)  # type: ignore[arg-type]
+        assert str(jr_err.value) == "runner_jobs_response_invalid"
+
+    job_sleeps: list[object] = []
+    clock_vals = iter([0.0, 0.5, 2.0])
+    monkeypatch.setattr(HELM_DEPLOY.time, "monotonic", lambda: next(clock_vals))
+    monkeypatch.setattr(HELM_DEPLOY.time, "sleep", lambda s: job_sleeps.append(s))
+    job_responses.extend([[{"id": 1}], [{"id": 1}]])
+    with pytest.raises(CALLBACKS.ActionError) as jt_err:
+        HELM_DEPLOY.wait_for_running_jobs(job_gl, 73, timeout=2.0)  # type: ignore[arg-type]
+    assert str(jt_err.value) == "runner_running_jobs_timeout"
+    assert job_sleeps == [HELM_DEPLOY.RUNNER_JOB_POLL_SECONDS]
+    monkeypatch.undo()
+
+    # 13. _require_kubernetes_executor without executor attr + SelectManagerChart.read_config & run
+    with pytest.raises(CALLBACKS.ActionError) as ex_err:
+        HELM_DEPLOY._require_kubernetes_executor(SimpleNamespace(args=Namespace()))  # type: ignore[arg-type]
+    assert str(ex_err.value) == HELM_DEPLOY.KUBERNETES_EXECUTOR_REQUIRED
+
+    act_sel = _action()
+    st_no_gl = ACTION.GitLabRunnerManagerState()
+    cb_sel = HELM_DEPLOY.SelectManagerChart(act_sel)
+    cb_sel.bind(st_no_gl)
+    with pytest.raises(TARGET.TargetError) as cfg_err:
+        cb_sel.read_config()
+    assert str(cfg_err.value) == "gitlab_configuration_missing"
+
+    st_with_gl = _bind_gitlab(act_sel, HelmCluster())
+    cb_sel = HELM_DEPLOY.SelectManagerChart(act_sel)
+    cb_sel.bind(st_with_gl)
+    assert cb_sel.read_config() == {}
+    assert st_with_gl.configured_session is st_with_gl.gitlab.session
+    assert cb_sel.is_configured() is True
+
+    res_chart_calls: list[tuple[object, object]] = []
+    dummy_resolved = HELM_DEPLOY.ResolvedRunnerChart(
+        HELM_DEPLOY.select_chart_version(GITLAB_VERSION, INDEX_ENTRIES, None),
+        CHART_URL,
+        CHART_DIGEST,
+    )
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "resolve_runner_chart",
+        lambda _gl, *, requested, timeout: (
+            res_chart_calls.append((requested, timeout)) or dummy_resolved
+        ),
+    )
+    act_sel.args.chart_version = "   "
+    cb_sel.run()
+    assert res_chart_calls[-1] == (None, act_sel.args.timeout)
+    delattr(act_sel.args, "chart_version")
+    cb_sel.run()
+    assert res_chart_calls[-1] == (None, act_sel.args.timeout)
+    monkeypatch.undo()
+
+    # 14. DeployKubernetesManagerChart: __init__, _existing_release_evidence, run, _recheck, cleanup
+    act_dep = _action()
+    cb_init = HELM_DEPLOY.DeployKubernetesManagerChart(act_dep.workload())
+    assert cb_init._installed is None
+    assert cb_init._secrets is None
+    assert cb_init._token is None
+    assert cb_init._token_created is False
+
+    # TypeError on non-BoundRunnerToken and ActionError on missing chart_selection
+    cluster_dep = HelmCluster()
+    st_dep = _bind_gitlab(act_dep, cluster_dep)
+    act_dep.runner_token = TOKEN.NoRunnerToken()
+    cb_init.bind(st_dep)
+    with pytest.raises(TypeError) as tok_type_err:
+        cb_init.run()
+    assert str(tok_type_err.value) == "bound_runner_token_required"
+
+    act_dep = _action()
+    st_dep = _bind_gitlab(act_dep, cluster_dep)
+    cb_dep = _deploy_callback(act_dep, st_dep)
+    with pytest.raises(CALLBACKS.ActionError) as no_chart_err:
+        cb_dep.run()
+    assert str(no_chart_err.value) == "runner_chart_selection_required"
+
+    # Existing release paths + _existing_release_evidence exact payload and missing storage
+    act_dep.chart_selection = dummy_resolved
+    mgr_name = act_dep.workload().runner(st_dep.run_scope).name
+    pull_sec_name = mgr_name + K8S_RUNNER.REGISTRY_SECRET_SUFFIX
+    existing_rel = HELM_NATIVE.HelmRelease(mgr_name, NAMESPACE, 1, "deployed")
+    monkeypatch.setattr(HELM_DEPLOY, "read_helm_storage", lambda _k, _r: None)
+    with pytest.raises(KUBERNETES.KubernetesError) as miss_st_err:
+        cb_dep._existing_release_evidence(
+            st_dep,
+            existing_rel,
+            HELM_DEPLOY.RunnerTokenSecret(cluster_dep, st_dep.run_scope, mgr_name),
+            "uid-t",
+            pull_sec_name,
+            NAMESPACE,
+        )
+    assert str(miss_st_err.value) == "runner_manager_release_storage_missing"
+
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "read_helm_storage",
+        lambda _k, _r: SimpleNamespace(name="sh.helm.v1", uid="st-uid"),
+    )
+    ev = cb_dep._existing_release_evidence(
+        st_dep,
+        existing_rel,
+        HELM_DEPLOY.RunnerTokenSecret(cluster_dep, st_dep.run_scope, mgr_name),
+        "uid-t",
+        pull_sec_name,
+        NAMESPACE,
+    )
+    assert ev == {
+        "action": STATUS.NO_OP,
+        "verified": True,
+        "executor": EXECUTOR_KUBERNETES,
+        "namespace": NAMESPACE,
+        "name": mgr_name,
+        "release": {
+            "name": mgr_name,
+            "namespace": NAMESPACE,
+            "revision": 1,
+            "status": "deployed",
+        },
+        "storage": {"name": "sh.helm.v1", "uid": "st-uid"},
+        "secrets": {"token": "uid-t", "pull": pull_sec_name},
+    }
+    assert st_dep.deployment_result == ev
+
+    # Existing release: status != deployed, incomplete, valid forwarding of token/pull_name/namespace and timeout
+    status_calls: list[tuple[object, ...]] = []
+    status_ret: list[object] = [
+        HELM_NATIVE.HelmRelease(mgr_name, NAMESPACE, 1, "failed"),
+        existing_rel,
+        existing_rel,
+    ]
+    fake_helm_obj = SimpleNamespace(
+        status=lambda r, n, timeout=None: (
+            status_calls.append((r, n, timeout)) or status_ret.pop(0)
+        )
+    )
+    monkeypatch.setattr(HELM_DEPLOY, "HelmClient", lambda _k: fake_helm_obj)
+    with pytest.raises(KUBERNETES.KubernetesError) as nd_err:
+        cb_dep.run()
+    assert str(nd_err.value) == "runner_manager_release_not_deployed"
+    assert status_calls[-1] == (mgr_name, NAMESPACE, act_dep.args.timeout)
+
+    with pytest.raises(KUBERNETES.KubernetesError) as inc_err:
+        cb_dep.run()
+    assert str(inc_err.value) == "runner_manager_release_incomplete"
+
+    monkeypatch.setattr(HELM_DEPLOY.RunnerTokenSecret, "read", lambda _s, **_k: "uid-t")
+    cluster_dep.objects[("secret", NAMESPACE, pull_sec_name)] = (
+        st_dep.run_scope.resources(cluster_dep).managed(
+            {"kind": "Secret", "metadata": {"name": pull_sec_name}}
+        )
+    )
+    ex_ev_args: list[tuple[object, ...]] = []
+    orig_ex_ev = cb_dep._existing_release_evidence
+    monkeypatch.setattr(
+        cb_dep,
+        "_existing_release_evidence",
+        lambda *a: ex_ev_args.append(a) or orig_ex_ev(*a),
+    )
+    assert cb_dep.run() == ev
+    assert ex_ev_args[-1][2] is cb_dep._token
+    assert ex_ev_args[-1][4] == pull_sec_name
+    assert ex_ev_args[-1][5] == NAMESPACE
+
+    # Pre-existing token secret when release absent
+    status_ret.append(None)
+    with pytest.raises(KUBERNETES.KubernetesError) as sec_pres:
+        cb_dep.run()
+    assert str(sec_pres.value) == "runner_manager_secret_already_present"
+    monkeypatch.undo()
+
+    # Fresh deploy: exact forwarding + all _recheck failures + release unverified + storage missing + exact resource rows
+    cluster_f = HelmCluster()
+    act_f = _action()
+    st_f = _bind_gitlab(act_f, cluster_f)
+    act_f.chart_selection = dummy_resolved
+    mgr_f = act_f.workload().runner(st_f.run_scope).name
+    pull_f = mgr_f + K8S_RUNNER.REGISTRY_SECRET_SUFFIX
+    manifest_f = _manifest(mgr_f).replace(NAMESPACE_PLACEHOLDER, NAMESPACE)
+    chart_obj_f = HELM_NATIVE.VerifiedChart(Path("/unit/chart.tgz"), CHART_DIGEST)
+
+    pull_timeouts: list[float] = []
+
+    @contextmanager
+    def _spy_pull_v(url: str, digest: str, *, timeout: float) -> Iterator[object]:
+        pull_timeouts.append(timeout)
+        yield chart_obj_f
+
+    render_calls: list[tuple[object, ...]] = []
+    install_calls: list[dict[str, object]] = []
+    recheck_capture: list[object] = []
+    install_return: list[object] = [
+        HELM_NATIVE.HelmRelease(mgr_f, NAMESPACE, 1, "deployed")
+    ]
+
+    class _SpyHelm:
+        def status(self, r: str, n: str, timeout: float | None = None) -> None:
+            return None
+
+        def render(
+            self, r: str, n: str, ch: object, vals: object, timeout: float | None = None
+        ) -> str:
+            render_calls.append((r, n, ch, vals, timeout))
+            return manifest_f
+
+        def install_fresh(
+            self,
+            r: str,
+            n: str,
+            ch: object,
+            vals: object,
+            *,
+            verify_absent: object,
+            timeout: float | None = None,
+        ) -> object:
+            install_calls.append({"chart": ch, "timeout": timeout})
+            recheck_capture.append(verify_absent)
+            verify_absent(manifest_f)  # type: ignore[operator]
+            return install_return.pop(0)
+
+    monkeypatch.setattr(HELM_DEPLOY, "pull_verified_chart", _spy_pull_v)
+    monkeypatch.setattr(HELM_DEPLOY, "HelmClient", lambda _k: _SpyHelm())
+    tok_reads: list[str | None] = [None, "uid-tok-1"]
+    monkeypatch.setattr(
+        HELM_DEPLOY.RunnerTokenSecret, "read", lambda _s, **_k: tok_reads.pop(0)
+    )
+    monkeypatch.setattr(
+        HELM_DEPLOY.RunnerTokenSecret, "create", lambda _s, _t: "uid-tok-1"
+    )
+    storage_seq: list[object] = [
+        None,
+        SimpleNamespace(name="sh.helm.v1", uid="st-uid-1"),
+    ]
+    monkeypatch.setattr(
+        HELM_DEPLOY, "read_helm_storage", lambda _k, _r: storage_seq.pop(0)
+    )
+    inv_f = HELM_DEPLOY.runner_chart_inventory(manifest_f, NAMESPACE)
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "observe_runner_chart_resources",
+        lambda _k, _r, _n, _i: tuple(
+            HELM_DEPLOY.ObservedRunnerChartResource(item, f"uid-{item.kind}")
+            for item in inv_f
+        ),
+    )
+    pod_sel_args: list[tuple[str, str]] = []
+    real_pod_sel = HELM_DEPLOY.runner_deployment_pod_selector
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "runner_deployment_pod_selector",
+        lambda m, n: pod_sel_args.append((m, n)) or real_pod_sel(m, n),
+    )
+    json_pod_argvs: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        cluster_f,
+        "json",
+        lambda *a: (
+            json_pod_argvs.append(a)
+            or {
+                "items": [
+                    {
+                        "metadata": {"name": "mgr-pod-1", "uid": "pod-uid-1"},
+                        "status": {
+                            "containerStatuses": [
+                                {
+                                    "image": MANAGER_IMAGE,
+                                    "imageID": f"{MANAGER_REPOSITORY}@sha256:{IMAGE_DIGEST}",
+                                    "state": {"running": {}},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr(cluster_f, "wait_rollout", lambda *_a: None)
+
+    cb_f = _deploy_callback(act_f, st_f)
+    res_f = cb_f.run()
+    assert pull_timeouts == [act_f.args.timeout]
+    assert render_calls[-1][0:3] == (mgr_f, NAMESPACE, chart_obj_f)
+    assert isinstance(render_calls[-1][3], dict)
+    assert render_calls[-1][4] == act_f.args.timeout
+    assert install_calls[-1] == {"chart": chart_obj_f, "timeout": act_f.args.timeout}
+    assert pod_sel_args == [(manifest_f, NAMESPACE)]
+    assert json_pod_argvs[-1][-2:] == ("-o", "json")
+    assert res_f["resources"][0] == {
+        "kind": inv_f[0].kind,
+        "name": inv_f[0].name,
+        "namespace": inv_f[0].namespace,
+        "uid": f"uid-{inv_f[0].kind}",
+        "created": True,
+    }
+
+    # Exercise all 4 _recheck failure branches on the captured closure.
+    recheck_fn = recheck_capture[0]
+    tok_reads.append("wrong-uid")
+    with pytest.raises(KUBERNETES.KubernetesError) as rc1:
+        recheck_fn(manifest_f)  # type: ignore[operator]
+    assert str(rc1.value) == "runner_token_secret_readback_mismatch"
+
+    # Pull secret missing and pull secret unowned.
+    tok_reads.append("uid-tok-1")
+    saved_pull = cluster_f.objects.pop(("secret", NAMESPACE, pull_f))
+    with pytest.raises(KUBERNETES.KubernetesError) as rc2:
+        recheck_fn(manifest_f)  # type: ignore[operator]
+    assert str(rc2.value) == "runner_pull_secret_unverified"
+
+    tok_reads.append("uid-tok-1")
+    cluster_f.objects[("secret", NAMESPACE, pull_f)] = {
+        "kind": "Secret",
+        "metadata": {"name": pull_f},
+    }
+    with pytest.raises(KUBERNETES.KubernetesError) as rc2b:
+        recheck_fn(manifest_f)  # type: ignore[operator]
+    assert str(rc2b.value) == "runner_pull_secret_unverified"
+    cluster_f.objects[("secret", NAMESPACE, pull_f)] = saved_pull
+
+    # Render mismatch.
+    tok_reads.append("uid-tok-1")
+    with pytest.raises(KUBERNETES.KubernetesError) as rc3:
+        recheck_fn(
+            _manifest("different-name").replace(NAMESPACE_PLACEHOLDER, NAMESPACE)
+        )  # type: ignore[operator]
+    assert str(rc3.value) == "runner_chart_render_mismatch"
+
+    # Storage already present.
+    tok_reads.append("uid-tok-1")
+    storage_seq.append(SimpleNamespace(name="sh", uid="u"))
+    with pytest.raises(KUBERNETES.KubernetesError) as rc4:
+        recheck_fn(manifest_f)  # type: ignore[operator]
+    assert str(rc4.value) == "runner_release_storage_already_present"
+
+    # observed != first_release -> runner_manager_release_unverified; storage None -> runner_manager_release_storage_missing.
+    tok_reads.extend([None, "uid-tok-1"])
+    storage_seq.append(None)
+    install_return.append(HELM_NATIVE.HelmRelease(mgr_f, NAMESPACE, 2, "deployed"))
+    with pytest.raises(KUBERNETES.KubernetesError) as unv_rel:
+        _deploy_callback(act_f, st_f).run()
+    assert str(unv_rel.value) == "runner_manager_release_unverified"
+
+    tok_reads.extend([None, "uid-tok-1"])
+    storage_seq.extend([None, None])
+    install_return.append(HELM_NATIVE.HelmRelease(mgr_f, NAMESPACE, 1, "deployed"))
+    with pytest.raises(KUBERNETES.KubernetesError) as miss_post_st:
+        _deploy_callback(act_f, st_f).run()
+    assert str(miss_post_st.value) == "runner_manager_release_storage_missing"
+
+    # 15. DeployKubernetesManagerChart.cleanup edge cases
+    uninst_timeouts: list[object] = []
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "HelmClient",
+        lambda _k: SimpleNamespace(
+            uninstall=lambda _r, _n, timeout=None: (
+                uninst_timeouts.append(timeout) or True
+            )
+        ),
+    )
+    st_f.failed = True
+    cb_cl = _deploy_callback(act_f, st_f)
+    cb_cl._installed = HELM_NATIVE.HelmRelease(mgr_f, NAMESPACE, 1, "deployed")
+    storage_seq.append(SimpleNamespace(name="sh", uid="still-there"))
+    with pytest.raises(KUBERNETES.KubernetesError) as cl_st_err:
+        cb_cl.cleanup()
+    assert str(cl_st_err.value) == "runner_manager_release_storage_present"
+    assert uninst_timeouts == [act_f.args.timeout]
+
+    # _token_created=False does NOT delete pre-existing token.
+    del_called: list[bool] = []
+    cb_cl2 = _deploy_callback(act_f, st_f)
+    cb_cl2._token = SimpleNamespace(
+        read=lambda: "existing", delete=lambda: del_called.append(True)
+    )  # type: ignore[assignment]
+    cb_cl2._token_created = False
+    assert cb_cl2.cleanup() == {}
+    assert del_called == []
+
+    # _token_created=True and token still present after delete -> runner_token_secret_absence_unverified.
+    cb_cl3 = _deploy_callback(act_f, st_f)
+    cb_cl3._token = SimpleNamespace(read=lambda: "still-there", delete=lambda: True)  # type: ignore[assignment]
+    cb_cl3._token_created = True
+    with pytest.raises(KUBERNETES.KubernetesError) as cl_tok_err:
+        cb_cl3.cleanup()
+    assert str(cl_tok_err.value) == "runner_token_secret_absence_unverified"
+    monkeypatch.undo()
+
+    # 16. UninstallKubernetesManagerChart.run edge cases
+    act_un = _action("delete")
+    cluster_un = HelmCluster()
+    st_un = _bind_gitlab(act_un, cluster_un)
+    # State without args attribute does not raise AttributeError.
+    if hasattr(st_un, "args"):
+        delattr(st_un, "args")
+    mgr_un = act_un.workload().runner(st_un.run_scope).name
+    pull_un = mgr_un + K8S_RUNNER.REGISTRY_SECRET_SUFFIX
+    dep_un_doc = _dep_doc(rel=mgr_un)
+    cluster_un.objects[("deployment", NAMESPACE, mgr_un)] = dep_un_doc
+
+    read_log_un: list[tuple[str, str, str]] = []
+    orig_un_read = cluster_un.read
+
+    def _spy_un_read(kind: str, name: str, ns: str) -> object:
+        read_log_un.append((kind, name, ns))
+        return orig_un_read(kind, name, ns)
+
+    monkeypatch.setattr(cluster_un, "read", _spy_un_read)
+    monkeypatch.setattr(HELM_DEPLOY, "pause_runner", lambda *_a: None)
+    monkeypatch.setattr(HELM_DEPLOY, "wait_for_running_jobs", lambda *_a, **_k: None)
+
+    un_uninstall_args: list[tuple[object, ...]] = []
+    un_uninstall_ret = [True, False, True, False, True]
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "HelmClient",
+        lambda _k: SimpleNamespace(
+            uninstall=lambda r, n, timeout=None: (
+                un_uninstall_args.append((r, n, timeout)) or un_uninstall_ret.pop(0)
+            )
+        ),
+    )
+    un_storage_args: list[object] = []
+    un_storage_ret: list[object] = [
+        SimpleNamespace(uid="still"),
+        None,
+        None,
+        None,
+        None,
+    ]
+    monkeypatch.setattr(
+        HELM_DEPLOY,
+        "read_helm_storage",
+        lambda _k, rel: un_storage_args.append(rel) or un_storage_ret.pop(0),
+    )
+
+    # Storage still present -> runner_manager_release_storage_present + exact HelmRelease(name, ns, 1, deployed).
+    with pytest.raises(KUBERNETES.KubernetesError) as un_st_err:
+        _uninstall_callback(act_un, st_un).run()
+    assert str(un_st_err.value) == "runner_manager_release_storage_present"
+    assert read_log_un[0] == ("deployment", mgr_un, NAMESPACE)
+    assert un_uninstall_args[-1] == (mgr_un, NAMESPACE, act_un.args.timeout)
+    assert un_storage_args[-1] == HELM_NATIVE.HelmRelease(
+        mgr_un, NAMESPACE, 1, "deployed"
+    )
+
+    # Token absent (allow_legacy=True checked), pull absent -> delete() not called; also test args without action attr.
+    st_un.args = Namespace()
+    tok_allow_legacy: list[object] = []
+    tok_del_calls: list[bool] = []
+    tok_read_seq: list[object] = [
+        None,
+        None,
+        "legacy-uid",
+        None,
+        "still-tok",
+        None,
+        None,
+    ]
+    monkeypatch.setattr(
+        HELM_DEPLOY.RunnerTokenSecret,
+        "read",
+        lambda _s, *, allow_legacy=False: (
+            tok_allow_legacy.append(allow_legacy) or tok_read_seq.pop(0)
+        ),
+    )
+    monkeypatch.setattr(
+        HELM_DEPLOY.RunnerTokenSecret,
+        "delete",
+        lambda _s: tok_del_calls.append(True) or True,
+    )
+    res_un_noop = _uninstall_callback(act_un, st_un).run()
+    assert res_un_noop["action"] == STATUS.NO_OP
+    assert tok_allow_legacy[:2] == [True, False]
+    assert tok_del_calls == []
+
+    # removed=True, token_removed=False, pull_removed=False -> APPLIED (kills `removed and token_removed`).
+    tok_read_seq = [None, None]
+    res_un_rel_only = _uninstall_callback(act_un, st_un).run()
+    assert res_un_rel_only["action"] == STATUS.APPLIED
+
+    # removed=False, token_removed=True, pull_removed=False -> APPLIED (kills `token_removed and pull_removed`).
+    tok_read_seq = ["legacy-uid", None]
+    res_un_tok_only = _uninstall_callback(act_un, st_un).run()
+    assert res_un_tok_only["action"] == STATUS.APPLIED
+    assert tok_del_calls == [True]
+
+    # Post-delete absence unverified: token remains, then pull secret remains.
+    tok_read_seq = [None, "still-tok"]
+    with pytest.raises(KUBERNETES.KubernetesError) as un_sec1:
+        _uninstall_callback(act_un, st_un).run()
+    assert str(un_sec1.value) == "runner_manager_secret_absence_unverified"
+
+    un_uninstall_ret.append(False)
+    un_storage_ret.append(None)
+    tok_read_seq = [None, None]
+    read_log_un.clear()
+    cluster_un.objects[("secret", NAMESPACE, pull_un)] = {
+        "kind": "Secret",
+        "metadata": {"name": pull_un},
+    }
+    monkeypatch.setattr(RESOURCES.ResourceSet, "delete", lambda *_a, **_k: False)
+    with pytest.raises(KUBERNETES.KubernetesError) as un_sec2:
+        _uninstall_callback(act_un, st_un).run()
+    assert str(un_sec2.value) == "runner_manager_secret_absence_unverified"
+    assert ("Secret", pull_un, NAMESPACE) in read_log_un

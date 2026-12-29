@@ -1436,8 +1436,8 @@ def _load_gitlab(
                 level="warning",
                 # Same rule as the command's own events: no log file in dry-run.
                 persist=not (
-                    getattr(settings, "describe", False)
-                    or getattr(settings, "dry_run", False)
+                    getattr(settings, "describe", None)
+                    or getattr(settings, "dry_run", None)
                 ),
                 details={
                     GITLAB_DEPRECATION_TABLE_KEY: (
@@ -1534,11 +1534,9 @@ def select_gitlab_reference(
     selected_group = target.gitlab.group
     if bool(selected_project) == bool(selected_group):
         raise TargetError("select_exactly_one_gitlab_project_or_group")
-    return (
-        ("project", selected_project)
-        if selected_project is not None
-        else ("group", selected_group or "")
-    )
+    if selected_project is not None:
+        return "project", selected_project
+    return "group", str(selected_group)
 
 
 def _node_diagnostics(value: object) -> Optional[NodeDiagnosticsTarget]:

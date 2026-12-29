@@ -822,7 +822,7 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
                 labels,
             )
         )
-        encoded = base64.b64encode(token.encode("utf-8")).decode("ascii")
+        encoded = base64.b64encode(token.encode()).decode()
         with execution_trace(None):
             resources.apply(
                 {
@@ -1004,6 +1004,17 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
         self.state.deployment_result = result
         return result
 
+    def _recover_resources(self) -> bool:
+        """Recover mutated Secrets on failure and report whether recovery ran."""
+        if self._resources is None:
+            return False
+        if not self._resources.created and not any(
+            item["action"] == APPLIED for item in self._resources.evidence
+        ):
+            return False
+        self._resources.recover()
+        return True
+
     def cleanup(self) -> JSONObject:
         """Roll back freshly installed scale set and Secrets when the workflow fails.
 
@@ -1012,7 +1023,6 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
         if not self.state.failed:
             return {}
         removed_release = False
-        recovered = False
         try:
             if self._installed_release is not None:
                 release_name, namespace = self._installed_release
@@ -1027,17 +1037,11 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
                     self.kubernetes, namespace, release_name, self.action.timeout
                 )
         finally:
-            if self._resources is not None:
-                mutated = bool(self._resources.created) or any(
-                    item["action"] == APPLIED for item in self._resources.evidence
-                )
-                if mutated:
-                    self._resources.recover()
-                    recovered = True
+            recovered = self._recover_resources()
         if not removed_release and not recovered:
             return {}
         return {
-            "action": APPLIED if removed_release or recovered else NO_OP,
+            "action": APPLIED,
             "namespace": self.action.namespace,
             "scale_set_name": self.action.scale_set_name,
             "release_removed": removed_release,

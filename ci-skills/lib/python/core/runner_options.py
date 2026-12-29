@@ -8,6 +8,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 import argparse
+import re
 import weakref
 from collections.abc import Sequence
 from enum import StrEnum
@@ -58,6 +59,7 @@ ARC_CHART_VERSION_INVALID: Final = "arc_chart_version_invalid"
 ARC_CONTROLLER_RELEASE_INVALID: Final = "arc_controller_release_invalid"
 ARC_OPTIONS_REQUIRE_EPHEMERAL: Final = "arc_options_require_ephemeral_runner_mode"
 ARC_REJECTS_RUNNER_LABELS: Final = "arc_rejects_runner_labels"
+_ARC_CHART_VERSION_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*")
 
 
 class RunnerProtection(StrEnum):
@@ -107,8 +109,6 @@ def parse_arc_capacity(
     :returns: Validated ``(min_runners, max_runners)`` integer pair.
     :raises ValueError: Either bound is non-integer, out of range, or inverted.
     """
-    if type(min_value) is bool or type(max_value) is bool:
-        raise ValueError(ARC_CAPACITY_INVALID)
     try:
         min_runners = (
             DEFAULT_ARC_MIN_RUNNERS
@@ -137,12 +137,7 @@ def parse_arc_chart_version(value: str | None) -> str | None:
     if value is None:
         return None
     trimmed = value.strip()
-    if (
-        not trimmed
-        or any(not (ch.isascii() and (ch.isalnum() or ch in ".-+")) for ch in trimmed)
-        or trimmed[0] in ".-+"
-        or ".." in trimmed
-    ):
+    if not _ARC_CHART_VERSION_RE.fullmatch(trimmed) or ".." in trimmed:
         raise ValueError(ARC_CHART_VERSION_INVALID)
     return trimmed
 
