@@ -731,6 +731,11 @@ class TestOfflineDryRunAndValidation:
             ),
             (
                 ISSUE_CMD,
+                ["list", "--milestone", "   ", "--dry-run"],
+                "milestone_required",
+            ),
+            (
+                ISSUE_CMD,
                 ["open-bug", "--title", "t", "--limit", "5", "--dry-run"],
                 "open-bug_rejects_read_options",
             ),
@@ -743,6 +748,17 @@ class TestOfflineDryRunAndValidation:
                 MILESTONE_CMD,
                 ["update", "--milestone-id", "5", "--state", "all", "--dry-run"],
                 "milestone_state_invalid",
+            ),
+            (
+                MILESTONE_CMD,
+                [
+                    "update",
+                    "--milestone-id",
+                    "5",
+                    "--allow-open-issues",
+                    "--dry-run",
+                ],
+                "update_rejects_read_options",
             ),
             (
                 MILESTONE_CMD,
@@ -824,6 +840,9 @@ class TestOfflineDryRunAndValidation:
         assert issue_actions["action"].choices[:2] == ("get", "list")
         assert issue_actions["issue_iid"].type is int
         assert issue_actions["issue_iid"].help == "project-local issue IID for get"
+        assert (
+            issue_actions["milestone"].help == "exact milestone title filter for list"
+        )
         assert issue_actions["state"].choices == READ.ISSUE_READ_STATES
         assert (
             issue_actions["state"].help
@@ -2616,7 +2635,9 @@ class TestComboComposition:
         code, contract = _run_cli(MR_CMD, ["--describe"], capsys)
         assert code == 0
         assert contract["command"] == "gitlab_mr.py"
-        assert {"get", "list", "create", "update"} == set(contract["subcommands"])
+        assert {"get", "list", "audit", "create", "update"} == set(
+            contract["subcommands"]
+        )
 
         # Missing action still reports action_required via GitLabWorkflow
         target = _write_target(tmp_path)

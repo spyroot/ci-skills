@@ -690,6 +690,7 @@
         "--log-file",
         "--log-format",
         "--log-level",
+        "--milestone",
         "--milestone-id",
         "--output-dir",
         "--project",
@@ -761,10 +762,12 @@
         "--gitlab",
         "--gitlab-profile",
         "--human",
+        "--job-id",
         "--job-url",
         "--json",
         "--last",
         "--limit",
+        "--lines",
         "--log-file",
         "--log-format",
         "--log-level",
@@ -772,17 +775,19 @@
         "--output-dir",
         "--pipeline-id",
         "--project",
+        "--receipt-out",
         "--ref",
         "--revision",
         "--run-id",
         "--search",
         "--status",
         "--stuck-after",
+        "--timeout",
         "--to",
         "--version",
         "--yaml"
       ],
-      "purpose": "Get one CI job or list bounded jobs from one GitLab project.",
+      "purpose": "Get one CI job, list bounded jobs, or read a bounded sanitized job log tail from one GitLab project.",
       "read_only": true,
       "report_kind": "gitlab_job",
       "required_options": [
@@ -794,7 +799,7 @@
       "requires_authorities": [
         "gitlab"
       ],
-      "returns": "Get: one job, pipeline, runner, and bounded trace. List: up to 500 validated job records, record_count and truncated; PARTIAL if the page scan cannot prove completeness.",
+      "returns": "Get: one job, pipeline, runner, and bounded trace. List: up to 500 validated job records, record_count and truncated; PARTIAL if the page scan cannot prove completeness. Trace: one bounded, ANSI-stripped, secret-redacted trailing log slice.",
       "side_effects": "none",
       "subcommands": {
         "get": {
@@ -808,9 +813,18 @@
           "read_back": "GitLab project jobs keyset API; at most 20 pages of 100",
           "required_options": [],
           "result_schema": "schemas/results/gitlab-job-list.schema.json"
+        },
+        "trace": {
+          "mutates": false,
+          "purpose": "read the bounded, ANSI-stripped, redacted trailing log lines of one job",
+          "read_back": "Independent GET /projects/:id/jobs/:job_id/trace with bounded sanitized tail.",
+          "required_options": [
+            "--job-id"
+          ],
+          "result_schema": "schemas/results/gitlab-combo.schema.json"
         }
       },
-      "use_when": "You need exact job facts or a filtered view of recent jobs."
+      "use_when": "You need exact job facts, a filtered view of recent jobs, or the trailing sanitized log lines of one job."
     },
     "gitlab_milestone.py": {
       "capabilities": [
@@ -818,6 +832,7 @@
       ],
       "execution_surface": "selected authority API",
       "options": [
+        "--allow-open-issues",
         "--apply",
         "--binding",
         "--confirm-plan",
@@ -831,6 +846,7 @@
         "--human",
         "--json",
         "--limit",
+        "--live-plan",
         "--log-file",
         "--log-format",
         "--log-level",
@@ -865,6 +881,15 @@
             "--milestone-id"
           ],
           "result_schema": "schemas/results/gitlab-action.schema.json"
+        },
+        "close-out": {
+          "mutates": true,
+          "purpose": "Verify attached open issues, bind a live-plan snapshot, and close a milestone with read-back.",
+          "read_back": "Composed milestone read, open-issue guard, UpdateMilestone close/date mutation, and independent GET read-back.",
+          "required_options": [
+            "--milestone-id"
+          ],
+          "result_schema": "schemas/results/gitlab-combo.schema.json"
         },
         "create": {
           "mutates": true,
@@ -988,7 +1013,7 @@
         "--version",
         "--yaml"
       ],
-      "purpose": "Inspect, create, or update GitLab merge requests with independent read-back.",
+      "purpose": "Inspect, audit merge readiness, create, or update GitLab merge requests with independent read-back.",
       "read_only": false,
       "report_kind": "gitlab_merge_request",
       "required_options": [],
@@ -999,8 +1024,15 @@
         "gitlab"
       ],
       "returns": "Read-only MR records, a plan, or verified MR ID, project-local IID and milestone ID.",
-      "side_effects": "get and list are read-only; confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
+      "side_effects": "get, list, and audit are read-only; confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
       "subcommands": {
+        "audit": {
+          "mutates": false,
+          "purpose": "Audit merge readiness for one MR or bounded open MRs with pipeline, failed jobs, and unresolved discussions.",
+          "read_back": "Composed MR read, head pipeline read, failed jobs read, and discussions read.",
+          "required_options": [],
+          "result_schema": "schemas/results/gitlab-combo.schema.json"
+        },
         "create": {
           "mutates": true,
           "read_back": "Read the exact MR IID, branches, title, requested description and milestone.",
@@ -1036,7 +1068,7 @@
           "result_schema": "schemas/results/gitlab-action.schema.json"
         }
       },
-      "use_when": "Read project MRs, open an MR for selected branches, or update an existing MR's milestone or description."
+      "use_when": "Read project MRs, audit merge readiness with pipeline and discussion blockers, open an MR, or update an existing MR."
     },
     "gitlab_pipeline.py": {
       "capabilities": [],
@@ -1054,10 +1086,13 @@
         "--human",
         "--interval",
         "--json",
+        "--limit",
+        "--lines",
         "--live-plan",
         "--log-file",
         "--log-format",
         "--log-level",
+        "--max-jobs",
         "--output-dir",
         "--pipeline-id",
         "--project",
@@ -1067,12 +1102,13 @@
         "--require-protected-ref",
         "--revision",
         "--run-id",
+        "--status",
         "--timeout",
         "--variable",
         "--version",
         "--yaml"
       ],
-      "purpose": "Read, start, or watch an exact GitLab CI pipeline.",
+      "purpose": "Read, list, triage, start, or watch an exact GitLab CI pipeline.",
       "read_only": false,
       "report_kind": "gitlab_pipeline",
       "required_options": [],
@@ -1082,8 +1118,8 @@
       "requires_authorities": [
         "gitlab"
       ],
-      "returns": "Get returns one validated pipeline and bounded jobs. Start returns an offline or live plan, or a verified new or existing plan identity. Watch returns bounded graph completion, success, changes and retrieve choices.",
-      "side_effects": "Confirmed start may create one pipeline on the selected ref.",
+      "returns": "Get returns one validated pipeline and bounded jobs. List returns bounded pipelines. Triage returns one pipeline with failed jobs, runner metadata, and sanitized log tails. Start returns an offline or live plan, or a verified new or existing plan identity. Watch returns bounded graph completion, success, changes and retrieve choices.",
+      "side_effects": "get, list, triage, and watch are read-only; confirmed start may create one pipeline on the selected ref.",
       "subcommands": {
         "get": {
           "mutates": false,
@@ -1093,6 +1129,13 @@
             "--pipeline-id"
           ]
         },
+        "list": {
+          "mutates": false,
+          "purpose": "List bounded pipelines for one verified project without mutating.",
+          "read_back": "Bounded GET /projects/:id/pipelines.",
+          "required_options": [],
+          "result_schema": "schemas/results/gitlab-combo.schema.json"
+        },
         "start": {
           "mutates": true,
           "purpose": "Resolve an exact ref and commit, then start one confirmed pipeline.",
@@ -1100,6 +1143,13 @@
           "required_options": [],
           "result_schema": "schemas/results/gitlab-action.schema.json",
           "side_effects": "Confirmed apply creates one pipeline or returns NO_OP for its verified plan marker."
+        },
+        "triage": {
+          "mutates": false,
+          "purpose": "Diagnose one failed pipeline with its failed jobs, runner metadata, and sanitized log tails in one call.",
+          "read_back": "Composed pipeline read, failed jobs read, and bounded sanitized trace reads.",
+          "required_options": [],
+          "result_schema": "schemas/results/gitlab-combo.schema.json"
         },
         "watch": {
           "mutates": false,
@@ -1111,7 +1161,7 @@
           "result_schema": "schemas/results/gitlab-pipeline-watch.schema.json"
         }
       },
-      "use_when": "You need exact pipeline state, a confirmed start, or bounded completion evidence."
+      "use_when": "You need exact pipeline state, a bounded pipeline listing, one-call failed pipeline triage with job traces, a confirmed start, or bounded completion evidence."
     },
     "gitlab_repository.py": {
       "capabilities": [],

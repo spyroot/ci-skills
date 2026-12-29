@@ -56,6 +56,7 @@ from lib.python.core.endpoints import (
 from lib.python.core.gitlab.branch_protection_options import (
     BRANCH_PROTECTION_READ_OPERATIONS,
 )
+from lib.python.core.gitlab.combo_options import GITLAB_COMBO_SCHEMA
 from lib.python.core.gitlab.resource_read_options import (
     GITLAB_RESOURCE_READ_OPERATIONS,
     GITLAB_RESOURCE_READ_SCHEMA,
@@ -1106,13 +1107,17 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ),
         "related": ("gitlab_pipeline.py", "gitlab_runner.py"),
         "kind": "gitlab_job",
-        "purpose": "Get one CI job or list bounded jobs from one GitLab project.",
-        "use_when": "You need exact job facts or a filtered view of recent jobs.",
+        "purpose": "Get one CI job, list bounded jobs, or read a bounded sanitized job log tail from one GitLab project.",
+        "use_when": "You need exact job facts, a filtered view of recent jobs, or the trailing sanitized log lines of one job.",
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": ("filters_records", "time_ranged"),
         "options": {
             "--job-url": "full HTTPS URL of one job for get",
-            "--project": "exact project path or numeric ID for list; otherwise use gitlab.project",
+            "--project": "exact project path or numeric ID for list or trace; otherwise use gitlab.project",
+            "--job-id": "numeric job ID for trace",
+            "--lines": "maximum trailing log lines for trace, 1-500 (default 80)",
+            "--timeout": "per-request timeout in seconds for trace",
+            "--receipt-out": "write one portable trace receipt",
             "--status": "list state; repeatable; includes derived stuck",
             "--pipeline-id": "list jobs of one numeric pipeline ID",
             "--ref": "list jobs of one exact branch or tag",
@@ -1133,11 +1138,19 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "read_back": "GitLab project jobs keyset API; at most 20 pages of 100",
                 "result_schema": "schemas/results/gitlab-job-list.schema.json",
             },
+            "trace": {
+                "purpose": "read the bounded, ANSI-stripped, redacted trailing log lines of one job",
+                "required_options": ["--job-id"],
+                "mutates": False,
+                "read_back": "Independent GET /projects/:id/jobs/:job_id/trace with bounded sanitized tail.",
+                "result_schema": GITLAB_COMBO_SCHEMA,
+            },
         },
         "returns": (
             "Get: one job, pipeline, runner, and bounded trace. "
             "List: up to 500 validated job records, record_count and truncated; "
-            "PARTIAL if the page scan cannot prove completeness."
+            "PARTIAL if the page scan cannot prove completeness. "
+            "Trace: one bounded, ANSI-stripped, secret-redacted trailing log slice."
         ),
     },
     "gitlab_pipeline.py": {
@@ -1147,16 +1160,16 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "gitlab_runner.py",
         ),
         "kind": "gitlab_pipeline",
-        "purpose": "Read, start, or watch an exact GitLab CI pipeline.",
+        "purpose": "Read, list, triage, start, or watch an exact GitLab CI pipeline.",
         "use_when": (
-            "You need exact pipeline state, a confirmed start, or bounded "
-            "completion evidence."
+            "You need exact pipeline state, a bounded pipeline listing, one-call failed pipeline "
+            "triage with job traces, a confirmed start, or bounded completion evidence."
         ),
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": (),
         "required_tools": ("glab",),
         "mutates": True,
-        "side_effects": "Confirmed start may create one pipeline on the selected ref.",
+        "side_effects": "get, list, triage, and watch are read-only; confirmed start may create one pipeline on the selected ref.",
         "references": (
             "GitLab pipeline execution",
             "GitLab runner",
@@ -1169,8 +1182,12 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--run-id": (
                 "diagnostic identifier; start reuses it for a retry and changes it for a new identical build"
             ),
-            "--pipeline-id": "numeric pipeline ID for get or watch",
-            "--ref": "start ref; otherwise the live project default branch",
+            "--pipeline-id": "numeric pipeline ID for get, watch, or triage",
+            "--ref": "branch or tag ref for start, list, or triage; start defaults to the live project default branch",
+            "--status": "pipeline status filter for list or triage",
+            "--limit": "maximum returned pipeline records for list (1-100, default 20)",
+            "--max-jobs": "maximum failed jobs to inspect during triage (1-10, default 5)",
+            "--lines": "maximum trailing log lines per failed job during triage (1-500, default 80)",
             "--variable": (
                 "pipeline variable as KEY=VALUE; CI_SKILLS_PIPELINE_PLAN_DIGEST is managed by start"
             ),
@@ -1187,13 +1204,13 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "watch newer same-ref pipelines whose names match this regex"
             ),
             "--interval": "positive watch polling interval in seconds (default 10)",
-            "--timeout": "positive watch deadline or start request timeout in seconds",
+            "--timeout": "positive watch deadline or per-request timeout in seconds",
             "--live-plan": (
                 "resolve the exact start ref and SHA without creating a pipeline; omit this flag when running --apply"
             ),
             "--apply": "create the pipeline selected by the confirmed live plan (omit --live-plan)",
             "--confirm-plan": "exact SHA-256 digest printed by --live-plan",
-            "--receipt-out": "write one portable start or watch result",
+            "--receipt-out": "write one portable list, triage, start, or watch result",
         },
         "subcommands": {
             "get": {
@@ -1201,6 +1218,20 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "required_options": ["--pipeline-id"],
                 "mutates": False,
                 "read_back": "GitLab pipeline and job APIs for the selected numeric ID.",
+            },
+            "list": {
+                "purpose": "List bounded pipelines for one verified project without mutating.",
+                "required_options": [],
+                "result_schema": GITLAB_COMBO_SCHEMA,
+                "mutates": False,
+                "read_back": "Bounded GET /projects/:id/pipelines.",
+            },
+            "triage": {
+                "purpose": "Diagnose one failed pipeline with its failed jobs, runner metadata, and sanitized log tails in one call.",
+                "required_options": [],
+                "result_schema": GITLAB_COMBO_SCHEMA,
+                "mutates": False,
+                "read_back": "Composed pipeline read, failed jobs read, and bounded sanitized trace reads.",
             },
             "start": {
                 "purpose": (
@@ -1228,6 +1259,14 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         },
         "examples": [
             {
+                "description": "List recent failed pipelines on main",
+                "command": 'gitlab_pipeline.py list --project "$PROJECT" --ref main --status failed --json',
+            },
+            {
+                "description": "Triage the latest failed pipeline with bounded sanitized job log tails",
+                "command": 'gitlab_pipeline.py triage --project "$PROJECT" --ref main --lines 80 --json',
+            },
+            {
                 "description": "Live-plan a pipeline start (prints plan_digest)",
                 "command": 'gitlab_pipeline.py start --project "$PROJECT" --ref main --live-plan --json',
             },
@@ -1241,9 +1280,10 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             },
         ],
         "returns": (
-            "Get returns one validated pipeline and bounded jobs. Start returns an "
-            "offline or live plan, or a verified new or existing plan identity. Watch returns "
-            "bounded graph completion, success, changes and retrieve choices."
+            "Get returns one validated pipeline and bounded jobs. List returns bounded pipelines. "
+            "Triage returns one pipeline with failed jobs, runner metadata, and sanitized log tails. "
+            "Start returns an offline or live plan, or a verified new or existing plan identity. "
+            "Watch returns bounded graph completion, success, changes and retrieve choices."
         ),
     },
     "gitlab_access.py": {
@@ -1278,19 +1318,22 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--project": "exact project path or numeric ID",
             "--group": "exact group path or numeric ID",
             "--title": "milestone title for create or update",
-            "--milestone-id": "numeric milestone ID for get, update, or adjust-time",
+            "--milestone-id": "numeric milestone ID for get, update, adjust-time, or close-out",
             "--description-file": "file containing the requested description",
             "--start-date": "requested start date in YYYY-MM-DD form",
             "--due-date": "requested due date in YYYY-MM-DD form",
             "--state": "milestone state (active|closed for update; active|closed|all for list)",
             "--limit": "maximum returned milestone records for list (1-100, default 20)",
+            "--live-plan": "close-out: read live milestone and open issues for an apply-ready plan",
+            "--allow-open-issues": "close-out: explicitly allow closing when open issues remain attached",
             "--apply": "perform the validated change",
-            "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
+            "--confirm-plan": "SHA-256 fingerprint printed by the dry-run or live plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized, shareable operation receipt",
                 read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
+                live_plan=True,
             ),
         },
         "subcommands": {
@@ -1322,6 +1365,13 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "required_options": ["--milestone-id"],
                 "result_schema": GITLAB_ACTION_SCHEMA,
                 "mutates": True,
+            },
+            "close-out": {
+                "purpose": "Verify attached open issues, bind a live-plan snapshot, and close a milestone with read-back.",
+                "required_options": ["--milestone-id"],
+                "result_schema": GITLAB_COMBO_SCHEMA,
+                "mutates": True,
+                "read_back": "Composed milestone read, open-issue guard, UpdateMilestone close/date mutation, and independent GET read-back.",
             },
         },
         "examples": [
@@ -1360,6 +1410,7 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--description-file": "file containing the requested description",
             "--label": "label; repeat for multiple labels",
             "--milestone-id": "optional numeric milestone ID",
+            "--milestone": "exact milestone title filter for list",
             "--state": "issue state filter for list (opened|closed|all)",
             "--limit": "maximum returned issue records for list (1-100, default 20)",
             "--apply": "perform the validated change",
@@ -1603,8 +1654,8 @@ COMMANDS: Mapping[str, CommandDefinition] = {
     },
     "gitlab_mr.py": {
         "kind": "gitlab_merge_request",
-        "purpose": "Inspect, create, or update GitLab merge requests with independent read-back.",
-        "use_when": "Read project MRs, open an MR for selected branches, or update an existing MR's milestone or description.",
+        "purpose": "Inspect, audit merge readiness, create, or update GitLab merge requests with independent read-back.",
+        "use_when": "Read project MRs, audit merge readiness with pipeline and discussion blockers, open an MR, or update an existing MR.",
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": ("filters_records",),
         "mutates": True,
@@ -1615,24 +1666,24 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ),
         "references": ("GitLab merge requests",),
         "required_tools": ("glab",),
-        "side_effects": "get and list are read-only; confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
+        "side_effects": "get, list, and audit are read-only; confirmed apply creates one MR or updates only the selected MR's requested milestone and/or description.",
         "options": {
             "--project": "exact project path or numeric ID",
-            "--source-branch": "existing source branch for create or list filter",
-            "--target-branch": "existing target branch for create or list filter",
+            "--source-branch": "existing source branch for create, list, or audit filter",
+            "--target-branch": "existing target branch for create, list, or audit filter",
             "--title": "MR title for create",
             "--description-file": "file containing the requested MR description for create or update",
-            "--mr-iid": "project-local MR number for get or update, not its global ID",
+            "--mr-iid": "project-local MR number for get, audit, or update, not its global ID",
             "--milestone-id": "global milestone ID, not its project-local IID",
-            "--state": "MR state filter for list (opened|closed|merged|all)",
-            "--limit": "maximum returned MR records for list (1-100, default 20)",
+            "--state": "MR state filter for list or audit (opened|closed|merged|all)",
+            "--limit": "maximum returned MR records for list (1-100, default 20) or audit (1-20, default 10)",
             "--apply": "perform the confirmed MR change",
             "--confirm-plan": "SHA-256 fingerprint printed by the dry-run plan",
             "--timeout": "maximum seconds for each external request",
             **persistence_options(
                 GITLAB_MODE_POLICY,
                 "write a sanitized operation receipt",
-                read_operations=GITLAB_RESOURCE_READ_OPERATIONS,
+                read_operations=(*GITLAB_RESOURCE_READ_OPERATIONS, "audit"),
             ),
         },
         "subcommands": {
@@ -1649,6 +1700,13 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "result_schema": GITLAB_RESOURCE_READ_SCHEMA,
                 "mutates": False,
                 "read_back": "Bounded GET /projects/:id/merge_requests.",
+            },
+            "audit": {
+                "purpose": "Audit merge readiness for one MR or bounded open MRs with pipeline, failed jobs, and unresolved discussions.",
+                "required_options": [],
+                "result_schema": GITLAB_COMBO_SCHEMA,
+                "mutates": False,
+                "read_back": "Composed MR read, head pipeline read, failed jobs read, and discussions read.",
             },
             "create": {
                 "required_options": ["--source-branch", "--target-branch", "--title"],
@@ -2145,6 +2203,17 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
                         "--timeout",
                         "--receipt-out",
                     ),
+                    "audit": (
+                        "--project",
+                        "--mr-iid",
+                        "--state",
+                        "--source-branch",
+                        "--target-branch",
+                        "--search",
+                        "--limit",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
                     "create": (
                         "--project",
                         "--description-file",
@@ -2168,6 +2237,22 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
             "gitlab_pipeline.py": MappingProxyType(
                 {
                     "get": (),
+                    "list": (
+                        "--ref",
+                        "--status",
+                        "--limit",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
+                    "triage": (
+                        "--pipeline-id",
+                        "--ref",
+                        "--status",
+                        "--max-jobs",
+                        "--lines",
+                        "--timeout",
+                        "--receipt-out",
+                    ),
                     "start": (
                         "--ref",
                         "--variable",
@@ -2202,6 +2287,12 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
                         "--name-glob",
                         "--limit",
                         "--stuck-after",
+                    ),
+                    "trace": (
+                        "--project",
+                        "--lines",
+                        "--timeout",
+                        "--receipt-out",
                     ),
                 }
             ),
@@ -2299,6 +2390,12 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
                     "adjust-time": (
                         "--start-date",
                         "--due-date",
+                        "--apply",
+                        "--confirm-plan",
+                    ),
+                    "close-out": (
+                        "--live-plan",
+                        "--allow-open-issues",
                         "--apply",
                         "--confirm-plan",
                     ),

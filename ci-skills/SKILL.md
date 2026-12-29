@@ -57,13 +57,13 @@ Precedence: `--binding PATH` > `CI_SKILLS_TARGET` (or
 | Read bounded GitHub or GitLab API endpoint | `ci-api check\|get --provider github\|gitlab [--endpoint PATH]` |
 | Validate an exact-commit OpenShift build plan | `ci-binary-build` |
 | Read back GitLab target and identity | `gitlab_access.py check` |
-| Inspect a CI job or filter pipeline jobs | `gitlab_job.py get\|list` |
-| Read, start, or watch a GitLab pipeline | `gitlab_pipeline.py get\|start\|watch` |
-| Inspect, create, or update a GitLab merge request | `gitlab_mr.py get\|list\|create\|update` |
+| Inspect a CI job, filter jobs, or read a job trace | `gitlab_job.py get\|list\|trace` |
+| Read, list, triage, start, or watch a GitLab pipeline | `gitlab_pipeline.py get\|list\|triage\|start\|watch` |
+| Inspect, audit, create, or update a GitLab merge request | `gitlab_mr.py get\|list\|audit\|create\|update` |
 | Commit files to a GitLab repository | `gitlab_repository.py commit` |
 | Inspect, protect, or unprotect a GitLab branch | `gitlab_branch_protection.py get\|list\|protect\|unprotect` |
 | Inspect or update a GitLab CI/CD variable | `gitlab_variable.py get\|list\|update` |
-| Inspect, create, update, or adjust GitLab milestones | `gitlab_milestone.py get\|list\|create\|update\|adjust-time` |
+| Manage or close out GitLab milestones | `gitlab_milestone.py get\|list\|create\|update\|adjust-time\|close-out` |
 | Inspect project issues or open a GitLab bug issue | `gitlab_issue.py get\|list\|open-bug` |
 | Inspect, create, or update a GitLab wiki page | `gitlab_wiki.py get\|list\|create\|update` |
 | Manage GitLab runner records, tags, and assignments | `gitlab_runner.py get\|list\|create\|tag\|assign\|delete\|...` |
