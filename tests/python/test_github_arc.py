@@ -1057,7 +1057,13 @@ def test_delete_arc_scale_set_waits_for_finalizer_and_pods_and_rejects_unowned(
     monkeypatch.setattr(
         ARC.HelmClient, "status", lambda self, r, n, timeout: current[0]
     )
-    monkeypatch.setattr(ARC.time, "sleep", lambda _: None)
+    clock = [0.0]
+    monkeypatch.setattr(ARC.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ARC.time,
+        "sleep",
+        lambda secs: clock.__setitem__(0, clock[0] + max(float(secs), 1.0)),
+    )
 
     # Unowned caller cannot delete an owned scale set.
     unowned_delete = ARC.DeleteArcScaleSet(
@@ -1905,6 +1911,13 @@ def test_arc_cleanup_secret_rollback_and_delete_controller_barriers(
         ARC.HelmClient,
         "uninstall",
         lambda self, r, n, *, timeout: uninstalled.append((r, n)) or True,
+    )
+    clock = [0.0]
+    monkeypatch.setattr(ARC.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ARC.time,
+        "sleep",
+        lambda secs: clock.__setitem__(0, clock[0] + max(float(secs), 1.0)),
     )
     k8s2.pod_polls = [[{"metadata": {"name": "runner-pod"}}], []]
 
