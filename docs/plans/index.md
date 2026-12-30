@@ -26,7 +26,7 @@ The [CI11-TOOLS plan](../phases/CI11-TOOLS.md) distinguishes installed commands 
 | [CI12][ci12] | [Completed][exec-ci12] | IMPLEMENTED | VERIFIED (mock CSR/join) | [Onboarding][ci12-gates] |
 | [CI13][ci13] | [Completed][exec-ci13] | IMPLEMENTED | VERIFIED (PR #161 96602b5) | [Readiness][ci13-gates] |
 | [CI14][ci14] | [Completed][exec-ci14] | IMPLEMENTED | VERIFIED (mirror + Agent) | [Connections][ci14-gates] |
-| [CI15][ci15] | [Active][exec-ci15] | PARTIAL (#145,172,173) | PARTIAL (#127,96602b5; G3..6) | [Runners][ci15-gates] |
+| [CI15][ci15] | [Completed][exec-ci15] | IMPLEMENTED | VERIFIED (#127,173,177,240) | [Runners][ci15-gates] |
 | [CI16][ci16] | [Active][exec-ci16] | PARTIAL (M1 PR #162) | PARTIAL (M1 plans; G-02..04) | [Operator][ci16-gates] |
 | [CI17][ci17] | [Active][exec-ci17] | PARTIAL (M1 PR #165) | UNVERIFIED (unit; G-02..05) | [GPU][ci17-gates] |
 
@@ -39,12 +39,15 @@ phases.
 [CI13 evidence][ci13-evidence] is completed in [PR #161](https://github.com/spyroot/ci-skills/pull/161) (`96602b5`
 chain, consumer job, and interruption receipts), and CI13 is filed under completed.
 
-The completed [CI14 evidence][mirror-proof] and active [CI15 evidence][baseline] record the completed PRs and actual
-consumer job IDs and cleanup. CI14 is filed under completed. CI15 remains active: `--project-name`
+The completed [CI14 evidence][mirror-proof] and completed [CI15 evidence][baseline] record the completed PRs and actual
+consumer job IDs and cleanup. CI14 and CI15 are both filed under completed: CI15 closed with `--project-name`
 ([PR #145](https://github.com/spyroot/ci-skills/pull/145)), the `#131` fix
-([PR #172](https://github.com/spyroot/ci-skills/pull/172)), and PR-004 Kubernetes executor code
-([PR #173](https://github.com/spyroot/ci-skills/pull/173), `e8944d3`) are merged in `main`, while `G-005`
-Kubernetes-executor live proof, current-candidate `G-003` Conda proof, `G-004` ARC, and `G-006` GitLab.com remain open.
+([PR #172](https://github.com/spyroot/ci-skills/pull/172)), PR-004 Kubernetes executor
+([PR #173](https://github.com/spyroot/ci-skills/pull/173), `e8944d3`, `G-005` job `164449`), PR-002 Conda bootstrap
+([PR #177](https://github.com/spyroot/ci-skills/pull/177), `f90ee57`, `G-003` jobs `141498628111` / `176173`),
+PR-003 ARC ephemeral runners ([PR #240](https://github.com/spyroot/ci-skills/pull/240), `ea334c0`, `G-004` jobs
+`161426379686` / `161426579971`), the live `G-002` matrix, and `G-006` GitLab.com shell and Kubernetes manager
+lifecycles.
 CI16-M1 (`--live-plan` and `[registry.*]`) shipped in [PR #162](https://github.com/spyroot/ci-skills/pull/162)
 (`ac279af`) with live-plan evidence (`af6ef55`), leaving `G-CI16-02..04` open. CI17-M1 (`health-check`, `pause`,
 `resume`, `G-CI17-01` unit tests) shipped in [PR #165](https://github.com/spyroot/ci-skills/pull/165) (`47c55eb`),
@@ -62,6 +65,7 @@ Completed records live in [completed/](../exec-plans/completed/); unfinished pla
 | GitLab targets ([#133][i133]) | [Completed][exec-gitlab-targets]; PR #141/#142 | [Gates][gitlab-targets-gates] |
 | Low-context CI cmds | [Active][exec-low-context]; H1 pending on main at `3d868ac` | [Gates][low-context-gates] |
 | Phase closure | [Active][exec-closure]; one slice per unticked item | [Owning plans' gates][closure-gates] |
+| Range combos & RTT | [Active][exec-range-rtt]; M1–M5 (#236/#240 baseline) | [Gates][range-rtt-gates] |
 
 The [architecture index](../architecture/index.md) points to the existing design;
 [use cases](../use-cases.md) and [combos](../combos.md) map user outcomes to operations.
@@ -97,7 +101,7 @@ The [portability gate][portability] and [endpoint gate][endpoints] retain their 
 [exec-ci09]: ../exec-plans/active/ci09-reference-navigation.md
 [exec-ci11]: ../exec-plans/active/ci11-tool-delivery.md
 [exec-ci14]: ../exec-plans/completed/ci14-gitlab-connections.md
-[exec-ci15]: ../exec-plans/active/ci15-runner-workflows.md
+[exec-ci15]: ../exec-plans/completed/ci15-runner-workflows.md
 [exec-ci16]: ../exec-plans/active/ci16-olm-operator.md
 [exec-ci17]: ../exec-plans/active/ci17-nvidia-gpu-operator.md
 [exec-ci12]: ../exec-plans/completed/ci12-node-onboarding.md
@@ -162,7 +166,9 @@ routes and must not replace the current implementation by a wholesale branch mer
 the historical reference gaps. This reconciliation preserves those removals and publishes current remaining
 scope through the active ExecPlans.
 
-[baseline]: ../exec-plans/active/ci15-runner-workflows.md#artifacts-and-notes
+[baseline]: ../exec-plans/completed/ci15-runner-workflows.md#artifacts-and-notes
 [mirror-proof]: ../exec-plans/completed/ci14-gitlab-connections.md#artifacts-and-notes
 [exec-closure]: ../exec-plans/active/phase-closure.md
 [closure-gates]: ../exec-plans/active/phase-closure.md#verification-gates
+[exec-range-rtt]: ../exec-plans/active/range-combos-and-rtt-optimization.md
+[range-rtt-gates]: ../exec-plans/active/range-combos-and-rtt-optimization.md#verification-gates

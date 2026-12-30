@@ -403,3 +403,67 @@ and GitHub CLI, yielding digest
 `sha256:2c1db33d6e8ad6814a547cf82c3aefcc09d498dc36d2dd66c37f5c4b09a6a0cd`.
 The job printed Conda 26.9.4 and `/opt/ci-skills/env/bin/python`.
 The runner, workload namespace and temporary workflow ref were removed and read back absent.
+
+## PR #236 GitLab combos live read-back — 2026-12-27
+
+Installed candidate `b47c971` ([PR #236](https://github.com/spyroot/ci-skills/pull/236), CI run `52231499541`)
+verified all five composable GitLab read/plan verbs (`gitlab_pipeline.py list`, `gitlab_pipeline.py triage`,
+`gitlab_job.py trace`, `gitlab_mr.py audit`, and `gitlab_milestone.py close-out --live-plan`) live against
+dcloud `hott/test` (project `123`) and `spyroot/test-mirror-push` / `hott/test-mirror-push` (project `261`) alongside
+a full 8/8 candidate live-acceptance receipt refresh.
+
+## CI15 G-004 GitHub ARC ephemeral runner read-back — 2026-12-28
+
+Installed candidate for [PR #240](https://github.com/spyroot/ci-skills/pull/240) (merged as `ea334c0`, CI run
+`52643799089`) verified repository-scoped ARC (`--runner-mode ephemeral`, chart `0.15.1`, `minRunners=0`,
+`maxRunners=1`) on `spyroot/test-self-runner`:
+
+- Created owned controller (`gha-runner-scale-set-controller`) and scale set in namespace
+  `test-self-runner-ba441958eb55d9c71ff0` (`scale_set_uid: f5ce74d3-701e-4656-a338-4b8eff4edf6d`).
+- Confirmed repeat `create` returned `NO_OP` at revision `1` for both controller and scale set.
+- Dispatched two sequential consumer jobs proving automatic replenishment with distinct runner names and Pod UIDs
+  and zero leftover runner Pods:
+  - [Run 52202207343 / job 161426379686](https://github.com/spyroot/test-self-runner/actions/runs/52202207343/job/161426379686):
+    `success` in `17s`, runner `ci15-arc-smoke-runner-ndwr5`, Pod UID `e48062c0-2835-41a9-a2de-9efc53e0f382`,
+    post-job Pods `0`.
+  - [Run 52202269905 / job 161426579971](https://github.com/spyroot/test-self-runner/actions/runs/52202269905/job/161426579971):
+    `success` in `18s`, runner `ci15-arc-smoke-runner-dbrtc`, Pod UID `5148318d-8418-4d19-a4ff-4c85b439c61f`,
+    post-job Pods `0`.
+- Confirmed `delete --runner-mode ephemeral` (`APPLIED`), repeat `delete` (`NO_OP`), and independent absence reads
+  for namespace, Helm releases, and cluster RBAC.
+
+Final PR #240 candidate bench receipts were captured on `b55f84f` (`functional_digest`:
+`467c4bdc4aa82bdf400b07f0846e74797aa641a392837e42f635746554a3deff`, mirror `105` / repo `1517311039`, agent `101`,
+proof pipeline `37383` / job `357014`, `check_live_acceptance.py` `8/8 PASS`, `problems: []`).
+
+## CI15 G-002 placement, protection, and borrowed-namespace read-back — 2026-12-28
+
+Live matrix run on `hott/test-self-runner` (project `262`) and `spyroot/test-self-runner` verified:
+
+- Missing explicit `--namespace` rejected fail-closed (`BLOCKED` `selected_namespace_missing`) on both GitHub
+  and GitLab manager commands before any mutation.
+- GitLab `--protected true` (`runner 155`, `ref_protected`), `--protected false` (`runner 156`, `not_protected`),
+  and omitted (`runner 157`, `not_protected`) matched independent provider read-back.
+- Manager protection mismatch rejected fail-closed (`BLOCKED` `runner_protection_readback_mismatch`) in both
+  directions.
+- Borrowed namespace `ci15-g002-borrowed-ns` (UID `ff2b2507-5aa0-41b3-884d-952a99e2c8b2`) was observed as
+  `borrowed` / `preserved`, reused through ARC create and delete, and retained with unchanged UID
+  (`DeleteGitHubNamespace` returned `NO_OP`). All temporary runners (`155`, `156`, `157`) and the borrowed test
+  namespace were cleaned up and read back absent.
+
+## CI15 G-006 GitLab.com (`--gitlab public`) read-back — 2026-12-29
+
+Installed candidates exercised `--gitlab public` against GitLab.com `spyroot/test-self-runner` (project `88575800`,
+GitLab `19.8.0-pre`) for both executors:
+
+- **Shell executor:** Created runner `62371432` (`not_protected`, tag `ci15-g006-shell`), deployed shell manager
+  (`run_id: 0b4f9dc5f22ee6118bc0a0dbdc6bdc6e`, namespace `test-self-runner-d3030dea2007f1064867`, `PASS`), cleanly
+  deleted manager and runner, and confirmed absence.
+- **Kubernetes executor:** Created runner `62371804` (`not_protected`, tag `ci15-g006-k8s`), deployed Helm manager
+  (`run_id: 6fec29003b31e0844b2ab3f081601dc4`, namespace `test-self-runner-d31a7df5ce19c0db1086`, UID
+  `1804c9cd-8f67-4c9b-81a7-c042cc3d71d4`, `PASS`), cleanly deleted manager (`PASS`) and runner record (`PASS`), and
+  independently verified `[]` runners remaining via `ci-api get --gitlab public`.
+- **External SaaS account gate:** `gitlab_pipeline.py start` returned GitLab.com `HTTP 400` (`provider_400`) because
+  free-tier GitLab.com accounts require external credit-card identity verification before pipeline creation is enabled.
+  Recorded as an accepted external provider boundary alongside the passing GitLab.com manager lifecycles and passing
+  private-instance consumer jobs for both executors.
