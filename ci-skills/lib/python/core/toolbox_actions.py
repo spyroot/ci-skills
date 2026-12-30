@@ -35,11 +35,17 @@ from lib.python.core.endpoints import (
     ROUTING_RESULT_KEY,
 )
 from lib.python.core.executor import WorkflowExecutor
+from lib.python.core.github.arc import (
+    ARC_TOKEN_FILE_REQUIRED,
+    ArcAction,
+    ArcControllerOwnership,
+)
 from lib.python.core.harbor.registry_mirror import (
     HarborCallback,
     TagSnapshot,
     image_at_digest,
 )
+from lib.python.core.helm.native import HelmError
 from lib.python.core.json_types import (
     JSONObject,
     JSONValue,
@@ -49,7 +55,11 @@ from lib.python.core.json_types import (
 )
 from lib.python.core.kubernetes.kubernetes import K8SCallback, KubernetesError
 from lib.python.core.kubernetes.resources import ResourceSet
-from lib.python.core.kubernetes.run_scope import RUN_ID_LIMIT, RunScope
+from lib.python.core.kubernetes.run_scope import (
+    RUN_ID_LIMIT,
+    RunScope,
+    validate_namespace,
+)
 from lib.python.core.kubernetes.runner import published_image
 from lib.python.core.kubernetes.runner_scope import observe_namespace, scope_key
 from lib.python.core.project_binding import resolve_target
@@ -64,8 +74,16 @@ from lib.python.core.runner_identity import (
     validate_project_name,
 )
 from lib.python.core.runner_options import (
+    ARC_OPTIONS_REQUIRE_EPHEMERAL,
+    ARC_REJECTS_RUNNER_LABELS,
+    RUNNER_MODE_EPHEMERAL,
+    RUNNER_MODE_PERSISTENT,
     SingleValue,
     kubernetes_runner_name,
+    parse_arc_capacity,
+    parse_arc_chart_version,
+    parse_arc_controller_release,
+    parse_runner_mode,
     runner_tags,
 )
 from lib.python.core.runner_scope import (
@@ -203,6 +221,16 @@ class WorkflowAction(SkillAction):
         :type: DeliveryState
 
         Typed state shared by the declared ordered callbacks.
+
+    .. attribute :: runner_mode
+        :type: str
+
+        GitHub runner lifecycle mode (``persistent`` or ``ephemeral``).
+
+    .. attribute :: arc
+        :type: Optional[ArcAction]
+
+        Prepared ARC inputs when ``runner_mode`` is ``ephemeral``.
     """
 
     args: argparse.Namespace
@@ -214,6 +242,8 @@ class WorkflowAction(SkillAction):
     resolved_runner_name: ResolvedName | None = field(init=False, default=None)
     resolved_description: ResolvedName | None = field(init=False, default=None)
     runner: RunnerAction = field(init=False)
+    runner_mode: str = field(init=False, default=RUNNER_MODE_PERSISTENT)
+    arc: Optional[ArcAction] = field(init=False, default=None)
     spec: Optional[ToolboxSpec] = None
     resolved_base: Optional[str] = None
     resolved_source: Optional[str] = None
@@ -274,10 +304,10 @@ class WorkflowAction(SkillAction):
         ownership_id = None
         if args.kind == "harbor_push":
             return
-        namespace = getattr(args, "namespace", "") or (
+        namespace = getattr(args, "namespace", None) or (
             self.spec.namespace if self.spec else ""
         )
-        name = getattr(args, "name", "") or (self.spec.app if self.spec else "")
+        name = getattr(args, "name", None) or (self.spec.app if self.spec else "")
         if args.kind == "create_selfhosted_runner":
             self.repository_identity = resolve_repository(
                 self.target.github.repository if self.target.github else None
@@ -307,7 +337,7 @@ class WorkflowAction(SkillAction):
             name = self.resolved_runner_name.value
         if not namespace or not name:
             raise ValueError("namespace_and_name_required")
-        source_root = getattr(args, "runner_root", "") or ""
+        source_root = getattr(args, "runner_root", None) or ""
         labels = (
             runner_tags(
                 tuple(getattr(args, "label", [])),
@@ -332,6 +362,55 @@ class WorkflowAction(SkillAction):
             ownership_id=ownership_id,
         )
         if args.kind == "create_selfhosted_runner":
+            self.runner_mode = parse_runner_mode(getattr(args, "runner_mode", None))
+            arc_flag_values = (
+                getattr(args, "arc_controller_namespace", None),
+                getattr(args, "arc_controller_release", None),
+                getattr(args, "chart_version", None),
+                getattr(args, "min_runners", None),
+                getattr(args, "max_runners", None),
+            )
+            if self.runner_mode == RUNNER_MODE_PERSISTENT and any(
+                val is not None for val in arc_flag_values
+            ):
+                raise ValueError(ARC_OPTIONS_REQUIRE_EPHEMERAL)
+            if self.runner_mode == RUNNER_MODE_EPHEMERAL:
+                if getattr(args, "label", None):
+                    raise ValueError(ARC_REJECTS_RUNNER_LABELS)
+                min_runners, max_runners = parse_arc_capacity(
+                    getattr(args, "min_runners", None),
+                    getattr(args, "max_runners", None),
+                )
+                chart_version = parse_arc_chart_version(
+                    getattr(args, "chart_version", None)
+                )
+                raw_ctrl_ns = getattr(args, "arc_controller_namespace", None)
+                ctrl_ns_explicit = raw_ctrl_ns is not None
+                ctrl_ns = (
+                    validate_namespace(raw_ctrl_ns) if ctrl_ns_explicit else namespace
+                )
+                ctrl_rel = parse_arc_controller_release(
+                    getattr(args, "arc_controller_release", None)
+                )
+                arc_token_file = (
+                    self.target.github.arc_token_file if self.target.github else None
+                )
+                if args.action != "delete" and arc_token_file is None:
+                    raise ValueError(ARC_TOKEN_FILE_REQUIRED)
+                self.arc = ArcAction(
+                    namespace=namespace,
+                    scale_set_name=name,
+                    source_root=source_root,
+                    timeout=args.timeout,
+                    ownership_id=ownership_id or name,
+                    controller_namespace=ctrl_ns,
+                    controller_namespace_explicit=ctrl_ns_explicit,
+                    controller_release=ctrl_rel,
+                    requested_chart_version=chart_version,
+                    min_runners=min_runners,
+                    max_runners=max_runners,
+                    token_file=arc_token_file,
+                )
             source = (
                 ScopeSource.EXPLICIT
                 if getattr(args, "namespace", None)
@@ -358,7 +437,7 @@ class WorkflowAction(SkillAction):
         self._validate()
         args = self.args
         self.context.args = args
-        selected_spec = getattr(args, "spec", "")
+        selected_spec = getattr(args, "spec", None)
         if selected_spec:
             self.spec = ToolboxSpec.from_path(Path(selected_spec).expanduser())
         if args.action in ("create", "update") and self.spec is None:
@@ -415,67 +494,90 @@ class WorkflowAction(SkillAction):
         :raises TypeError: If an operation input cannot be encoded as JSON.
         """  # noqa: DOC502 - State access and plan serialization can fail.
         github = asdict(self.target.github) if self.target.github else None
-        if github and github["token_file"] is not None:
-            github["token_file"] = str(github["token_file"])
-        return plan_digest(
-            {
-                "project_name": self.project_name,
-                "consumer_name": self.consumer_name.value or None,
-                "identity": {
-                    "repository": self.repository_identity.reference,
-                    "source": self.repository_identity.source,
-                    "name": self.resolved_runner_name.value
-                    if self.resolved_runner_name
-                    else None,
-                    "name_source": self.resolved_runner_name.source
-                    if self.resolved_runner_name
-                    else None,
-                },
-                "scopes": [
-                    {
-                        "namespace": scope.namespace,
-                        "uid": scope.uid,
-                        "ownership": scope.ownership,
-                        "source": scope.source,
-                    }
-                    for scope in self.context.runner_scopes.values()
-                ],
-                "kind": self.args.kind,
-                "operation": self.args.action,
-                "skill": copy_json(self.target.skill),
-                "tested_revision": self.target.tested_revision,
-                "target_file": str(self.target.source_file),
-                "target_source": self.target.source_kind,
-                GITHUB_AUTHORITY: github,
-                KUBERNETES_AUTHORITY: {
-                    "context": self.target.kubernetes.context,
-                    "server": self.target.kubernetes.server,
-                }
-                if self.target.kubernetes
+        if github:
+            for key in ("token_file", "arc_token_file"):
+                if github.get(key) is not None:
+                    github[key] = str(github[key])
+        document: MutableMapping[str, JSONValue] = {
+            "project_name": self.project_name,
+            "consumer_name": self.consumer_name.value or None,
+            "identity": {
+                "repository": self.repository_identity.reference,
+                "source": self.repository_identity.source,
+                "name": self.resolved_runner_name.value
+                if self.resolved_runner_name
                 else None,
-                HARBOR_AUTHORITY: {
-                    "url": self.target.harbor.url,
-                    "project": self.target.harbor.project,
-                }
-                if self.target.harbor
+                "name_source": self.resolved_runner_name.source
+                if self.resolved_runner_name
                 else None,
-                "registry_inputs": {
-                    key: getattr(self.args, key, None)
-                    for key in ("source_image", "repository", "tag", "image")
-                },
-                "specification": self.spec.fingerprint if self.spec else None,
-                "build_candidate": (
-                    self.build_candidate.image
-                    if self.build_candidate is not None
+            },
+            "scopes": [
+                {
+                    "namespace": scope.namespace,
+                    "uid": scope.uid,
+                    "ownership": scope.ownership,
+                    "source": scope.source,
+                }
+                for scope in self.context.runner_scopes.values()
+            ],
+            "kind": self.args.kind,
+            "operation": self.args.action,
+            "skill": copy_json(self.target.skill),
+            "tested_revision": self.target.tested_revision,
+            "target_file": str(self.target.source_file),
+            "target_source": self.target.source_kind,
+            GITHUB_AUTHORITY: github,
+            KUBERNETES_AUTHORITY: {
+                "context": self.target.kubernetes.context,
+                "server": self.target.kubernetes.server,
+            }
+            if self.target.kubernetes
+            else None,
+            HARBOR_AUTHORITY: {
+                "url": self.target.harbor.url,
+                "project": self.target.harbor.project,
+            }
+            if self.target.harbor
+            else None,
+            "registry_inputs": {
+                key: getattr(self.args, key, None)
+                for key in ("source_image", "repository", "tag", "image")
+            },
+            "specification": self.spec.fingerprint if self.spec else None,
+            "build_candidate": (
+                self.build_candidate.image if self.build_candidate is not None else None
+            ),
+            "base_image": self.resolved_base,
+            "source_image": self.resolved_source,
+            "runner": asdict(self.runner) if self.args.kind != "harbor_push" else None,
+        }
+        if self.arc is not None:
+            controller = self.context.arc_controller
+            document["runner_mode"] = self.runner_mode
+            document["arc"] = {
+                "controller_namespace": self.arc.controller_namespace,
+                "controller_release": self.arc.controller_release,
+                "chart_version": (
+                    controller.chart_version
+                    if controller is not None
+                    else self.arc.requested_chart_version
+                ),
+                "controller_ownership": (
+                    ArcControllerOwnership.BORROWED.value
+                    if controller is not None and controller.borrowed
+                    else ArcControllerOwnership.OWNED.value
+                    if controller is not None and controller.owned
+                    else ArcControllerOwnership.PLANNED_OWNED.value
+                ),
+                "min_runners": self.arc.min_runners,
+                "max_runners": self.arc.max_runners,
+                "token_file": (
+                    str(self.arc.token_file)
+                    if self.arc.token_file is not None
                     else None
                 ),
-                "base_image": self.resolved_base,
-                "source_image": self.resolved_source,
-                "runner": asdict(self.runner)
-                if self.args.kind != "harbor_push"
-                else None,
             }
-        )
+        return plan_digest(document)
 
     @property
     def repository(self) -> str:
@@ -533,12 +635,11 @@ class WorkflowAction(SkillAction):
         self,
         factory: Callable[[], WorkflowExecutor[DeliveryState]],
         output: MutableMapping[str, JSONValue],
-    ) -> bool:
+    ) -> None:
         """Prepare and run the workflow selected by the caller's known mode.
 
         :param factory: Constructs the already ordered callback collection after preparation.
         :param output: Report whose status and target identity this method updates.
-        :returns: Whether a live executor was created rather than an offline plan.
         :raises ValueError: If inputs or operation-specific verification are invalid.
         :raises OSError: If configured files or native commands cannot be accessed.
         :raises APIError: If registry or GitHub operations fail.
@@ -553,11 +654,10 @@ class WorkflowAction(SkillAction):
         if self.args.dry_run:
             self.digest = self.fingerprint()
             output["status"] = DRY_RUN
-            return False
+            return
         executor = factory()
         executor.run()
         output["status"] = PASS if self.args.apply else PLANNED
-        return True
 
     def execute(self, factory: Callable[[], WorkflowExecutor[DeliveryState]]) -> int:
         """Run the declared workflow and emit its existing versioned report envelope.
@@ -575,17 +675,39 @@ class WorkflowAction(SkillAction):
             return emit_result(describe(COMMAND_BY_KIND[args.kind]), args)
         output = report(args.kind, "", {}, [], [])
         errors: MutableSequence[JSONObject] = []
-        executed = False
         if args.log_level == "debug" and args.log_file:
             output["trace_artifact"] = str(args.log_file)
         try:
-            executed = self._execute(factory, output)
-        except (ValueError, OSError, APIError, KubernetesError, ToolboxError) as exc:
+            self._execute(factory, output)
+        except (
+            ValueError,
+            OSError,
+            APIError,
+            KubernetesError,
+            HelmError,
+            ToolboxError,
+        ) as exc:
             output["status"] = BLOCKED
             errors.append({"source": args.kind, "reason": str(exc)})
         records = self._records()
+        filters: dict[str, JSONValue] = {}
+        if self.arc is not None:
+            ctrl = self.context.arc_controller
+            filters = {
+                "runner_mode": self.runner_mode,
+                "controller_namespace": self.arc.controller_namespace,
+                "controller_release": self.arc.controller_release,
+                "chart_version": (
+                    ctrl.chart_version
+                    if ctrl is not None
+                    else self.arc.requested_chart_version
+                ),
+                "min_runners": self.arc.min_runners,
+                "max_runners": self.arc.max_runners,
+            }
         output.update(
             access=self.context.access_evidence,
+            filters=filters,
             records=records,
             errors=errors,
             operation=getattr(args, "action", None),
@@ -597,7 +719,7 @@ class WorkflowAction(SkillAction):
         if routing is not None:
             output[ROUTING_RESULT_KEY] = routing.as_dict()
             output["schema_version"] = ROUTED_RESULT_SCHEMA_VERSION
-        if executed or self.context.results:
+        if output["status"] in (PASS, PLANNED) or self.context.results:
             output["cleanup"] = {
                 "status": BLOCKED if self.context.cleanup_failures else PASS,
                 "failures": copy_json(self.context.cleanup_failures),
@@ -648,12 +770,12 @@ class ConfirmWorkflow(HarborCallback[WorkflowAction]):
         if workflow.spec is not None and workflow.resolved_base is None:
             digest = self.state.harbor.inspect(workflow.spec.base_image)
             workflow.resolved_base = image_at_digest(workflow.spec.base_image, digest)
-        source = getattr(workflow.args, "source_image", "")
+        source = getattr(workflow.args, "source_image", None)
         if source:
             digest = self.state.harbor.inspect(source)
             workflow.resolved_source = image_at_digest(source, digest)
             self.state.source_image = workflow.resolved_source
-        image = getattr(workflow.args, "image", "")
+        image = getattr(workflow.args, "image", None)
         if image:
             self.state.published_image = published_image(image)
         workflow.prepare_build_candidate(self.state)
@@ -871,12 +993,12 @@ class DeleteToolbox(RegistryToolboxCallback):
         }
         if current is not None and resources.owns(current):
             annotations = build_annotations(current)
-            image = annotations.get(IMAGE_ANNOTATION, "")
+            image = annotations.get(IMAGE_ANNOTATION)
             prefix = (
                 f"{self.state.harbor.target.host}/{self.state.harbor.target.project}/"
                 f"{spec.image_repository}:"
             )
-            if image.startswith(prefix):
+            if image and image.startswith(prefix):
                 reference = image[len(prefix) :]
                 digest = annotations.get(DIGEST_ANNOTATION)
                 if (

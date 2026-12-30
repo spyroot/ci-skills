@@ -440,6 +440,7 @@ TARGET_CONTRACT = TargetContract(
             # The selected target declares which checks branch protection
             # must require; publication setup verifies their live read-back.
             + Field.of(Role.VALUE, "required_checks"),
+            (Table("arc", Field.of(Role.ACCESS, "token_file")),),
         ),
         Table(
             GITLAB_AUTHORITY,

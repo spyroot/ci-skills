@@ -196,7 +196,9 @@ def test_the_contract_accepts_exactly_the_keys_the_parser_accepted() -> None:
         "repository",
         "token_file",
         "required_checks",
+        "arc",
     }
+    assert contract.names(f"{GITHUB_AUTHORITY}.arc") == {"token_file"}
     assert contract.names(GITLAB_AUTHORITY) == {
         "url",
         "token_file",
@@ -1061,3 +1063,70 @@ def test_named_profile_gate_rejects_one_unknown_or_mistyped_declaration(
     assert code == GATE_LIB.ExitCode.FAIL
     assert record["status"] == "FAIL"
     assert ("undeclared", rejected) in _rules(record)
+
+
+def test_target_contract_walk_routing_canonical_path_and_declares_invariants() -> None:
+    """Pin Table.walk, Field.of, routing_table, canonical_path, names, and declares.
+
+    :returns: None; assertions kill every boundary mutant in ``core.endpoints``.
+    """
+    fields = ENDPOINTS.Field.of(ENDPOINTS.Role.ACCESS, "alpha", "beta")
+    assert fields == (
+        ENDPOINTS.Field("alpha", ENDPOINTS.Role.ACCESS),
+        ENDPOINTS.Field("beta", ENDPOINTS.Role.ACCESS),
+    )
+
+    child = ENDPOINTS.Table("sub", ENDPOINTS.Field.of(ENDPOINTS.Role.ACCESS, "token"))
+    root = ENDPOINTS.Table(
+        "svc", ENDPOINTS.Field.of(ENDPOINTS.Role.ENDPOINT, "url"), (child,)
+    )
+    assert [path for path, _ in root.walk()] == [
+        "svc",
+        "svc.url",
+        "svc.sub",
+        "svc.sub.token",
+    ]
+    assert [path for path, _ in root.walk("p.")] == [
+        "p.svc",
+        "p.svc.url",
+        "p.svc.sub",
+        "p.svc.sub.token",
+    ]
+
+    routing_tbl = ENDPOINTS.Table(
+        "svc_routing", ENDPOINTS.Field.of(ENDPOINTS.Role.VALUE, "default")
+    )
+    with_routing = ENDPOINTS.TargetContract((root,), routing=routing_tbl)
+    without_routing = ENDPOINTS.TargetContract((root,), routing=None)
+    assert with_routing.routing_table() == "svc_routing"
+    assert with_routing.declares("svc_routing", table=True) is True
+    assert with_routing.declares("svc_routing.default", table=False) is True
+    assert without_routing.routing_table() is None
+    assert without_routing.declares("svc_routing") is False
+
+    # Empty/whitespace path exercises parts=() guards without IndexError; quoted path exercises dotted_path(parts).
+    assert ENDPOINTS.TARGET_CONTRACT.canonical_path("") == ""
+    assert ENDPOINTS.TARGET_CONTRACT.canonical_path("   ") == "   "
+    assert ENDPOINTS.TARGET_CONTRACT.canonical_path(' "nope" . "k" ') == "nope.k"
+
+    with pytest.raises(KeyError) as exc_info:
+        ENDPOINTS.TARGET_CONTRACT.names(UNKNOWN_AUTHORITY)
+    assert f"no table {UNKNOWN_AUTHORITY!r} in the target contract" in str(
+        exc_info.value
+    )
+
+    assert ENDPOINTS.TARGET_CONTRACT.declares(UNKNOWN_AUTHORITY) is False
+    assert ENDPOINTS.TARGET_CONTRACT.declares(UNKNOWN_AUTHORITY, table=True) is False
+    assert ENDPOINTS.TARGET_CONTRACT.declares(UNKNOWN_AUTHORITY, table=False) is False
+    assert ENDPOINTS.TARGET_CONTRACT.declares(GITHUB_AUTHORITY) is True
+    assert ENDPOINTS.TARGET_CONTRACT.declares(GITHUB_AUTHORITY, table=True) is True
+    assert ENDPOINTS.TARGET_CONTRACT.declares(GITHUB_AUTHORITY, table=False) is False
+    assert ENDPOINTS.TARGET_CONTRACT.declares(f"{GITHUB_AUTHORITY}.host") is True
+    assert (
+        ENDPOINTS.TARGET_CONTRACT.declares(f"{GITHUB_AUTHORITY}.host", table=False)
+        is True
+    )
+    assert (
+        ENDPOINTS.TARGET_CONTRACT.declares(f"{GITHUB_AUTHORITY}.host", table=True)
+        is False
+    )

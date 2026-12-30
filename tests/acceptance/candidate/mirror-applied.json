@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-28T00:27:26.738993+00:00",
+  "captured_at": "2026-12-29T22:59:54.326346+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "aef416d133a50b46289ca786262b17d52154d142ffa706f646c7327b1bd537c8",
+  "plan_digest": "c932d7ee9d3381a44d1369ee1b00d89b6860cfb4ff5ba9e11540e3c5267bd4ee",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1514422649,
+        "id": 1517311039,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 98,
+        "id": 105,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-28T00:27:21.698Z",
+        "last_successful_update_at": "2026-12-29T22:59:47.453Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "902075e04613ecdc08e4c241115b300c73a4b3d434fb1b286285d9be3f23b021",
-    "file_count": 351,
-    "functional_digest": "28ad7fe707a1cefbeaa18322ce8ff645f15e851bd2128c995a89fbda6a7323db",
+    "digest": "839db0e843d605a9249b33302569cf3cece3f8b58f631e0235ea0bb2f5d9a82b",
+    "file_count": 352,
+    "functional_digest": "467c4bdc4aa82bdf400b07f0846e74797aa641a392837e42f635746554a3deff",
     "revision": {
       "source": "installer_record",
-      "value": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb",
+      "value": "b55f84f885ee1eab02d774a5f8cd87c37670caeb",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb"
+  "tested_revision": "b55f84f885ee1eab02d774a5f8cd87c37670caeb"
 }

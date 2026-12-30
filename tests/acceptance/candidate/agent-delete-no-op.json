@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-28T02:42:30.248058+00:00",
+  "captured_at": "2026-12-29T23:35:13.551820+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
@@ -13,12 +13,12 @@
     "operation": "delete",
     "project": "hott/test",
     "project_name": null,
-    "run_id": "pr-combos-agent3"
+    "run_id": "pr-arc-agent5"
   },
   "kind": "gitlab_agent",
   "mutated": false,
   "operation": "delete",
-  "plan_digest": "d4a49ff2577228f41ce218d09e046e57c08b6b348a85eed0f14a6a37144acaae",
+  "plan_digest": "6bca3ece4db703ceae3bc9ad63803a421abe6591f606ebd6271881990fe5cc17",
   "records": [
     {
       "absence": {
@@ -40,7 +40,7 @@
         "project_id": 123,
         "registration_credential_http_status": null,
         "registration_credential_ids": [],
-        "release": "test-agent-d02c6ec6b065891f",
+        "release": "test-agent-2ad918a9975c197d",
         "release_revision": null,
         "release_storage_uid": null,
         "resources": []
@@ -55,7 +55,7 @@
         "project_id": 123,
         "registration_credential_http_status": null,
         "registration_credential_ids": [],
-        "release": "test-agent-d02c6ec6b065891f",
+        "release": "test-agent-2ad918a9975c197d",
         "release_revision": null,
         "release_storage_uid": null,
         "resources": []
@@ -153,12 +153,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "902075e04613ecdc08e4c241115b300c73a4b3d434fb1b286285d9be3f23b021",
-    "file_count": 351,
-    "functional_digest": "28ad7fe707a1cefbeaa18322ce8ff645f15e851bd2128c995a89fbda6a7323db",
+    "digest": "839db0e843d605a9249b33302569cf3cece3f8b58f631e0235ea0bb2f5d9a82b",
+    "file_count": 352,
+    "functional_digest": "467c4bdc4aa82bdf400b07f0846e74797aa641a392837e42f635746554a3deff",
     "revision": {
       "source": "installer_record",
-      "value": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb",
+      "value": "b55f84f885ee1eab02d774a5f8cd87c37670caeb",
       "verified": true
     }
   },
@@ -167,13 +167,13 @@
       "agent": {
         "absent": true,
         "http_status": 404,
-        "id": 93,
+        "id": 101,
         "preserved": false
       },
       "registration_credential": {
         "absent": true,
         "http_status": 404,
-        "id": 91,
+        "id": 99,
         "preserved": false
       },
       "release_absent": true,
@@ -190,110 +190,110 @@
         {
           "absent": true,
           "kind": "ConfigMap",
-          "name": "test-agent-recovery-d02c6ec6b065891f",
+          "name": "test-agent-recovery-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "cd441c50-d4eb-4b4b-b732-71b46f6d45a1"
+          "uid": "003a565b-b961-4d67-9be6-fa583affc959"
         },
         {
           "absent": true,
           "kind": "Secret",
-          "name": "test-agent-token-d02c6ec6b065891f",
+          "name": "test-agent-token-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "b0d84a61-93b0-4715-ab47-25766fdec500"
+          "uid": "cbd9d069-4a4f-4986-95f4-6a30197299ff"
         },
         {
           "absent": true,
           "kind": "Secret",
-          "name": "sh.helm.release.v1.test-agent-d02c6ec6b065891f.v1",
+          "name": "sh.helm.release.v1.test-agent-2ad918a9975c197d.v1",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "e750dda6-cbeb-4585-9d5e-d5eaf619218d"
+          "uid": "2f0d562c-3fe3-4608-85fe-2f8f78e706d1"
         },
         {
           "absent": true,
           "kind": "ServiceAccount",
-          "name": "test-agent-d02c6ec6b065891f",
+          "name": "test-agent-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "f5598238-91be-4b65-b0f6-1cd2e34f0bec"
+          "uid": "30123919-ce62-46dd-9aac-f413ac3c3c02"
         },
         {
           "absent": true,
           "kind": "ClusterRoleBinding",
-          "name": "ci15-evidence-agent-container:test-agent-d02c6ec6b065891f-cluster-admin",
+          "name": "ci15-evidence-agent-container:test-agent-2ad918a9975c197d-cluster-admin",
           "namespace": "",
           "observed_uid": null,
           "preserved": false,
-          "uid": "3283e95f-f25f-4c2d-9eae-f43561a51219"
+          "uid": "02103d5a-2763-48c1-ad90-b08f8e43d7f3"
         },
         {
           "absent": true,
           "kind": "Service",
-          "name": "test-agent-d02c6ec6b065891f-service",
+          "name": "test-agent-2ad918a9975c197d-service",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "56cffa36-b153-492a-8022-590010309ab0"
+          "uid": "50ac8513-7a58-4b04-9c4d-8380bffaff67"
         },
         {
           "absent": true,
           "kind": "Deployment",
-          "name": "test-agent-d02c6ec6b065891f-v2",
+          "name": "test-agent-2ad918a9975c197d-v2",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "87588389-9c5e-40b7-8dac-d3771b5590fd"
+          "uid": "c034fa38-5fc2-4675-9d2a-d8752e8ea75a"
         },
         {
           "absent": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-nx9tq",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-mslwc",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "8f0aa6b6-0c5b-4251-9319-aad62160b9ce"
+          "uid": "3aaa9d42-24ee-4b0a-a2ce-2f46f81eac66"
         },
         {
           "absent": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-rf5rw",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-r888w",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "d86538d9-b213-407c-b64d-e87201a1ee6a"
+          "uid": "628e062b-9ff4-4cdf-9dca-e7fac741a6c0"
         },
         {
           "absent": true,
           "kind": "ReplicaSet",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "349a2e15-9eda-4184-9887-199b62611710"
+          "uid": "1395586b-926c-49cb-9e97-491924d760c8"
         },
         {
           "absent": true,
           "kind": "Lease",
-          "name": "agent-93-lock",
+          "name": "agent-101-lock",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "467c951b-8c3f-42d9-94bf-3b4a9669c681"
+          "uid": "9854690b-4ba2-46dc-8d5d-114116c456eb"
         }
       ],
       "run_resources_absent": true
     },
-    "captured_at": "2026-12-28T02:44:18.220864+00:00",
+    "captured_at": "2026-12-29T23:36:45.486218+00:00",
     "execution_host": "1.0.0.127.in-addr.arpa",
     "kind": "gitlab_agent_smoke_cleanup",
     "original_ownership": {
-      "agent_id": 93,
+      "agent_id": 101,
       "agent_name": "test",
       "app_version": "v19.5.0",
       "chart_sha256": "5a780463754750aeac46b6baf09b125a0277ff8c4220780ccb40cb8b0ff227ac",
@@ -307,24 +307,24 @@
         "registration_credential": true,
         "release": true
       },
-      "credential_resource_name": "test-agent-token-d02c6ec6b065891f",
-      "credential_resource_uid": "b0d84a61-93b0-4715-ab47-25766fdec500",
+      "credential_resource_name": "test-agent-token-2ad918a9975c197d",
+      "credential_resource_uid": "cbd9d069-4a4f-4986-95f4-6a30197299ff",
       "image_digest": "sha256:49dd7b857f3e3de9967c89bc1b3a8e583b23c3eb9ea8e5112dbaeaa5f1336405",
       "kind": "gitlab_agent_ownership",
       "namespace": "ci15-evidence-agent-container",
       "namespace_uid": "3c16db94-1c35-4544-933d-530599350934",
       "origin": "https://gitlab.dcloud.run",
-      "ownership_record_name": "test-agent-recovery-d02c6ec6b065891f",
-      "ownership_record_uid": "cd441c50-d4eb-4b4b-b732-71b46f6d45a1",
+      "ownership_record_name": "test-agent-recovery-2ad918a9975c197d",
+      "ownership_record_uid": "003a565b-b961-4d67-9be6-fa583affc959",
       "preexisting_registration_credential_ids": [],
       "project_id": 123,
       "project_path": "hott/test",
-      "registration_credential_id": 91,
-      "registration_credential_name": "test-agent-token-d02c6ec6b065891f",
-      "release": "test-agent-d02c6ec6b065891f",
+      "registration_credential_id": 99,
+      "registration_credential_name": "test-agent-token-2ad918a9975c197d",
+      "release": "test-agent-2ad918a9975c197d",
       "release_revision": 1,
-      "release_storage_name": "sh.helm.release.v1.test-agent-d02c6ec6b065891f.v1",
-      "release_storage_uid": "e750dda6-cbeb-4585-9d5e-d5eaf619218d",
+      "release_storage_name": "sh.helm.release.v1.test-agent-2ad918a9975c197d.v1",
+      "release_storage_uid": "2f0d562c-3fe3-4608-85fe-2f8f78e706d1",
       "resources": [
         {
           "api_version": "v1",
@@ -339,103 +339,103 @@
           "api_version": "v1",
           "created": true,
           "kind": "ConfigMap",
-          "name": "test-agent-recovery-d02c6ec6b065891f",
+          "name": "test-agent-recovery-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "cd441c50-d4eb-4b4b-b732-71b46f6d45a1"
+          "uid": "003a565b-b961-4d67-9be6-fa583affc959"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "Secret",
-          "name": "test-agent-token-d02c6ec6b065891f",
+          "name": "test-agent-token-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "b0d84a61-93b0-4715-ab47-25766fdec500"
+          "uid": "cbd9d069-4a4f-4986-95f4-6a30197299ff"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "Secret",
-          "name": "sh.helm.release.v1.test-agent-d02c6ec6b065891f.v1",
+          "name": "sh.helm.release.v1.test-agent-2ad918a9975c197d.v1",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "e750dda6-cbeb-4585-9d5e-d5eaf619218d"
+          "uid": "2f0d562c-3fe3-4608-85fe-2f8f78e706d1"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "ServiceAccount",
-          "name": "test-agent-d02c6ec6b065891f",
+          "name": "test-agent-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "f5598238-91be-4b65-b0f6-1cd2e34f0bec"
+          "uid": "30123919-ce62-46dd-9aac-f413ac3c3c02"
         },
         {
           "api_version": "rbac.authorization.k8s.io/v1",
           "created": true,
           "kind": "ClusterRoleBinding",
-          "name": "ci15-evidence-agent-container:test-agent-d02c6ec6b065891f-cluster-admin",
+          "name": "ci15-evidence-agent-container:test-agent-2ad918a9975c197d-cluster-admin",
           "namespace": "",
           "state": "PRESENT",
-          "uid": "3283e95f-f25f-4c2d-9eae-f43561a51219"
+          "uid": "02103d5a-2763-48c1-ad90-b08f8e43d7f3"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "Service",
-          "name": "test-agent-d02c6ec6b065891f-service",
+          "name": "test-agent-2ad918a9975c197d-service",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "56cffa36-b153-492a-8022-590010309ab0"
+          "uid": "50ac8513-7a58-4b04-9c4d-8380bffaff67"
         },
         {
           "api_version": "apps/v1",
           "created": true,
           "kind": "Deployment",
-          "name": "test-agent-d02c6ec6b065891f-v2",
+          "name": "test-agent-2ad918a9975c197d-v2",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "87588389-9c5e-40b7-8dac-d3771b5590fd"
+          "uid": "c034fa38-5fc2-4675-9d2a-d8752e8ea75a"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-nx9tq",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-mslwc",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "8f0aa6b6-0c5b-4251-9319-aad62160b9ce"
+          "uid": "3aaa9d42-24ee-4b0a-a2ce-2f46f81eac66"
         },
         {
           "api_version": "v1",
           "created": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-rf5rw",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-r888w",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "d86538d9-b213-407c-b64d-e87201a1ee6a"
+          "uid": "628e062b-9ff4-4cdf-9dca-e7fac741a6c0"
         },
         {
           "api_version": "apps/v1",
           "created": true,
           "kind": "ReplicaSet",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "349a2e15-9eda-4184-9887-199b62611710"
+          "uid": "1395586b-926c-49cb-9e97-491924d760c8"
         },
         {
           "api_version": "coordination.k8s.io/v1",
           "created": true,
           "kind": "Lease",
-          "name": "agent-93-lock",
+          "name": "agent-101-lock",
           "namespace": "ci15-evidence-agent-container",
           "state": "PRESENT",
-          "uid": "467c951b-8c3f-42d9-94bf-3b4a9669c681"
+          "uid": "9854690b-4ba2-46dc-8d5d-114116c456eb"
         }
       ],
-      "run_id": "pr-combos-agent3",
+      "run_id": "pr-arc-agent5",
       "schema_version": "1.0",
       "state": "CONNECTED"
     },
@@ -443,13 +443,13 @@
       "agent": {
         "absent": true,
         "http_status": 404,
-        "id": 93,
+        "id": 101,
         "preserved": false
       },
       "registration_credential": {
         "absent": true,
         "http_status": 404,
-        "id": 91,
+        "id": 99,
         "preserved": false
       },
       "release_absent": true,
@@ -466,109 +466,109 @@
         {
           "absent": true,
           "kind": "ConfigMap",
-          "name": "test-agent-recovery-d02c6ec6b065891f",
+          "name": "test-agent-recovery-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "cd441c50-d4eb-4b4b-b732-71b46f6d45a1"
+          "uid": "003a565b-b961-4d67-9be6-fa583affc959"
         },
         {
           "absent": true,
           "kind": "Secret",
-          "name": "test-agent-token-d02c6ec6b065891f",
+          "name": "test-agent-token-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "b0d84a61-93b0-4715-ab47-25766fdec500"
+          "uid": "cbd9d069-4a4f-4986-95f4-6a30197299ff"
         },
         {
           "absent": true,
           "kind": "Secret",
-          "name": "sh.helm.release.v1.test-agent-d02c6ec6b065891f.v1",
+          "name": "sh.helm.release.v1.test-agent-2ad918a9975c197d.v1",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "e750dda6-cbeb-4585-9d5e-d5eaf619218d"
+          "uid": "2f0d562c-3fe3-4608-85fe-2f8f78e706d1"
         },
         {
           "absent": true,
           "kind": "ServiceAccount",
-          "name": "test-agent-d02c6ec6b065891f",
+          "name": "test-agent-2ad918a9975c197d",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "f5598238-91be-4b65-b0f6-1cd2e34f0bec"
+          "uid": "30123919-ce62-46dd-9aac-f413ac3c3c02"
         },
         {
           "absent": true,
           "kind": "ClusterRoleBinding",
-          "name": "ci15-evidence-agent-container:test-agent-d02c6ec6b065891f-cluster-admin",
+          "name": "ci15-evidence-agent-container:test-agent-2ad918a9975c197d-cluster-admin",
           "namespace": "",
           "observed_uid": null,
           "preserved": false,
-          "uid": "3283e95f-f25f-4c2d-9eae-f43561a51219"
+          "uid": "02103d5a-2763-48c1-ad90-b08f8e43d7f3"
         },
         {
           "absent": true,
           "kind": "Service",
-          "name": "test-agent-d02c6ec6b065891f-service",
+          "name": "test-agent-2ad918a9975c197d-service",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "56cffa36-b153-492a-8022-590010309ab0"
+          "uid": "50ac8513-7a58-4b04-9c4d-8380bffaff67"
         },
         {
           "absent": true,
           "kind": "Deployment",
-          "name": "test-agent-d02c6ec6b065891f-v2",
+          "name": "test-agent-2ad918a9975c197d-v2",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "87588389-9c5e-40b7-8dac-d3771b5590fd"
+          "uid": "c034fa38-5fc2-4675-9d2a-d8752e8ea75a"
         },
         {
           "absent": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-nx9tq",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-mslwc",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "8f0aa6b6-0c5b-4251-9319-aad62160b9ce"
+          "uid": "3aaa9d42-24ee-4b0a-a2ce-2f46f81eac66"
         },
         {
           "absent": true,
           "kind": "Pod",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b-rf5rw",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6-r888w",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "d86538d9-b213-407c-b64d-e87201a1ee6a"
+          "uid": "628e062b-9ff4-4cdf-9dca-e7fac741a6c0"
         },
         {
           "absent": true,
           "kind": "ReplicaSet",
-          "name": "test-agent-d02c6ec6b065891f-v2-576544885b",
+          "name": "test-agent-2ad918a9975c197d-v2-6cc8bdbff6",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "349a2e15-9eda-4184-9887-199b62611710"
+          "uid": "1395586b-926c-49cb-9e97-491924d760c8"
         },
         {
           "absent": true,
           "kind": "Lease",
-          "name": "agent-93-lock",
+          "name": "agent-101-lock",
           "namespace": "ci15-evidence-agent-container",
           "observed_uid": null,
           "preserved": false,
-          "uid": "467c951b-8c3f-42d9-94bf-3b4a9669c681"
+          "uid": "9854690b-4ba2-46dc-8d5d-114116c456eb"
         }
       ],
       "run_resources_absent": true
     },
-    "run_id": "pr-combos-agent3",
-    "skill_digest": "902075e04613ecdc08e4c241115b300c73a4b3d434fb1b286285d9be3f23b021",
+    "run_id": "pr-arc-agent5",
+    "skill_digest": "839db0e843d605a9249b33302569cf3cece3f8b58f631e0235ea0bb2f5d9a82b",
     "status": "PASS_INDEPENDENT_ABSENCE_AND_REPEAT",
-    "tested_revision": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb"
+    "tested_revision": "b55f84f885ee1eab02d774a5f8cd87c37670caeb"
   },
   "status": "PASS",
   "summary": {
@@ -577,5 +577,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "4dd01f0b59595cb301eb52ed1f7ebd715072e6fb"
+  "tested_revision": "b55f84f885ee1eab02d774a5f8cd87c37670caeb"
 }

@@ -10,7 +10,11 @@ from typing import Final
 
 from lib.python.core.gitlab.cluster_agent.provider import KASMetadata
 from lib.python.core.gitlab.cluster_agent.selection import APP_VERSION, ConnectSelection
-from lib.python.core.helm.resources import RenderedResource, rendered_resources
+from lib.python.core.helm.resources import (
+    RenderedResource,
+    read_rendered_resource,
+    rendered_resources,
+)
 from lib.python.core.json_types import JSONObject
 from lib.python.core.kubernetes.kubernetes import KubernetesError, KubernetesService
 from lib.python.core.kubernetes.objects import KubernetesObject
@@ -83,12 +87,7 @@ def agent_chart_inventory(
 def _read_rendered(
     service: KubernetesService, resource: RenderedResource
 ) -> JSONObject | None:
-    group, separator, version = resource.api_version.partition("/")
-    if separator:
-        kind = f"{resource.kind.lower()}.{version}.{group}"
-    else:
-        kind = resource.kind
-    return service.read(kind, resource.name, resource.namespace)
+    return read_rendered_resource(service, resource)
 
 
 def verify_chart_absent(
