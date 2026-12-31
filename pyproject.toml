@@ -105,10 +105,12 @@ shared_paths = [
 "tests/python/test_gitlab_branch_protection.py" = [
     "ci-skills/lib/python/core/gitlab/branch_protection_options.py",
     "ci-skills/lib/python/core/gitlab/gitlab_branch_protection.py",
+    "ci-skills/lib/python/core/report.py",
 ]
 "tests/python/test_gitlab_variable.py" = [
     "ci-skills/lib/python/core/gitlab/variable_options.py",
     "ci-skills/lib/python/core/gitlab/gitlab_variable.py",
+    "ci-skills/lib/python/core/report.py",
 ]
 "tests/python/test_gitlab_resource_read.py" = [
     "ci-skills/lib/python/core/gitlab/resource_read_options.py",
@@ -160,7 +162,7 @@ shared_paths = [
     "ci-skills/lib/python/core/target.py",
 ]
 "tests/python/test_event_trace_benchmark.py" = []
-"tests/python/test_gitlab_access.py" = []
+"tests/python/test_gitlab_access.py" = ["ci-skills/lib/python/core/gitlab/cli.py"]
 "tests/python/test_gitlab_actions.py" = []
 "tests/python/test_gitlab_agent.py" = []
 "tests/python/test_gitlab_agent_compensation.py" = []
@@ -183,12 +185,22 @@ shared_paths = [
 "tests/python/test_gitlab_binding_cli.py" = []
 "tests/python/test_gitlab_consumer_actions.py" = []
 "tests/python/test_gitlab_create_concurrency.py" = []
-"tests/python/test_gitlab_job_cli.py" = ["ci-skills/lib/python/core/cli.py"]
-"tests/python/test_gitlab_jobs.py" = []
+"tests/python/test_gitlab_job_cli.py" = [
+    "ci-skills/lib/python/core/cli.py",
+    "ci-skills/lib/python/core/gitlab/cli.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_jobs.py",
+    "ci-skills/lib/python/core/report.py",
+]
+"tests/python/test_gitlab_jobs.py" = [
+    "ci-skills/lib/python/core/gitlab/gitlab_jobs.py",
+    "ci-skills/lib/python/core/gitlab/gitlab_pipelines.py",
+    "ci-skills/lib/python/core/gitlab/job_manifest.py",
+    "ci-skills/lib/python/core/gitlab/job_transport.py",
+]
 "tests/python/test_gitlab_mirror.py" = []
 "tests/python/test_gitlab_pipeline_start.py" = []
-"tests/python/test_gitlab_pipeline_watch.py" = []
-"tests/python/test_gitlab_runner_lifecycle.py" = []
+"tests/python/test_gitlab_pipeline_watch.py" = ["ci-skills/lib/python/core/report.py"]
+"tests/python/test_gitlab_runner_lifecycle.py" = ["ci-skills/lib/python/core/report.py"]
 "tests/python/test_gitlab_runner_manager.py" = []
 "tests/python/test_gitlab_runner_manager_chart.py" = []
 "tests/python/test_gitlab_runner_manager_helm_deploy.py" = [
@@ -231,7 +243,7 @@ shared_paths = [
 "tests/python/test_provenance.py" = []
 "tests/python/test_redaction.py" = []
 "tests/python/test_render_manifest.py" = []
-"tests/python/test_report_human.py" = []
+"tests/python/test_report_human.py" = ["ci-skills/lib/python/core/report.py"]
 "tests/python/test_runner_scope_lifecycle.py" = ["ci-skills/lib/python/core/kubernetes/runner_scope.py"]
 "tests/python/test_runtime_stdin.py" = []
 "tests/python/test_schema.py" = []

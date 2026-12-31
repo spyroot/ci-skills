@@ -763,12 +763,14 @@
       "options": [
         "--binding",
         "--describe",
+        "--download",
         "--dry-run",
         "--from",
         "--gitlab",
         "--gitlab-profile",
         "--human",
         "--job-id",
+        "--job-range",
         "--job-url",
         "--json",
         "--last",
@@ -780,6 +782,7 @@
         "--name-glob",
         "--output-dir",
         "--pipeline-id",
+        "--pipeline-range",
         "--project",
         "--receipt-out",
         "--ref",
@@ -793,7 +796,7 @@
         "--version",
         "--yaml"
       ],
-      "purpose": "Get one CI job, list bounded jobs, or read a bounded sanitized job log tail from one GitLab project.",
+      "purpose": "Get one CI job, collect matching jobs and evidence, or read a sanitized job log tail from one GitLab project.",
       "read_only": true,
       "report_kind": "gitlab_job",
       "required_options": [
@@ -805,8 +808,8 @@
       "requires_authorities": [
         "gitlab"
       ],
-      "returns": "Get: one job, pipeline, runner, and bounded trace. List: up to 500 validated job records, record_count and truncated; PARTIAL if the page scan cannot prove completeness. Trace: one bounded, ANSI-stripped, secret-redacted trailing log slice.",
-      "side_effects": "none",
+      "returns": "Get returns a job, pipeline, runner and bounded trace. List returns a bounded preview. Ranges and downloads include a manifest. Incomplete collection exits 2. Trace returns a bounded, ANSI-stripped, secret-redacted trailing log slice.",
+      "side_effects": "Ranges and downloads write a private manifest and any requested files under --output-dir or a private temporary directory.",
       "subcommands": {
         "get": {
           "purpose": "read one exact job, pipeline, runner, and bounded trace",
@@ -815,8 +818,8 @@
           ]
         },
         "list": {
-          "purpose": "filter newest jobs of one verified project",
-          "read_back": "GitLab project jobs keyset API; at most 20 pages of 100",
+          "purpose": "filter project jobs and optionally download matching evidence",
+          "read_back": "Verify project and job IDs, page boundaries and downloaded file sizes and SHA-256 digests.",
           "required_options": [],
           "result_schema": "schemas/results/gitlab-job-list.schema.json"
         },
@@ -830,7 +833,7 @@
           "result_schema": "schemas/results/gitlab-combo.schema.json"
         }
       },
-      "use_when": "You need exact job facts, a filtered view of recent jobs, or the trailing sanitized log lines of one job."
+      "use_when": "You need exact job facts, matching jobs and evidence by ID range, or a bounded sanitized log tail."
     },
     "gitlab_milestone.py": {
       "capabilities": [
@@ -2341,6 +2344,7 @@
     "build or delete a toolbox": "toolbox.py",
     "build or inspect a cluster-held OpenShift node ISO": "ocp_node_onboard.py",
     "check GitLab pipeline progress": "gitlab_pipeline.py",
+    "collect GitLab job ranges, traces and artifacts": "gitlab_job.py",
     "commit files to a GitLab branch": "gitlab_repository.py",
     "connect a GitLab project to Kubernetes through its Agent": "gitlab_agent.py",
     "connectivity or CNI health": "cilium_status.py",
