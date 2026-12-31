@@ -272,7 +272,7 @@ def verify_runner_chart_absent(
     :param service: Existing credential-bound Kubernetes transport.
     :param resources: Nonempty parsed identity inventory from the exact render.
     :raises KubernetesError: The inventory is empty, a read fails or an object exists.
-    """
+    """  # noqa: DOC502 - verify_rendered_absent propagates KubernetesError.
     verify_rendered_absent(service, resources, error_prefix=_CHART_PREFIX)
 
 
