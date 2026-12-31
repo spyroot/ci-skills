@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _MAX_DOCUMENTS: Final = 256
 _RESOURCE_NAME: Final = re.compile(r"[A-Za-z0-9_.:-]{1,253}")
 _HOOK_ANNOTATION: Final = "helm.sh/hook"
+HELM_MANAGER: Final = "Helm"
 _HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
 _HELM_RELEASE_NAMESPACE: Final = "meta.helm.sh/release-namespace"
 
@@ -278,6 +279,7 @@ def matches_release_annotations(
     :param release: Expected release name.
     :param namespace: Expected release namespace, even on cluster-scoped objects.
     :returns: Whether both release markers match.
+    :raises TypeError: A release annotation has a non-null, non-string value.
     """
     return (
         annotations.text(_HELM_RELEASE_NAME) == release
@@ -340,7 +342,7 @@ class ObservedResource:
                     or metadata.text("name") != identity.name
                     or (metadata.text("namespace") or "") != identity.namespace
                     or metadata.text("deletionTimestamp") is not None
-                    or metadata.object("labels").text(MANAGER_LABEL) != "Helm"
+                    or metadata.object("labels").text(MANAGER_LABEL) != HELM_MANAGER
                     or not matches_release_annotations(annotations, release, namespace)
                 ):
                     raise KubernetesError(f"{error_prefix}_resource_owner_mismatch")

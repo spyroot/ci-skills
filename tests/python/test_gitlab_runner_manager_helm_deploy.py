@@ -2012,6 +2012,7 @@ def test_helm_deploy_mutation_hardening_all_contracts(
         kind: str = "ConfigMap",
         api_version: str = "v1",
         name: str = "cm-1",
+        uid: str | None = "uid-cm-1",
         ns: str | None = NAMESPACE,
         deletion: str | None = None,
         manager: str = "Helm",
@@ -2020,13 +2021,14 @@ def test_helm_deploy_mutation_hardening_all_contracts(
     ) -> dict[str, object]:
         meta: dict[str, object] = {
             "name": name,
-            "uid": "uid-cm-1",
             "labels": {"app.kubernetes.io/managed-by": manager},
             "annotations": {
                 "meta.helm.sh/release-name": rel,
                 "meta.helm.sh/release-namespace": rel_ns,
             },
         }
+        if uid is not None:
+            meta["uid"] = uid
         if ns is not None:
             meta["namespace"] = ns
         if deletion is not None:
@@ -2061,11 +2063,7 @@ def test_helm_deploy_mutation_hardening_all_contracts(
             )
         assert str(own_err.value) == "runner_chart_resource_owner_mismatch"
 
-    missing_uid = _valid_chart_doc()
-    metadata = missing_uid["metadata"]
-    assert isinstance(metadata, dict)
-    del metadata["uid"]
-    for invalid in ({"metadata": "not-a-dict"}, missing_uid):
+    for invalid in ({"metadata": "not-a-dict"}, _valid_chart_doc(uid=None)):
         cluster.objects[("configmap", NAMESPACE, "cm-1")] = invalid
         with pytest.raises(KUBERNETES.KubernetesError) as inv_res_err:
             HELM_DEPLOY.observe_runner_chart_resources(

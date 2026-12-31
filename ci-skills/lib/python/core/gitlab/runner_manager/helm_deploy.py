@@ -33,6 +33,7 @@ from lib.python.core.helm.native import (
     pull_verified_chart,
 )
 from lib.python.core.helm.resources import (
+    HELM_MANAGER,
     ObservedResource,
     RenderedResource,
     matches_release_annotations,
@@ -323,7 +324,7 @@ def runner_deployment_helm_owned(
             and metadata.text("name") == release
             and (metadata.text("namespace") or "") == namespace
             and metadata.text("deletionTimestamp") is None
-            and metadata.object("labels").text(MANAGER_LABEL) == "Helm"
+            and metadata.object("labels").text(MANAGER_LABEL) == HELM_MANAGER
             and matches_release_annotations(
                 metadata.object("annotations"), release, namespace
             )
