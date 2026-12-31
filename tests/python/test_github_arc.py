@@ -16,6 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
+from uuid import UUID
 
 import pytest
 from conftest import import_script_module, load_module, render_target
@@ -65,6 +66,14 @@ def _controller_owned_labels(run_id: str = OWNERSHIP_ID) -> dict[str, str]:
         RESOURCES.OPERATION_LABEL: run_id,
         RUN_SCOPE.RUN_ID_LABEL: run_id,
     }
+
+
+def _assert_install_labels(labels, stable):
+    """Verify that only the attempt identity varies across fresh installs."""
+    marker = labels["ci-skills.spyroot.dev/arc-install-id"]
+    assert UUID(hex=marker).version == 4
+    assert labels == {**stable, "ci-skills.spyroot.dev/arc-install-id": marker}
+    return marker
 
 
 def _arc_action(
@@ -832,7 +841,8 @@ def test_deploy_and_delete_owned_arc_controller(
             fake_chart,
             30,
         )
-        assert values == {"labels": _controller_owned_labels()}
+        _assert_install_labels(values["labels"], _controller_owned_labels())
+        assert set(values) == {"labels"}
         verify_absent(
             f"""---
 apiVersion: apps/v1
@@ -917,7 +927,7 @@ metadata:
         ARC.HelmClient,
         "values_match",
         lambda self, rel, values, timeout: (
-            rel == installed_rel and values == {"labels": _controller_owned_labels()}
+            rel == installed_rel and values == deploy._install.values
         ),
     )
     rollback_res = deploy.cleanup()
@@ -1137,7 +1147,11 @@ metadata:
         "secret_types": ["kubernetes.io/dockerconfigjson", "Opaque"],
     }
     assert state.deployment_result == res1
+    marker = _assert_install_labels(
+        captured_values[0]["template"]["metadata"]["labels"], _owned_labels()
+    )
     assert captured_values[0] == ARC.arc_scale_set_values(
+        install_id=marker,
         github_host="github.com",
         repository="owner/repo",
         scale_set_name="example-runner",
@@ -1192,6 +1206,10 @@ metadata:
     assert res3["action"] == STATUS.APPLIED
     assert res3["revision"] == 2
     assert res3["max_runners"] == 2
+    assert (
+        captured_values[-1]["template"]["metadata"]["labels"][ARC.ARC_INSTALL_LABEL]
+        == marker
+    )
 
     # 4. Unowned existing scale set is rejected BEFORE touching secrets or upgrading.
     other_action = replace(action, ownership_id=OTHER_OWNERSHIP_ID)
@@ -1200,6 +1218,17 @@ metadata:
     deploy_unowned.bind(_state(k8s, controller=controller))
     with pytest.raises(KUBERNETES.KubernetesError, match=ARC.ARC_SCALE_SET_UNOWNED):
         deploy_unowned.run()
+    assert len(k8s.applied) == applied_before
+
+    # A corrupted attempt marker must not be adopted during the next update.
+    current = k8s.read(ARC.ARC_SCALE_SET_RESOURCE, "example-runner", "runner-ns")
+    current["spec"]["template"]["metadata"]["labels"][ARC.ARC_INSTALL_LABEL] = 1
+    invalid = ARC.DeployArcScaleSet(updated_action)
+    invalid.bind(_state(k8s, controller=controller))
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match=ARC.ARC_SCALE_SET_READBACK_MISMATCH
+    ):
+        invalid.run()
     assert len(k8s.applied) == applied_before
 
     # 5. Missing AutoscalingRunnerSet read-back raises explicit error.
@@ -1767,7 +1796,7 @@ def test_qa_hardening_contracts_for_arc_and_helm(
             k8s, _arc_action(tmp_path, requested_chart_version="0.15.1")
         )
 
-    # 8. _scale_set_owned refuses unowned AutoscalingRunnerSet even if Secret is owned.
+    # 8. _owned_scale_set_labels refuses unowned AutoscalingRunnerSet even if Secret is owned.
     k8s.put(
         "secret",
         "example-runner-arc-token",
@@ -1784,7 +1813,9 @@ def test_qa_hardening_contracts_for_arc_and_helm(
         },
     )
     res_set = RESOURCES.ResourceSet(k8s, "runner-ns", OWNERSHIP_ID)
-    assert ARC._scale_set_owned(k8s, res_set, "example-runner", "runner-ns") is False
+    assert (
+        ARC._owned_scale_set_labels(k8s, res_set, "example-runner", "runner-ns") is None
+    )
 
     # 9. DeployArcScaleSet.cleanup() rolls back release & Secrets on state.failed.
     uninstalled: list[tuple[str, str]] = []
@@ -1902,9 +1933,9 @@ metadata:
     ):
         deploy_ss.run()
 
-    # _scale_set_owned returns False when neither secret nor scale set exists.
+    # _owned_scale_set_labels returns None when neither secret nor scale set exists.
     res_set = RESOURCES.ResourceSet(k8s, "runner-ns", OWNERSHIP_ID)
-    assert ARC._scale_set_owned(k8s, res_set, "absent-ss", "runner-ns") is False
+    assert ARC._owned_scale_set_labels(k8s, res_set, "absent-ss", "runner-ns") is None
 
 
 def test_observe_github_namespace_ephemeral_arc_discovery(
@@ -3600,7 +3631,8 @@ def test_controller_rollback_after_dispatch(monkeypatch, consumer):
             30,
             False,
         )
-        assert values == {"labels": _controller_owned_labels()}
+        _assert_install_labels(values["labels"], _controller_owned_labels())
+        assert set(values) == {"labels"}
         if consumer != "collision":
             on_dispatch()
         raise HELM.HelmError("helm_install_unverified")
@@ -3632,7 +3664,7 @@ def test_controller_rollback_after_dispatch(monkeypatch, consumer):
         HELM.HelmClient,
         "values_match",
         lambda self, rel, values, timeout: (
-            values == {"labels": _controller_owned_labels()} and timeout == 30
+            values == cb._install.values and timeout == 30
         ),
     )
     monkeypatch.setattr(
@@ -3768,7 +3800,9 @@ def test_partial_scale_set_rollback_checks_live_release(tmp_path, monkeypatch, f
         assert (
             rel is release
             and timeout == 30
-            and values["template"]["metadata"]["labels"] == _owned_labels()
+            and _assert_install_labels(
+                values["template"]["metadata"]["labels"], _owned_labels()
+            )
         )
         return fault != "values"
 
@@ -3810,3 +3844,91 @@ def test_partial_scale_set_rollback_checks_live_release(tmp_path, monkeypatch, f
         cb.cleanup()
     assert state.arc_retained_namespaces == {"runner-ns"}
     assert k8s.deleted == []
+
+
+@pytest.mark.parametrize("controller", (True, False))
+def test_losing_arc_install_does_not_remove_winner(tmp_path, monkeypatch, controller):
+    """Two callers can dispatch against the same initially absent release."""
+    k8s = _FakeK8S()
+    action = _arc_action(tmp_path)
+    observed = ARC.ArcControllerObservation(
+        "runner-ns",
+        action.controller_release,
+        not controller,
+        False,
+        not controller,
+        "0.15.1",
+        None,
+        "sa",
+        None,
+    )
+    attempts = []
+    monkeypatch.setattr(HELM.HelmClient, "status", lambda *a, **kw: None)
+    monkeypatch.setattr(ARC, "pull_oci_chart", lambda *a, **kw: nullcontext("chart"))
+
+    def dispatch(self, name, ns, chart, values, *, on_dispatch, **kwargs):
+        on_dispatch()
+        attempts.append(values)
+        raise HELM.HelmError("lost install response")
+
+    monkeypatch.setattr(HELM.HelmClient, "install_fresh", dispatch)
+    for _ in range(2):
+        callback = (
+            ARC.DeployArcController(action)
+            if controller
+            else ARC.DeployArcScaleSet(action)
+        )
+        state = _state(k8s, controller=observed)
+        callback.bind(state)
+        with pytest.raises(HELM.HelmError, match="lost install response"):
+            callback.run()
+    first, second = attempts
+    assert first != second
+    assert callback._install.storage_uid is None
+    release = HELM.HelmRelease(
+        callback._install.name, action.namespace, 1, "deployed", callback._install.chart
+    )
+    monkeypatch.setattr(HELM.HelmClient, "status", lambda *a, **kw: release)
+    monkeypatch.setattr(
+        ARC, "read_helm_storage", lambda k, rel: SimpleNamespace(uid="winner")
+    )
+    monkeypatch.setattr(
+        HELM.HelmClient,
+        "values_match",
+        lambda self, rel, values, timeout: values == first,
+    )
+    monkeypatch.setattr(
+        HELM.HelmClient, "uninstall", lambda *a, **kw: pytest.fail("competing release")
+    )
+    state.failed = True
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match="arc_rollback_identity_mismatch"
+    ):
+        callback.cleanup()
+    assert state.arc_retained_namespaces == {action.namespace}
+    assert k8s.deleted == []
+
+
+@pytest.mark.parametrize("residual", ("set", "pod", "empty", "denied"))
+def test_arc_runner_inventory_is_unfiltered(monkeypatch, residual):
+    """Namespace cleanup must include Pods and scale sets of unrelated callers."""
+    k8s = _FakeK8S()
+    if residual == "set":
+        k8s.put(
+            ARC.ARC_SCALE_SET_RESOURCE,
+            "other",
+            "runner-ns",
+            {"metadata": {"name": "other"}},
+        )
+    if residual == "pod":
+        k8s.pods[("runner-ns", "actions.github.com/scale-set-name")] = [
+            {"metadata": {"name": "other"}}
+        ]
+    if residual == "denied":
+        monkeypatch.setattr(
+            k8s, "command", lambda *a: RUNTIME.CommandResult(a, 1, "", "forbidden")
+        )
+        with pytest.raises(KUBERNETES.KubernetesError):
+            ARC.arc_namespace_in_use(k8s, "runner-ns")
+        return
+    assert ARC.arc_namespace_in_use(k8s, "runner-ns") is (residual != "empty")

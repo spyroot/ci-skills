@@ -251,6 +251,66 @@ def test_retained_arc_namespace_survives_delete_and_failure_cleanup(
     assert selected.namespace_key in cluster.objects
 
 
+@pytest.mark.parametrize("rollback", (False, True))
+@pytest.mark.parametrize("inventory", ("present", "unknown", "empty"))
+def test_arc_cleanup_checks_runner_separately_from_controller(
+    monkeypatch: pytest.MonkeyPatch,
+    selected_scope: Namespace,
+    rollback: bool,
+    inventory: str,
+) -> None:
+    """Require an empty inventory for both deletion paths, regardless of controller location.
+
+    :param monkeypatch: Substitute only the live ARC inventory lookup.
+    :param selected_scope: Native runner namespace created by this operation.
+    :param rollback: Exercise failure cleanup or normal delete.
+    :param inventory: Other tenants present, read failed, or confirmed empty.
+    """
+    selected = selected_scope
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    before = NAMESPACES.ObserveGitHubNamespace(action)
+    before.bind(action.context)
+    before.run()
+    action.runner_mode = NAMESPACES.RUNNER_MODE_EPHEMERAL
+    action.context.arc_retained_namespaces.add("separate-controller")
+    lookup = Mock(return_value=inventory == "present")
+    if inventory == "unknown":
+        lookup.side_effect = KUBERNETES.KubernetesError("inventory denied")
+    if rollback:
+        monkeypatch.setattr(WORKFLOWS, "arc_namespace_in_use", lookup)
+        action.context.failed = True
+        ensure = WORKFLOWS.EnsureNamespace(action)
+        ensure.bind(action.context)
+        resources = RESOURCES.ResourceSet(
+            cluster, CLUSTER_NAMESPACE, selected.operation
+        )
+        resources.created.append((NAMESPACE_KIND, selected.namespace))
+        resources.evidence.append(
+            {"kind": NAMESPACE_KIND, "name": selected.namespace, "uid": selected.uid}
+        )
+        ensure._created.append(resources)
+        run = ensure.cleanup
+    else:
+        monkeypatch.setattr(NAMESPACES, "arc_namespace_in_use", lookup)
+        deletion = NAMESPACES.DeleteGitHubNamespace(action)
+        deletion.bind(action.context)
+        run = deletion.run
+    if inventory == "unknown":
+        with pytest.raises(KUBERNETES.KubernetesError, match="inventory denied"):
+            run()
+    else:
+        result = run()
+        if not rollback:
+            assert result[FIELD_ACTION] == (
+                STATUS.NO_OP if inventory == "present" else STATUS.APPLIED
+            )
+    lookup.assert_called_once_with(cluster, selected.namespace)
+    assert (selected.namespace_key in cluster.objects) == (inventory != "empty")
+    assert bool(cluster.deleted) == (inventory == "empty")
+
+
 def test_namespace_replacement_blocks_deletion_of_new_uid(
     selected_scope: Namespace,
 ) -> None:

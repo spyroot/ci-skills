@@ -11,7 +11,11 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 from lib.python.core.delivery_state import DeliveryState
-from lib.python.core.github.arc import ARC_SCALE_SET_RESOURCE, arc_scale_sets
+from lib.python.core.github.arc import (
+    ARC_SCALE_SET_RESOURCE,
+    arc_namespace_in_use,
+    arc_scale_sets,
+)
 from lib.python.core.json_types import JSONObject, json_object
 from lib.python.core.kubernetes.kinds import (
     DEPLOYMENT_KIND,
@@ -440,7 +444,11 @@ class DeleteGitHubNamespace(K8SCallback["WorkflowAction"]):
             uid = KubernetesObject(current).metadata.required_text(UID_FIELD)
             if before.uid != uid:
                 raise KubernetesError(NAMESPACE_UID_CHANGED)
-            if before.namespace in self.state.arc_retained_namespaces:
+            if before.namespace in self.state.arc_retained_namespaces or (
+                before.ownership == ScopeOwnership.OPERATION_OWNED
+                and workflow.runner_mode == RUNNER_MODE_EPHEMERAL
+                and arc_namespace_in_use(self.kubernetes, before.namespace)
+            ):
                 return {
                     "verified": True,
                     "action": NO_OP,

@@ -33,6 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Optional
+from uuid import uuid4
 
 from lib.python.access.sources import read_token_file
 from lib.python.core.abstract.skill_action import SkillAction
@@ -91,6 +92,7 @@ ARC_HELM_INSTANCE_LABEL: Final = "app.kubernetes.io/instance"
 ARC_MANAGED_BY_LABEL: Final = "ci-skills.spyroot.dev/managed-by"
 ARC_POLL_SECONDS: Final = 3
 ARC_SCALE_SET_NAME_LIMIT: Final = 45
+ARC_INSTALL_LABEL: Final = "ci-skills.spyroot.dev/arc-install-id"
 ARC_WATCH_NAMESPACE: Final = "actions.github.com/controller-watch-single-namespace"
 _MISSING_RESOURCE_TYPE_MARKERS: Final = (
     "the server doesn't have a resource type",
@@ -396,13 +398,19 @@ def _controller_owned(deployment: JSONObject, ownership_id: str) -> bool:
     )
 
 
-def arc_controller_values(ownership_id: str) -> JSONObject:
+def arc_controller_values(
+    ownership_id: str, *, install_id: str | None = None
+) -> JSONObject:
     """Build minimal nonsecret Helm values for a run-owned ARC controller.
 
     :param ownership_id: Run ownership token attached to controller resources.
+    :param install_id: Unique to one fresh Helm invocation, absent from plans.
     :returns: Values mapping compatible with ``gha-runner-scale-set-controller``.
     """
-    return {"labels": _controller_ownership_labels(ownership_id)}
+    labels = _controller_ownership_labels(ownership_id)
+    if install_id is not None:
+        labels[ARC_INSTALL_LABEL] = install_id
+    return {"labels": labels}
 
 
 def arc_scale_set_values(
@@ -419,6 +427,7 @@ def arc_scale_set_values(
     controller_namespace: str,
     controller_service_account: str,
     ownership_id: str,
+    install_id: str | None = None,
 ) -> JSONObject:
     """Build nonsecret Helm values for one repository-scoped ARC scale set.
 
@@ -434,9 +443,13 @@ def arc_scale_set_values(
     :param controller_namespace: Namespace of the ARC controller.
     :param controller_service_account: ServiceAccount name of the ARC controller.
     :param ownership_id: Run ownership token attached to runner Pod templates.
+    :param install_id: Fresh installation identity or the existing template label.
     :returns: Nonsecret values mapping for ``gha-runner-scale-set`` with
         ``containerMode`` unset.
     """
+    labels = _ownership_labels(ownership_id)
+    if install_id is not None:
+        labels[ARC_INSTALL_LABEL] = install_id
     run_script = f"{source_root.rstrip('/')}/run.sh"
     return {
         "githubConfigUrl": f"https://{github_host}/{repository}",
@@ -449,7 +462,7 @@ def arc_scale_set_values(
             "name": controller_service_account,
         },
         "template": {
-            "metadata": {"labels": _ownership_labels(ownership_id)},
+            "metadata": {"labels": labels},
             "spec": {
                 "automountServiceAccountToken": False,
                 "imagePullSecrets": [{"name": registry_secret_name}],
@@ -568,24 +581,26 @@ def arc_scale_sets(
         raise KubernetesError(invalid_reason) from exc
 
 
-def _scale_set_owned(
+def _owned_scale_set_labels(
     kubernetes: KubernetesService,
     resources: ResourceSet,
     scale_set_name: str,
     namespace: str,
-) -> bool:
-    """Return True when the existing ARC scale set is owned by this operation."""
+) -> JSONObject | None:
+    """Read owned template labels, using an owned token alone only for teardown."""
     matches = arc_scale_sets(kubernetes, namespace, scale_set_name)
     if matches:
         (scale_set,) = matches
         spec = json_object(scale_set.get("spec") or {})
         template = json_object(spec.get("template") or {})
         template_meta = json_object(template.get("metadata") or {})
-        return resources.owns({"metadata": template_meta})
+        if not resources.owns({"metadata": template_meta}):
+            return None
+        return json_object(template_meta["labels"])
     token_secret = kubernetes.read(
         SECRET_KIND, scale_set_name + ARC_TOKEN_SECRET_SUFFIX, namespace
     )
-    return token_secret is not None and resources.owns(token_secret)
+    return {} if token_secret is not None and resources.owns(token_secret) else None
 
 
 def _wait_scale_set_absent(
@@ -605,7 +620,7 @@ def _wait_scale_set_absent(
 
 
 def _scale_set_pods(
-    kubernetes: KubernetesService, namespace: str, scale_set_name: str
+    kubernetes: KubernetesService, namespace: str, scale_set_name: str | None
 ) -> Sequence[JSONObject]:
     """Read Pods labelled with ``actions.github.com/scale-set-name``."""
     listing = kubernetes.json(
@@ -614,11 +629,26 @@ def _scale_set_pods(
         "-n",
         namespace,
         "-l",
-        f"{ARC_LISTENER_LABEL}={scale_set_name}",
+        f"{ARC_LISTENER_LABEL}={scale_set_name}"
+        if scale_set_name is not None
+        else ARC_LISTENER_LABEL,
         "-o",
         "json",
     )
     return json_objects(json_object(listing)["items"])
+
+
+def arc_namespace_in_use(kubernetes: KubernetesService, namespace: str) -> bool:
+    """Check for any scale set or remaining ARC Pod before namespace removal.
+
+    :param kubernetes: Bound service for a fresh, unfiltered tenant inventory.
+    :param namespace: Runner namespace, independent of the controller location.
+    :returns: Whether the namespace still contains ARC consumers.
+    """
+    return bool(
+        arc_scale_sets(kubernetes, namespace)
+        or _scale_set_pods(kubernetes, namespace, None)
+    )
 
 
 def _wait_pods_absent(
@@ -894,7 +924,7 @@ class DeployArcController(K8SCallback[ArcAction]):
                 "storage_uid": obs.storage_uid,
             }
         client = HelmClient(self.kubernetes)
-        values = arc_controller_values(self.action.ownership_id)
+        values = arc_controller_values(self.action.ownership_id, install_id=uuid4().hex)
         with pull_oci_chart(
             ARC_CHART_REGISTRY,
             ARC_CONTROLLER_CHART,
@@ -1069,13 +1099,24 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
             self.action.namespace,
             timeout=self.action.timeout,
         )
-        if existing is not None and not _scale_set_owned(
-            self.kubernetes,
-            resources,
-            self.action.scale_set_name,
-            self.action.namespace,
-        ):
-            raise KubernetesError(ARC_SCALE_SET_UNOWNED)
+        if existing is None:
+            install_id = uuid4().hex
+        else:
+            labels = _owned_scale_set_labels(
+                self.kubernetes,
+                resources,
+                self.action.scale_set_name,
+                self.action.namespace,
+            )
+            if labels is None:
+                raise KubernetesError(ARC_SCALE_SET_UNOWNED)
+            if not labels:
+                raise KubernetesError(ARC_SCALE_SET_READBACK_MISSING)
+            # Preserve the original marker on repeat and upgrade, including legacy
+            # releases which predate install markers.
+            install_id = labels.get(ARC_INSTALL_LABEL)
+            if install_id is not None and not isinstance(install_id, str):
+                raise KubernetesError(ARC_SCALE_SET_READBACK_MISMATCH)
         registry_name, token_name = self._apply_secrets(resources, token)
         secrets_changed = any(item["action"] == APPLIED for item in resources.evidence)
         expected_url = (
@@ -1094,6 +1135,7 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
             controller_namespace=controller.namespace,
             controller_service_account=controller.service_account,
             ownership_id=self.action.ownership_id,
+            install_id=install_id,
         )
         action_status = APPLIED
         if existing is not None:
@@ -1214,8 +1256,15 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
             self.state.arc_retained_namespaces.add(install.namespace)
             client = HelmClient(self.kubernetes)
             if install.verify_rollback(self.kubernetes, client, self.action.timeout):
-                if self._resources is None or not _scale_set_owned(
-                    self.kubernetes, self._resources, install.name, install.namespace
+                if (
+                    self._resources is None
+                    or _owned_scale_set_labels(
+                        self.kubernetes,
+                        self._resources,
+                        install.name,
+                        install.namespace,
+                    )
+                    is None
                 ):
                     raise KubernetesError(ARC_SCALE_SET_UNOWNED)
                 removed_release = client.uninstall(
@@ -1268,11 +1317,15 @@ class DeleteArcScaleSet(K8SCallback[ArcAction]):
             self.action.namespace,
             timeout=self.action.timeout,
         )
-        if existing is not None and not _scale_set_owned(
-            self.kubernetes,
-            resources,
-            self.action.scale_set_name,
-            self.action.namespace,
+        if (
+            existing is not None
+            and _owned_scale_set_labels(
+                self.kubernetes,
+                resources,
+                self.action.scale_set_name,
+                self.action.namespace,
+            )
+            is None
         ):
             raise KubernetesError(ARC_SCALE_SET_UNOWNED)
         removed_release = (
