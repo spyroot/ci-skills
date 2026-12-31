@@ -33,8 +33,10 @@ from lib.python.core.helm.native import (
     pull_verified_chart,
 )
 from lib.python.core.helm.resources import (
+    HELM_MANAGER,
+    ObservedResource,
     RenderedResource,
-    read_rendered_inventory,
+    matches_release_annotations,
     rendered_resources,
     verify_rendered_absent,
 )
@@ -95,9 +97,6 @@ _SECRET_TYPE: Final = "Opaque"
 _LEGACY_TOKEN_PROJECTION: Final = "token-only"
 _DEPLOYED: Final = "deployed"
 _CHART_PREFIX: Final = "runner_chart"
-_HELM_MANAGER: Final = "app.kubernetes.io/managed-by"
-_HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
-_HELM_RELEASE_NAMESPACE: Final = "meta.helm.sh/release-namespace"
 _DIGEST_SEPARATOR: Final = "@sha256:"
 # Chart 0.82 with rbac.create=true, rbac.clusterWideAccess=false and
 # runners.jobNamespace unset renders exactly these namespaced objects.
@@ -277,22 +276,8 @@ def verify_runner_chart_absent(
 
 
 @dataclass(frozen=True)
-class ObservedRunnerChartResource:
-    """Pair one Helm-rendered identity with an independent native UID.
-
-    .. attribute :: identity
-        :type: RenderedResource
-
-        Exact resource selected by the chart render.
-
-    .. attribute :: uid
-        :type: str
-
-        UID from the actual Helm-managed object.
-    """
-
-    identity: RenderedResource
-    uid: str
+class ObservedRunnerChartResource(ObservedResource):
+    """Identify one verified runner chart resource and its native UID."""
 
 
 def observe_runner_chart_resources(
@@ -310,34 +295,14 @@ def observe_runner_chart_resources(
     :returns: Immutable resource identities for subsequent read-back and cleanup.
     :raises KubernetesError: The inventory is empty, a read fails or an expected
         object, UID or Helm owner cannot be verified.
-    """
-    result = []
-    for identity, document in read_rendered_inventory(
-        service, resources, _CHART_PREFIX
-    ):
-        if document is None:
-            raise KubernetesError("runner_chart_resource_absent")
-        item = KubernetesObject(document)
-        try:
-            metadata = item.metadata
-            annotations = metadata.object("annotations")
-            if (
-                item.text("kind") != identity.kind
-                or item.text("apiVersion") != identity.api_version
-                or metadata.text("name") != identity.name
-                or (metadata.text("namespace") or "") != identity.namespace
-                or metadata.text("deletionTimestamp") is not None
-                or metadata.object("labels").text(_HELM_MANAGER) != "Helm"
-                or annotations.text(_HELM_RELEASE_NAME) != release
-                or annotations.text(_HELM_RELEASE_NAMESPACE) != namespace
-            ):
-                raise KubernetesError("runner_chart_resource_owner_mismatch")
-            result.append(
-                ObservedRunnerChartResource(identity, metadata.required_text("uid"))
-            )
-        except TypeError:
-            raise KubernetesError("runner_chart_resource_invalid") from None
-    return tuple(result)
+    """  # noqa: DOC502 - ObservedRunnerChartResource.observe propagates KubernetesError.
+    return ObservedRunnerChartResource.observe(
+        service,
+        resources,
+        release=release,
+        namespace=namespace,
+        error_prefix=_CHART_PREFIX,
+    )
 
 
 def runner_deployment_helm_owned(
@@ -359,10 +324,10 @@ def runner_deployment_helm_owned(
             and metadata.text("name") == release
             and (metadata.text("namespace") or "") == namespace
             and metadata.text("deletionTimestamp") is None
-            and metadata.object("labels").text(_HELM_MANAGER) == "Helm"
-            and metadata.object("annotations").text(_HELM_RELEASE_NAME) == release
-            and metadata.object("annotations").text(_HELM_RELEASE_NAMESPACE)
-            == namespace
+            and metadata.object("labels").text(MANAGER_LABEL) == HELM_MANAGER
+            and matches_release_annotations(
+                metadata.object("annotations"), release, namespace
+            )
         )
     except TypeError as exc:
         raise KubernetesError("runner_deployment_metadata_invalid") from exc

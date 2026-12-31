@@ -11,14 +11,13 @@ from typing import Final
 from lib.python.core.gitlab.cluster_agent.provider import KASMetadata
 from lib.python.core.gitlab.cluster_agent.selection import APP_VERSION, ConnectSelection
 from lib.python.core.helm.resources import (
+    ObservedResource,
     RenderedResource,
-    read_rendered_inventory,
     rendered_resources,
     verify_rendered_absent,
 )
 from lib.python.core.json_types import JSONObject
 from lib.python.core.kubernetes.kubernetes import KubernetesError, KubernetesService
-from lib.python.core.kubernetes.objects import KubernetesObject
 
 # Reserve space for the chart's -v2 suffix and the controller-generated Pod suffixes.
 _WORKLOAD_NAME_LIMIT: Final = 43
@@ -33,9 +32,6 @@ _AGENT_TYPES: Final = MappingProxyType(
     }
 )
 _CHART_PREFIX: Final = "agent_chart"
-_HELM_MANAGER: Final = "app.kubernetes.io/managed-by"
-_HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
-_HELM_RELEASE_NAMESPACE: Final = "meta.helm.sh/release-namespace"
 
 
 def agent_chart_values(
@@ -99,22 +95,8 @@ def verify_chart_absent(
 
 
 @dataclass(frozen=True)
-class ObservedChartResource:
-    """Pair a Helm-rendered identity with an independent native UID.
-
-    .. attribute :: identity
-        :type: RenderedResource
-
-        Exact resource selected by the chart render.
-
-    .. attribute :: uid
-        :type: str
-
-        UID from the actual Helm-managed object.
-    """
-
-    identity: RenderedResource
-    uid: str
+class ObservedChartResource(ObservedResource):
+    """Identify one verified Agent chart resource and its native UID."""
 
 
 def observe_chart_resources(
@@ -131,31 +113,10 @@ def observe_chart_resources(
     :raises KubernetesError: The inventory is empty, a read fails or an expected
         object, UID or Helm owner cannot be verified.
     """
-    result = []
-    for identity, document in read_rendered_inventory(
-        service, resources, _CHART_PREFIX
-    ):
-        if document is None:
-            raise KubernetesError("agent_chart_resource_absent")
-        item = KubernetesObject(document)
-        try:
-            metadata = item.metadata
-            annotations = metadata.object("annotations")
-            if (
-                item.text("kind") != identity.kind
-                or item.text("apiVersion") != identity.api_version
-                or metadata.text("name") != identity.name
-                or (metadata.text("namespace") or "") != identity.namespace
-                or metadata.text("deletionTimestamp") is not None
-                or metadata.object("labels").text(_HELM_MANAGER) != "Helm"
-                or annotations.text(_HELM_RELEASE_NAME) != selection.release
-                or annotations.text(_HELM_RELEASE_NAMESPACE)
-                != selection.scope.namespace
-            ):
-                raise KubernetesError("agent_chart_resource_owner_mismatch")
-            result.append(
-                ObservedChartResource(identity, metadata.required_text("uid"))
-            )
-        except TypeError:
-            raise KubernetesError("agent_chart_resource_invalid") from None
-    return tuple(result)
+    return ObservedChartResource.observe(
+        service,
+        resources,
+        release=selection.release,
+        namespace=selection.scope.namespace,
+        error_prefix=_CHART_PREFIX,
+    )
