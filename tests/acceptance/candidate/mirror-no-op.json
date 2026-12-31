@@ -1,11 +1,11 @@
 {
-  "captured_at": "2026-12-31T00:55:51.212719+00:00",
+  "captured_at": "2026-12-31T03:29:29.468026+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
   },
   "errors": [],
-  "execution_host": "spyroots-MacBook-Pro.local",
+  "execution_host": "1.0.0.127.in-addr.arpa",
   "filters": {
     "create_if_absent": true,
     "destination": "spyroot/test-mirror-push",
@@ -15,14 +15,14 @@
   "kind": "gitlab_mirror",
   "mutated": false,
   "operation": "sync",
-  "plan_digest": "1f05858e513b407d58eafa9efc74734eae1810294a189420f92dc76ee44e4121",
+  "plan_digest": "3a603bd7b4209b62f1f28a43d372e7a702befd9e41d30118a5eeb1cda1c79973",
   "records": [
     {
       "action": "NO_OP",
       "before": {
         "destination": {
           "host": "github.com",
-          "id": 1518829217,
+          "id": 1518946390,
           "path": "spyroot/test-mirror-push"
         },
         "destination_refs": {
@@ -32,10 +32,10 @@
         "mirror": {
           "auth_method": "password",
           "enabled": true,
-          "id": 106,
+          "id": 109,
           "keep_divergent_refs": true,
           "last_error_present": false,
-          "last_successful_update_at": "2026-12-31T00:54:06.681Z",
+          "last_successful_update_at": "2026-12-31T03:28:01.847Z",
           "only_protected_branches": false,
           "update_status": "finished"
         },
@@ -56,7 +56,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1518829217,
+        "id": 1518946390,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -66,10 +66,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 106,
+        "id": 109,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-31T00:54:06.681Z",
+        "last_successful_update_at": "2026-12-31T03:28:01.847Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -101,12 +101,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "08b02014998e6ba5ee62a3c919a029fba155cb33b7f88b0076c9b640817264a2",
+    "digest": "84d0e25a7359589baa3a4f37a570b57446dd206c4a81a734f2084d21e1746b99",
     "file_count": 352,
-    "functional_digest": "5ca4b4be581b54a30c1cd7b59f5dc9ee589e0acc4e8528d2bf98a22e3dbadef6",
+    "functional_digest": "56627e9fbcef7188b96d4c0a2b495d9e3ef3adcfaf05e2f9b52c39dfefe3e570",
     "revision": {
       "source": "installer_record",
-      "value": "5fa0f3b296fa1721368bdfe1b320d15e244efcb0",
+      "value": "4ebc78c59ef8fcbe0478b35a3e5830ef601c0dd3",
       "verified": true
     }
   },
@@ -124,22 +124,22 @@
     "before": {
       "destination": {
         "host": "github.com",
-        "id": 1518829217,
+        "id": 1518946390,
         "path": "spyroot/test-mirror-push"
       },
-      "mirror_id": 106,
+      "mirror_id": 109,
       "source": {
         "host": "gitlab.dcloud.run",
         "id": 261,
         "path": "hott/test-mirror-push"
       }
     },
-    "captured_at": "2026-12-31T00:57:52.374097+00:00",
+    "captured_at": "2026-12-31T03:31:27.119659+00:00",
     "delete": {
       "destination_http_status": 204,
       "mirror_http_status": 204
     },
-    "execution_host": "spyroots-MacBook-Pro.local",
+    "execution_host": "1.0.0.127.in-addr.arpa",
     "kind": "gitlab_mirror_smoke_cleanup",
     "repeat": {
       "destination_http_status": 404,
@@ -152,9 +152,9 @@
         "path": "hott/test-mirror-push"
       }
     },
-    "skill_digest": "08b02014998e6ba5ee62a3c919a029fba155cb33b7f88b0076c9b640817264a2",
+    "skill_digest": "84d0e25a7359589baa3a4f37a570b57446dd206c4a81a734f2084d21e1746b99",
     "status": "PASS",
-    "tested_revision": "5fa0f3b296fa1721368bdfe1b320d15e244efcb0"
+    "tested_revision": "4ebc78c59ef8fcbe0478b35a3e5830ef601c0dd3"
   },
   "status": "PASS",
   "summary": {
@@ -163,5 +163,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "5fa0f3b296fa1721368bdfe1b320d15e244efcb0"
+  "tested_revision": "4ebc78c59ef8fcbe0478b35a3e5830ef601c0dd3"
 }

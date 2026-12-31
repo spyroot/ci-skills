@@ -39,6 +39,7 @@ from lib.python.core.github.arc import (
     ARC_TOKEN_FILE_REQUIRED,
     ArcAction,
     ArcControllerOwnership,
+    arc_namespace_in_use,
 )
 from lib.python.core.harbor.registry_mirror import (
     HarborCallback,
@@ -808,7 +809,13 @@ class EnsureNamespace(K8SCallback[WorkflowAction]):
         build_namespace = self.action.spec.namespace if self.action.spec else None
         for resources in reversed(self._created):
             names = {name for _, name in resources.created}
+            if not names.isdisjoint(self.state.arc_retained_namespaces):
+                continue
             if self.state.failed and build_namespace not in names:
+                if self.action.runner_mode == RUNNER_MODE_EPHEMERAL and any(
+                    arc_namespace_in_use(self.kubernetes, name) for name in names
+                ):
+                    continue
                 expected_uids = {
                     (str(item["kind"]), str(item["name"])): str(item["uid"])
                     for item in resources.evidence

@@ -320,9 +320,17 @@ def test_helm_client_init_deadline_selection_run_and_verify(
         return RUNTIME.CommandResult(tuple(command), 0, "ok", "")
 
     monkeypatch.setattr(HELM, "run_command_bounded", _fake_run)
+    launches: list[int] = []
     res = client._run(
-        "ns-1", "status", "rel-1", deadline=100.0002, values=b"{}", native_timeout=True
+        "ns-1",
+        "status",
+        "rel-1",
+        deadline=100.0002,
+        values=b"{}",
+        native_timeout=True,
+        on_dispatch=lambda: launches.append(len(captured_calls)),
     )
+    assert launches == [0]
     assert res.stdout == "ok"
     assert captured_calls[0]["command"] == [
         "helm",
@@ -406,7 +414,12 @@ def test_helm_client_status_values_render_install_upgrade_uninstall(
     run_queue: list[RUNTIME.CommandResult] = []
     run_log: list[tuple[str, tuple[str, ...], float, bytes | None, bool]] = []
 
-    def _fake_run(namespace, *args, deadline, values=None, native_timeout=False):
+    def _fake_run(
+        namespace, *args, deadline, values=None, native_timeout=False, on_dispatch=None
+    ):
+        if on_dispatch is not None:
+            assert args[0] == "install"
+            on_dispatch()
         run_log.append((namespace, args, deadline, values, native_timeout))
         return run_queue.pop(0)
 
@@ -622,6 +635,7 @@ def test_helm_client_status_values_render_install_upgrade_uninstall(
 
     # install_fresh (default server_dry_run=True, verify all forwarded args)
     seen_manifests: list[str] = []
+    launches: list[int] = []
     run_queue.extend(
         [
             RUNTIME.CommandResult(("helm",), 0, "kind: Deployment\n", ""),
@@ -637,8 +651,10 @@ def test_helm_client_status_values_render_install_upgrade_uninstall(
             chart,
             {"a": 1},
             verify_absent=seen_manifests.append,
+            on_dispatch=lambda: launches.append(len(run_log)),
             timeout=15.0,
         )
+    assert launches == []
     assert str(inst_err.value) == "helm_release_already_exists"
     assert seen_manifests == ["kind: Deployment\n"]
     assert trace_states[-1] == ("verify", 65.0)
@@ -670,8 +686,10 @@ def test_helm_client_status_values_render_install_upgrade_uninstall(
             chart,
             {"a": 1},
             verify_absent=lambda _m: None,
+            on_dispatch=lambda: launches.append(len(run_log)),
             server_dry_run=False,
         )
+    assert launches == [len(run_log) - 1]
     assert str(inst_err.value) == "helm_install_command_failed"
     assert "--dry-run=server" not in run_log[-3][1]
     assert run_log[-1][0] == "ns-a"

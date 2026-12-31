@@ -345,6 +345,7 @@ class HelmClient:
         deadline: float,
         values: bytes | None = None,
         native_timeout: bool = False,
+        on_dispatch: Callable[[], None] | None = None,
     ) -> CommandResult:
         target = self._kubernetes.target
         # Reuse kubectl's kubeconfig source precedence and freshness assertion.
@@ -358,6 +359,8 @@ class HelmClient:
         command = ["helm", *target_args, "--namespace", namespace, *args]
         if native_timeout:
             command.extend(("--timeout", f"{max(1, int(timeout * 1000))}ms"))
+        if on_dispatch is not None:
+            on_dispatch()
         try:
             return run_command_bounded(
                 command, timeout=timeout, env=environment, input_data=values
@@ -562,6 +565,7 @@ class HelmClient:
         values: JSONObject,
         *,
         verify_absent: Callable[[str], None],
+        on_dispatch: Callable[[], None] | None = None,
         timeout: float | None = None,
         server_dry_run: bool = True,
     ) -> HelmRelease:
@@ -573,6 +577,7 @@ class HelmClient:
         :param values: Nonsecret overrides, which Helm retains with the release.
         :param verify_absent: Caller checks every rendered object by native identity
             and raises before install if any cannot be proved absent.
+        :param on_dispatch: Record the install immediately before invoking Helm.
         :param timeout: Optional remaining workflow seconds.
         :param server_dry_run: Pass ``--dry-run=server`` during pre-install render.
         :returns: Independently read deployed first release revision.
@@ -605,6 +610,7 @@ class HelmClient:
                 deadline=deadline,
                 values=payload,
                 native_timeout=True,
+                on_dispatch=on_dispatch,
             )
         if result.returncode:
             # A failed response can follow a partial install. Do not retry or
