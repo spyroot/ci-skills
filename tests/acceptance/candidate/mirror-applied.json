@@ -1,11 +1,11 @@
 {
-  "captured_at": "2026-12-31T00:54:12.738359+00:00",
+  "captured_at": "2026-12-31T03:28:08.219957+00:00",
   "cleanup": {
     "failures": [],
     "status": "PASS"
   },
   "errors": [],
-  "execution_host": "spyroots-MacBook-Pro.local",
+  "execution_host": "1.0.0.127.in-addr.arpa",
   "filters": {
     "create_if_absent": true,
     "destination": "spyroot/test-mirror-push",
@@ -15,7 +15,7 @@
   "kind": "gitlab_mirror",
   "mutated": true,
   "operation": "sync",
-  "plan_digest": "d7d685eda6e5dedef48085564d5ce2770d6c4d5191e91994859f2c9517025474",
+  "plan_digest": "a29d88bad0a23ac498e150f94ba050a4e31c5ee495aa79a2bc123091bd991129",
   "records": [
     {
       "action": "APPLIED",
@@ -47,7 +47,7 @@
       },
       "destination": {
         "host": "github.com",
-        "id": 1518829217,
+        "id": 1518946390,
         "path": "spyroot/test-mirror-push"
       },
       "destination_refs": {
@@ -57,10 +57,10 @@
       "mirror": {
         "auth_method": "password",
         "enabled": true,
-        "id": 106,
+        "id": 109,
         "keep_divergent_refs": true,
         "last_error_present": false,
-        "last_successful_update_at": "2026-12-31T00:54:06.681Z",
+        "last_successful_update_at": "2026-12-31T03:28:01.847Z",
         "only_protected_branches": false,
         "update_status": "finished"
       },
@@ -92,12 +92,12 @@
       "commit": null,
       "source": null
     },
-    "digest": "08b02014998e6ba5ee62a3c919a029fba155cb33b7f88b0076c9b640817264a2",
+    "digest": "84d0e25a7359589baa3a4f37a570b57446dd206c4a81a734f2084d21e1746b99",
     "file_count": 352,
-    "functional_digest": "5ca4b4be581b54a30c1cd7b59f5dc9ee589e0acc4e8528d2bf98a22e3dbadef6",
+    "functional_digest": "56627e9fbcef7188b96d4c0a2b495d9e3ef3adcfaf05e2f9b52c39dfefe3e570",
     "revision": {
       "source": "installer_record",
-      "value": "5fa0f3b296fa1721368bdfe1b320d15e244efcb0",
+      "value": "4ebc78c59ef8fcbe0478b35a3e5830ef601c0dd3",
       "verified": true
     }
   },
@@ -108,5 +108,5 @@
   },
   "target": "https://gitlab.dcloud.run",
   "target_source": "user",
-  "tested_revision": "5fa0f3b296fa1721368bdfe1b320d15e244efcb0"
+  "tested_revision": "4ebc78c59ef8fcbe0478b35a3e5830ef601c0dd3"
 }
