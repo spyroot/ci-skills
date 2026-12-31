@@ -10,9 +10,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
-from lib.python.core.cli_api import response_decoder
 from lib.python.core.delivery_state import DeliveryState
-from lib.python.core.github.arc import ARC_SCALE_SET_RESOURCE
+from lib.python.core.github.arc import ARC_SCALE_SET_RESOURCE, arc_scale_sets
 from lib.python.core.json_types import JSONObject, json_object
 from lib.python.core.kubernetes.kinds import (
     DEPLOYMENT_KIND,
@@ -41,7 +40,6 @@ from lib.python.core.runner_scope import (
     ScopeSource,
     ScopeState,
 )
-from lib.python.core.runtime import error_class
 from lib.python.sys.status import APPLIED, NO_OP, PASS
 
 if TYPE_CHECKING:
@@ -60,10 +58,6 @@ SELECTOR_OPTION: Final = "-l"
 JSON_OPTIONS: Final = ("-o", "json")
 DEPLOYMENT_RESOURCE: Final = "deployments"
 NAMESPACE_OPTION: Final = "--namespace"
-_MISSING_RESOURCE_TYPE_MARKERS: Final = (
-    "the server doesn't have a resource type",
-    "no matches for kind",
-)
 SPEC_FIELD: Final = "spec"
 TEMPLATE_FIELD: Final = "template"
 INIT_CONTAINERS_FIELD: Final = "initContainers"
@@ -203,23 +197,12 @@ class ObserveGitHubNamespace(K8SCallback["WorkflowAction"]):
             f"https://{workflow.target.github.host}/"
             f"{workflow.repository_identity.reference}"
         )
-        result = self.kubernetes.command(
-            GET_VERB,
-            ARC_SCALE_SET_RESOURCE,
-            NAMESPACE_OPTION,
-            namespace,
-            *JSON_OPTIONS,
-        )
-        if result.returncode:
-            lowered = result.stderr.lower()
-            if any(marker in lowered for marker in _MISSING_RESOURCE_TYPE_MARKERS):
-                return ()
-            raise KubernetesError(error_class(result))
         try:
-            decoded = response_decoder().decode(result.stdout)
-            document = KubernetesObject(json_object(decoded))
             names = []
-            for scale_set in document.objects(ITEMS_FIELD):
+            for item in arc_scale_sets(
+                self.kubernetes, namespace, invalid_reason=NAMESPACE_READBACK_INVALID
+            ):
+                scale_set = KubernetesObject(item)
                 spec = scale_set.object(SPEC_FIELD)
                 if spec.text("githubConfigUrl") != expected_url:
                     continue
@@ -457,6 +440,12 @@ class DeleteGitHubNamespace(K8SCallback["WorkflowAction"]):
             uid = KubernetesObject(current).metadata.required_text(UID_FIELD)
             if before.uid != uid:
                 raise KubernetesError(NAMESPACE_UID_CHANGED)
+            if before.namespace in self.state.arc_retained_namespaces:
+                return {
+                    "verified": True,
+                    "action": NO_OP,
+                    "namespace": before.namespace,
+                }
             if before.ownership == ScopeOwnership.OPERATION_OWNED:
                 resources = ResourceSet(self.kubernetes, "", workflow.runner.operation)
                 if not resources.owns(current):

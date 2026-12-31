@@ -36,6 +36,7 @@ from typing import Final, Optional
 
 from lib.python.access.sources import read_token_file
 from lib.python.core.abstract.skill_action import SkillAction
+from lib.python.core.cli_api import response_decoder
 from lib.python.core.helm.native import (
     HelmClient,
     HelmRelease,
@@ -75,7 +76,7 @@ from lib.python.core.runner_options import (
     DEFAULT_ARC_MIN_RUNNERS,
     RUNNER_MODE_EPHEMERAL,
 )
-from lib.python.core.runtime import execution_trace
+from lib.python.core.runtime import error_class, execution_trace
 from lib.python.core.target import TargetError
 from lib.python.sys.status import APPLIED, NO_OP, VERIFIED
 
@@ -89,6 +90,12 @@ ARC_LISTENER_LABEL: Final = "actions.github.com/scale-set-name"
 ARC_HELM_INSTANCE_LABEL: Final = "app.kubernetes.io/instance"
 ARC_MANAGED_BY_LABEL: Final = "ci-skills.spyroot.dev/managed-by"
 ARC_POLL_SECONDS: Final = 3
+ARC_SCALE_SET_NAME_LIMIT: Final = 45
+ARC_WATCH_NAMESPACE: Final = "actions.github.com/controller-watch-single-namespace"
+_MISSING_RESOURCE_TYPE_MARKERS: Final = (
+    "the server doesn't have a resource type",
+    "no matches for kind",
+)
 
 ARC_TOKEN_FILE_REQUIRED: Final = "github_arc_token_file_required"
 ARC_TOKEN_FILE_INVALID: Final = "github_arc_token_file_invalid"
@@ -243,6 +250,14 @@ class ArcAction(SkillAction):
     min_runners: int = DEFAULT_ARC_MIN_RUNNERS
     max_runners: int = DEFAULT_ARC_MAX_RUNNERS
     token_file: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        """Validate the Helm chart limit on initial and rediscovered names.
+
+        :raises ValueError: The scale-set name exceeds the chart limit.
+        """
+        if len(self.scale_set_name) > ARC_SCALE_SET_NAME_LIMIT:
+            raise ValueError("arc_scale_set_name_too_long")
 
 
 @dataclass(frozen=True)
@@ -461,11 +476,11 @@ def _controller_deployments(
         "-n",
         namespace,
         "-l",
-        f"{ARC_HELM_INSTANCE_LABEL}={release}",
+        f"{ARC_HELM_INSTANCE_LABEL}={release},app.kubernetes.io/part-of=gha-rs-controller",
         "-o",
         "json",
     )
-    return json_objects(listing.get("items", []))
+    return json_objects(json_object(listing)["items"])
 
 
 def _deployment_service_account(deployment: JSONObject, fallback: str) -> str:
@@ -511,6 +526,48 @@ def _verify_rendered_absent(
             )
 
 
+def arc_scale_sets(
+    kubernetes: KubernetesService,
+    namespace: str | None,
+    name: str | None = None,
+    *,
+    invalid_reason: str = "arc_scale_set_inventory_invalid",
+) -> Sequence[JSONObject]:
+    """List scale sets, treating only confirmed missing ARC resource types as empty.
+
+    :param kubernetes: Authenticated Kubernetes service.
+    :param namespace: Selected namespace or None for a cluster-wide controller.
+    :param name: Exact scale set to check during teardown, or all consumers.
+    :param invalid_reason: Caller-specific error for a malformed list.
+    :returns: Native scale sets without repository or ownership filtering.
+    :raises KubernetesError: Access failed or the listing was malformed.
+    """
+    scope = (
+        ("--namespace", namespace) if namespace is not None else ("--all-namespaces",)
+    )
+    selector = ("--field-selector", f"metadata.name={name}") if name is not None else ()
+    result = kubernetes.command(
+        "get", ARC_SCALE_SET_RESOURCE, *scope, *selector, "-o", "json"
+    )
+    if result.returncode:
+        error = result.stderr.lower().strip()
+        if (
+            len(error.splitlines()) == 1
+            and "autoscalingrunnerset" in error
+            and any(
+                error.removeprefix("error: ").startswith(marker)
+                for marker in _MISSING_RESOURCE_TYPE_MARKERS
+            )
+        ):
+            return ()
+        raise KubernetesError(error_class(result))
+    try:
+        document = json_object(response_decoder().decode(result.stdout))
+        return json_objects(document["items"])
+    except (KeyError, TypeError, ValueError, UnicodeError, RecursionError) as exc:
+        raise KubernetesError(invalid_reason) from exc
+
+
 def _scale_set_owned(
     kubernetes: KubernetesService,
     resources: ResourceSet,
@@ -518,8 +575,9 @@ def _scale_set_owned(
     namespace: str,
 ) -> bool:
     """Return True when the existing ARC scale set is owned by this operation."""
-    scale_set = kubernetes.read(ARC_SCALE_SET_RESOURCE, scale_set_name, namespace)
-    if scale_set is not None:
+    matches = arc_scale_sets(kubernetes, namespace, scale_set_name)
+    if matches:
+        (scale_set,) = matches
         spec = json_object(scale_set.get("spec") or {})
         template = json_object(spec.get("template") or {})
         template_meta = json_object(template.get("metadata") or {})
@@ -539,8 +597,7 @@ def _wait_scale_set_absent(
     """Wait until the AutoscalingRunnerSet custom resource has been deleted."""
     deadline = time.monotonic() + timeout
     while True:
-        existing = kubernetes.read(ARC_SCALE_SET_RESOURCE, scale_set_name, namespace)
-        if existing is None:
+        if not arc_scale_sets(kubernetes, namespace, scale_set_name):
             return
         if time.monotonic() >= deadline:
             raise KubernetesError(ARC_SCALE_SET_STILL_PRESENT)
@@ -561,7 +618,7 @@ def _scale_set_pods(
         "-o",
         "json",
     )
-    return json_objects(listing.get("items", []))
+    return json_objects(json_object(listing)["items"])
 
 
 def _wait_pods_absent(
@@ -687,6 +744,108 @@ class ObserveArcController(K8SCallback[ArcAction]):
         }
 
 
+def _controller_in_use(
+    kubernetes: KubernetesService, action: ArcAction, deployments: Sequence[JSONObject]
+) -> bool:
+    """Require target drain and check every controller watch scope before removal."""
+    if arc_scale_sets(kubernetes, action.namespace, action.scale_set_name):
+        raise KubernetesError(ARC_SCALE_SET_STILL_PRESENT)
+    if _scale_set_pods(kubernetes, action.namespace, action.scale_set_name):
+        raise KubernetesError(ARC_PODS_STILL_PRESENT)
+    watches: set[str | None] = set()
+    for deployment in deployments:
+        if not _controller_owned(deployment, action.ownership_id):
+            raise KubernetesError(ARC_CONTROLLER_UNVERIFIED)
+        labels = json_object(json_object(deployment["metadata"])["labels"])
+        watch = labels.get(ARC_WATCH_NAMESPACE)
+        if watch is not None and (not isinstance(watch, str) or not watch):
+            raise KubernetesError(ARC_CONTROLLER_UNVERIFIED)
+        watches.add(watch)
+    # A partially installed controller may not yet have a Deployment.
+    if not watches or None in watches:
+        return bool(arc_scale_sets(kubernetes, None))
+    return any(arc_scale_sets(kubernetes, namespace) for namespace in watches)
+
+
+@dataclass
+class _FreshArcInstall:
+    """Track native installs dispatched after all collision checks.
+
+    :param name: Selected Helm release.
+    :param namespace: Release storage namespace.
+    :param chart: Expected versioned chart.
+    :param values: Nonsecret values for verification.
+    :param dispatched: Whether Helm reached native dispatch.
+    :param storage_uid: Previously observed storage identity, if available.
+
+    .. attribute :: name
+        :type: str
+
+        Helm release selected by the callback.
+
+    .. attribute :: namespace
+        :type: str
+
+        Storage namespace for the release.
+
+    .. attribute :: chart
+        :type: str
+
+        Expected chart name and version from native history.
+
+    .. attribute :: values
+        :type: JSONObject
+
+        Nonsecret chart values including this operation's ownership labels.
+
+    .. attribute :: dispatched
+        :type: bool
+
+        Whether native installation reached the mutation boundary.
+
+    .. attribute :: storage_uid
+        :type: str | None
+
+        Release storage UID if observed before failure.
+    """
+
+    name: str
+    namespace: str
+    chart: str
+    values: JSONObject
+    dispatched: bool = False
+    storage_uid: str | None = None
+
+    def mark_dispatched(self) -> None:
+        """Record the mutation even if Helm never returns a successful response."""
+        self.dispatched = True
+
+    def verify_rollback(
+        self, kubernetes: KubernetesService, client: HelmClient, timeout: int
+    ) -> bool:
+        """Check revision, chart, immutable storage and operation-specific values.
+
+        :param kubernetes: Bound cluster for the storage read.
+        :param client: Native Helm client for this cluster.
+        :param timeout: Native request budget in seconds.
+        :returns: Whether the dispatched release still exists and matches.
+        :raises KubernetesError: Ownership cannot be proved.
+        """
+        release = client.status(self.name, self.namespace, timeout=timeout)
+        if release is None:
+            return False
+        storage = read_helm_storage(kubernetes, release)
+        if (
+            release.revision != 1
+            or release.chart != self.chart
+            or storage is None
+            or (self.storage_uid is not None and storage.uid != self.storage_uid)
+            or not client.values_match(release, self.values, timeout=timeout)
+        ):
+            raise KubernetesError("arc_rollback_identity_mismatch")
+        return True
+
+
 class DeployArcController(K8SCallback[ArcAction]):
     """Install a run-owned ARC controller when absent, preserving borrowed ones."""
 
@@ -696,7 +855,7 @@ class DeployArcController(K8SCallback[ArcAction]):
         :param action: Validated ARC action parameters.
         """
         super().__init__(action)
-        self._installed_release: Optional[tuple[str, str]] = None
+        self._install: _FreshArcInstall | None = None
 
     def run(self) -> JSONObject:
         """Ensure an ARC controller is deployed at the confirmed chart version.
@@ -742,6 +901,12 @@ class DeployArcController(K8SCallback[ArcAction]):
             obs.chart_version,
             timeout=self.action.timeout,
         ) as chart:
+            self._install = _FreshArcInstall(
+                obs.release,
+                obs.namespace,
+                f"{ARC_CONTROLLER_CHART}-{obs.chart_version}",
+                values,
+            )
             installed = client.install_fresh(
                 obs.release,
                 obs.namespace,
@@ -750,10 +915,10 @@ class DeployArcController(K8SCallback[ArcAction]):
                 verify_absent=lambda manifest: _verify_rendered_absent(
                     self.kubernetes, obs.namespace, manifest, _ARC_CONTROLLER_TYPES
                 ),
+                on_dispatch=self._install.mark_dispatched,
                 timeout=self.action.timeout,
                 server_dry_run=False,
             )
-        self._installed_release = (obs.release, obs.namespace)
         deployments = _controller_deployments(
             self.kubernetes, obs.namespace, obs.release
         )
@@ -765,6 +930,7 @@ class DeployArcController(K8SCallback[ArcAction]):
         refreshed = observe_arc_controller(self.kubernetes, self.action, helm=client)
         if not refreshed.present or not refreshed.owned or not refreshed.storage_uid:
             raise KubernetesError(ARC_CONTROLLER_UNVERIFIED)
+        self._install.storage_uid = refreshed.storage_uid
         self.state.arc_controller = refreshed
         return {
             "verified": True,
@@ -784,17 +950,31 @@ class DeployArcController(K8SCallback[ArcAction]):
 
         :returns: Empty mapping when preserved, or rollback evidence on failure.
         """
-        if not self.state.failed or self._installed_release is None:
+        install = self._install
+        if not self.state.failed or install is None or not install.dispatched:
             return {}
-        release, namespace = self._installed_release
-        removed = HelmClient(self.kubernetes).uninstall(
-            release, namespace, timeout=self.action.timeout
-        )
-        self._installed_release = None
+        retained = self.state.arc_retained_namespaces
+        if self.action.namespace in retained:
+            retained.add(install.namespace)
+            return {"action": NO_OP, "preserved": True}
+        retained.add(install.namespace)
+        client = HelmClient(self.kubernetes)
+        removed = False
+        if install.verify_rollback(self.kubernetes, client, self.action.timeout):
+            deployments = _controller_deployments(
+                self.kubernetes, install.namespace, install.name
+            )
+            if _controller_in_use(self.kubernetes, self.action, deployments):
+                return {"action": NO_OP, "preserved": True}
+            removed = client.uninstall(
+                install.name, install.namespace, timeout=self.action.timeout
+            )
+        retained.discard(install.namespace)
+        self._install = None
         return {
             "action": APPLIED if removed else NO_OP,
-            "namespace": namespace,
-            "release": release,
+            "namespace": install.namespace,
+            "release": install.name,
         }
 
 
@@ -808,7 +988,7 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
         """
         super().__init__(action)
         self._resources: Optional[ResourceSet] = None
-        self._installed_release: Optional[tuple[str, str]] = None
+        self._install: _FreshArcInstall | None = None
 
     def _apply_secrets(self, resources: ResourceSet, token: str) -> tuple[str, str]:
         """Reconcile run-owned registry pull and ARC GitHub token Secrets."""
@@ -949,6 +1129,12 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
                 controller.chart_version,
                 timeout=self.action.timeout,
             ) as chart:
+                self._install = _FreshArcInstall(
+                    self.action.scale_set_name,
+                    self.action.namespace,
+                    f"{ARC_SCALE_SET_CHART}-{controller.chart_version}",
+                    values,
+                )
                 release = client.install_fresh(
                     self.action.scale_set_name,
                     self.action.namespace,
@@ -960,16 +1146,15 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
                         manifest,
                         _ARC_SCALE_SET_TYPES,
                     ),
+                    on_dispatch=self._install.mark_dispatched,
                     timeout=self.action.timeout,
                     server_dry_run=False,
                 )
-            self._installed_release = (
-                self.action.scale_set_name,
-                self.action.namespace,
-            )
         storage = read_helm_storage(self.kubernetes, release)
         if storage is None or not storage.uid:
             raise KubernetesError(ARC_SCALE_SET_READBACK_MISMATCH)
+        if self._install is not None:
+            self._install.storage_uid = storage.uid
         scale_set = self.kubernetes.read(
             ARC_SCALE_SET_RESOURCE,
             self.action.scale_set_name,
@@ -1019,23 +1204,39 @@ class DeployArcScaleSet(K8SCallback[ArcAction]):
         """Roll back freshly installed scale set and Secrets when the workflow fails.
 
         :returns: Empty mapping when preserved, or rollback evidence on failure.
+        :raises KubernetesError: The live scale set cannot be attributed to this run.
         """
         if not self.state.failed:
             return {}
         removed_release = False
-        try:
-            if self._installed_release is not None:
-                release_name, namespace = self._installed_release
-                removed_release = HelmClient(self.kubernetes).uninstall(
-                    release_name, namespace, timeout=self.action.timeout
+        install = self._install
+        if install is not None and install.dispatched:
+            self.state.arc_retained_namespaces.add(install.namespace)
+            client = HelmClient(self.kubernetes)
+            if install.verify_rollback(self.kubernetes, client, self.action.timeout):
+                if self._resources is None or not _scale_set_owned(
+                    self.kubernetes, self._resources, install.name, install.namespace
+                ):
+                    raise KubernetesError(ARC_SCALE_SET_UNOWNED)
+                removed_release = client.uninstall(
+                    install.name, install.namespace, timeout=self.action.timeout
                 )
-                self._installed_release = None
+        try:
+            if install is not None and install.dispatched:
                 _wait_scale_set_absent(
-                    self.kubernetes, namespace, release_name, self.action.timeout
+                    self.kubernetes,
+                    install.namespace,
+                    install.name,
+                    self.action.timeout,
                 )
                 _wait_pods_absent(
-                    self.kubernetes, namespace, release_name, self.action.timeout
+                    self.kubernetes,
+                    install.namespace,
+                    install.name,
+                    self.action.timeout,
                 )
+                self._install = None
+                self.state.arc_retained_namespaces.discard(install.namespace)
         finally:
             recovered = self._recover_resources()
         if not removed_release and not recovered:
@@ -1138,6 +1339,7 @@ class DeleteArcController(K8SCallback[ArcAction]):
                 "preserved": False,
             }
         if obs.borrowed:
+            self.state.arc_retained_namespaces.add(obs.namespace)
             return {
                 "verified": True,
                 "action": NO_OP,
@@ -1154,19 +1356,21 @@ class DeleteArcController(K8SCallback[ArcAction]):
             and obs.storage_uid != prior.storage_uid
         ):
             raise KubernetesError(ARC_CONTROLLER_UNVERIFIED)
-        if (
-            self.kubernetes.read(
-                ARC_SCALE_SET_RESOURCE,
-                self.action.scale_set_name,
-                self.action.namespace,
-            )
-            is not None
-        ):
-            raise KubernetesError(ARC_SCALE_SET_STILL_PRESENT)
-        if _scale_set_pods(
-            self.kubernetes, self.action.namespace, self.action.scale_set_name
-        ):
-            raise KubernetesError(ARC_PODS_STILL_PRESENT)
+        deployments = _controller_deployments(
+            self.kubernetes, obs.namespace, obs.release
+        )
+        if not obs.storage_uid or not deployments:
+            raise KubernetesError(ARC_CONTROLLER_UNVERIFIED)
+        if _controller_in_use(self.kubernetes, self.action, deployments):
+            self.state.arc_retained_namespaces.add(obs.namespace)
+            return {
+                "verified": True,
+                "action": NO_OP,
+                "ownership": ArcControllerOwnership.OWNED.value,
+                "namespace": obs.namespace,
+                "release": obs.release,
+                "preserved": True,
+            }
         removed = client.uninstall(
             obs.release, obs.namespace, timeout=self.action.timeout
         )

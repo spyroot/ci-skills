@@ -209,6 +209,48 @@ def test_deleting_runner_preserves_borrowed_namespace_and_uid(
     assert cluster.deleted == []
 
 
+def test_retained_arc_namespace_survives_delete_and_failure_cleanup(
+    selected_scope: Namespace,
+) -> None:
+    """Keep an owned namespace while the shared controller is serving another set.
+
+    :param selected_scope: Namespace identity shared by the callbacks.
+    """
+    selected = selected_scope
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    before = NAMESPACES.ObserveGitHubNamespace(action)
+    before.bind(action.context)
+    before.run()
+    action.context.arc_retained_namespaces.add(selected.namespace)
+    deletion = NAMESPACES.DeleteGitHubNamespace(action)
+    deletion.bind(action.context)
+    assert deletion.run() == {
+        FIELD_VERIFIED: True,
+        FIELD_ACTION: STATUS.NO_OP,
+        "namespace": selected.namespace,
+    }
+    assert cluster.deleted == []
+    cluster.objects[selected.namespace_key][FIELD_METADATA][FIELD_UID] = (
+        selected.replacement_uid
+    )
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match=NAMESPACES.NAMESPACE_UID_CHANGED
+    ):
+        deletion.run()
+
+    created = RESOURCES.ResourceSet(cluster, CLUSTER_NAMESPACE, selected.operation)
+    created.created.append((NAMESPACE_KIND, selected.namespace))
+    rollback = WORKFLOWS.EnsureNamespace(action)
+    rollback.bind(action.context)
+    rollback._created.append(created)
+    action.context.failed = True
+    assert rollback.cleanup() == {}
+    assert cluster.deleted == []
+    assert selected.namespace_key in cluster.objects
+
+
 def test_namespace_replacement_blocks_deletion_of_new_uid(
     selected_scope: Namespace,
 ) -> None:

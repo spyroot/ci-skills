@@ -808,6 +808,8 @@ class EnsureNamespace(K8SCallback[WorkflowAction]):
         build_namespace = self.action.spec.namespace if self.action.spec else None
         for resources in reversed(self._created):
             names = {name for _, name in resources.created}
+            if not names.isdisjoint(self.state.arc_retained_namespaces):
+                continue
             if self.state.failed and build_namespace not in names:
                 expected_uids = {
                     (str(item["kind"]), str(item["name"])): str(item["uid"])

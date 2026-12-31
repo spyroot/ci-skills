@@ -161,6 +161,11 @@ class DeliveryState(ExecutionContext):
         :type: Optional[ArcControllerObservation]
 
         Observed ARC controller release state for ephemeral GitHub runner workflows.
+
+    .. attribute :: arc_retained_namespaces
+        :type: set[str]
+
+        Namespaces protected from cascading deletion while ARC cleanup is unresolved.
     """
 
     kubernetes_target: Target = field(init=False, repr=False)
@@ -180,6 +185,7 @@ class DeliveryState(ExecutionContext):
     access_evidence: MutableMapping[str, JSONObject] = field(default_factory=dict)
     runner_scopes: MutableMapping[str, ScopeObservation] = field(default_factory=dict)
     arc_controller: Optional[ArcControllerObservation] = None
+    arc_retained_namespaces: set[str] = field(default_factory=set)
 
     def require_arc_controller(self) -> ArcControllerObservation:
         """Return the observed ARC controller state or fail closed when absent.
