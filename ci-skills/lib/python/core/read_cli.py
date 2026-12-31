@@ -47,6 +47,7 @@ from lib.python.core.read_tools import (
     REASON_CREDENTIAL_FILE_INVALID,
     REASON_CREDENTIAL_FILE_UNAVAILABLE,
     REASON_INVALID_ARGUMENTS,
+    REASON_INVALID_JSON,
     REASON_PROVIDER_404,
     REASON_RESPONSE_TOO_LARGE,
     ReadExit,
@@ -60,6 +61,18 @@ from lib.python.sys.status import BLOCKED, DRY_RUN, PASS, PLANNED
 
 MISSING_FIELD: Final = "missing"
 """Blocked-record key that lists the required inputs a usage failure lacks."""
+RAW_ENDPOINT_SUFFIX: Final = "/raw"
+
+
+def _is_raw_endpoint(endpoint: object) -> bool:
+    """Return True when ``endpoint`` targets a ``/raw`` text path.
+
+    :param endpoint: Provider-relative GET endpoint, or ``None``.
+    :returns: Whether the path segment before any query string ends with ``/raw``.
+    """
+    return isinstance(endpoint, str) and endpoint.partition("?")[0].endswith(
+        RAW_ENDPOINT_SUFFIX
+    )
 
 
 def _requested_read_output(requested: Sequence[str]) -> ApiOutput:
@@ -92,16 +105,34 @@ def _usage_next_step(program: str) -> str:
     return f"Run {program} --help or --describe --json to verify required flags."
 
 
-def _failure_next_step(reason: str, code: int, program: str) -> str:
+def _failure_next_step(
+    reason: str,
+    code: int,
+    program: str,
+    *,
+    endpoint: object = None,
+) -> str:
     """Return a secret-free recovery hint for a native read failure.
 
     :param reason: Stable internal failure classification token.
     :param code: Native exit code selected for the failure.
     :param program: Executable name shown in fallback guidance.
+    :param endpoint: Optional provider-relative GET endpoint for raw-text hints.
     :returns: Secret-free next-step hint for the caller.
     """
     if code == ReadExit.USAGE:
         return _usage_next_step(program)
+    if (
+        code == ReadExit.DATA
+        and reason == REASON_INVALID_JSON
+        and _is_raw_endpoint(endpoint)
+    ):
+        return (
+            "This /raw endpoint returns plain text, not JSON. "
+            "Pass --output text (with optional --lines START:END), "
+            "or omit /raw for the JSON envelope "
+            "(for example, repository/files/<path>?ref=<ref>)."
+        )
     if reason == REASON_PROVIDER_404:
         selectors = "|".join(GITLAB_SELECTORS)
         return (
@@ -346,7 +377,12 @@ def _output(
         error=diagnostic,
         reason=reason,
         code=code,
-        safe_next_step=_failure_next_step(reason, code, program),
+        safe_next_step=_failure_next_step(
+            reason,
+            code,
+            program,
+            endpoint=getattr(args, "endpoint", None),
+        ),
     )
     print(f"{program}: {sanitize(diagnostic, 240)}", file=sys.stderr)
     return code

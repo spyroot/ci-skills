@@ -4164,3 +4164,161 @@ def test_schema_validator_cache_reuses_invalidates_and_sanitizes_errors(
     finally:
         review.close()
         ACCEPTANCE._cached_specification_validator.cache_clear()
+
+
+def test_combo_read_selector_verified_enforces_operation_and_resource_id() -> None:
+    """Verify combo readback selector checks enforce plan.operation and plan.resource_id."""
+    digest = "d" * 64
+    base_req = {
+        "execution_host": "test-host",
+        "origin": "https://gitlab.example.test",
+        "username": "ci-bot",
+        "identity_id": 9,
+        "credential_source": "file:path:abc",
+        "credential_digest": "sha256:" + "a" * 64,
+        "target_kind": "project",
+        "target_id": 42,
+        "target_path": "team/repo",
+    }
+    base_rec: dict[str, Any] = {
+        "schema_version": "1.1",
+        "status": STATUS.PASS,
+        "captured_at": NOW.isoformat(),
+        "execution_host": "test-host",
+        "origin": "https://gitlab.example.test",
+        "tested_revision": "1" * 40,
+        "identity": {
+            "id": 9,
+            "username": "ci-bot",
+            "web_url": "https://gitlab.example.test/ci-bot",
+        },
+        "verified_target": {
+            "kind": "project",
+            "id": 42,
+            "full_path": "team/repo",
+            "web_url": "https://gitlab.example.test/team/repo",
+        },
+        "credential_source": "file:path:abc",
+        "credential_digest": "sha256:" + "a" * 64,
+        "target_source": "env:CI_SKILLS_TARGET",
+        "skill": {
+            "algorithm": "sha256-tree-v1",
+            "digest": "b" * 64,
+            "functional_digest": digest,
+            "file_count": 100,
+            "revision": {
+                "source": "installer_record",
+                "value": "1" * 40,
+                "verified": True,
+            },
+            "consuming_project": {"commit": None, "source": None},
+        },
+        "errors": [],
+        "phase": "READ",
+        "mutated": False,
+        "result_action": None,
+    }
+
+    for kind, op, rid, valid_record, bad_record in (
+        ("gitlab_job", "trace", 901, {"job_id": 901}, {"job_id": 902}),
+        (
+            "gitlab_pipeline",
+            "triage",
+            301,
+            {"pipeline": {"id": 301}},
+            {"pipeline": {"id": 302}},
+        ),
+        ("gitlab_merge_request", "audit", 12, {"mr": {"iid": 12}}, {"mr": {"iid": 13}}),
+    ):
+        good = {
+            **deepcopy(base_rec),
+            "kind": kind,
+            "operation": op,
+            "plan": {"operation": op, "resource_id": rid},
+            "records": [valid_record],
+            "readback": {
+                "verified": True,
+                "target_id": 42,
+                "record_count": 1,
+                "truncated": False,
+            },
+            "summary": {"record_count": 1, "error_count": 0},
+        }
+        req = {**base_req, "kind": kind, "operation": op, "result_action": None}
+        assert (
+            ACCEPTANCE._check_gitlab_receipt(
+                f"{op}.json", good, req, digest, NOW, MAX_AGE_DAYS
+            )
+            == []
+        )
+
+        # Mismatched record selector
+        wrong = deepcopy(good)
+        wrong["records"] = [bad_record]
+        assert (
+            f"{op}.json:combo_read_selector_mismatch"
+            in ACCEPTANCE._check_gitlab_receipt(
+                f"{op}.json", wrong, req, digest, NOW, MAX_AGE_DAYS
+            )
+        )
+
+        # Mismatched plan.operation
+        wrong_op = deepcopy(good)
+        wrong_op["plan"]["operation"] = "list"
+        assert (
+            f"{op}.json:combo_read_selector_mismatch"
+            in ACCEPTANCE._check_gitlab_receipt(
+                f"{op}.json", wrong_op, req, digest, NOW, MAX_AGE_DAYS
+            )
+        )
+
+        # Empty records when resource_id is set
+        empty = deepcopy(good)
+        empty["records"] = []
+        empty["readback"]["record_count"] = 0
+        empty["summary"]["record_count"] = 0
+        assert (
+            f"{op}.json:combo_read_selector_mismatch"
+            in ACCEPTANCE._check_gitlab_receipt(
+                f"{op}.json", empty, req, digest, NOW, MAX_AGE_DAYS
+            )
+        )
+
+        assert not ACCEPTANCE._combo_read_selector_verified(
+            kind, op, {"plan": {"operation": op, "resource_id": True}}, [valid_record]
+        )
+        assert not ACCEPTANCE._combo_read_selector_verified(
+            kind, op, {"plan": {"operation": op, "resource_id": rid}}, ["not-a-dict"]
+        )
+
+    # trace MUST reject plan.resource_id=None (always requires --job-id); triage/audit/list allow None
+    assert not ACCEPTANCE._combo_read_selector_verified(
+        "gitlab_job",
+        "trace",
+        {"plan": {"operation": "trace", "resource_id": None}},
+        [{"job_id": 901}],
+    )
+    assert ACCEPTANCE._combo_read_selector_verified(
+        "gitlab_pipeline",
+        "triage",
+        {"plan": {"operation": "triage", "resource_id": None}},
+        [{"pipeline": {"id": 301}}],
+    )
+    assert ACCEPTANCE._combo_read_selector_verified(
+        "gitlab_merge_request",
+        "audit",
+        {"plan": {"operation": "audit", "resource_id": None}},
+        [],
+    )
+    assert ACCEPTANCE._combo_read_selector_verified(
+        "gitlab_pipeline",
+        "list",
+        {"plan": {"operation": "list", "resource_id": None}},
+        [],
+    )
+    assert ACCEPTANCE._combo_read_selector_verified(
+        "gitlab_pipeline",
+        "list",
+        {"plan": {"operation": "list", "resource_id": 1}},
+        [{}],
+    )

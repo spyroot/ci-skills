@@ -51,6 +51,7 @@ REASON_PROVIDER_404: Final = "provider_404"
 REASON_CREDENTIAL_FILE_UNAVAILABLE: Final = "credential_file_unavailable"
 REASON_CREDENTIAL_FILE_INVALID: Final = "credential_file_invalid"
 REASON_RESPONSE_TOO_LARGE: Final = "response_too_large"
+REASON_INVALID_JSON: Final = "provider returned invalid JSON"
 REASON_INVALID_ARGUMENTS: Final = "invalid_arguments"
 ERROR_INVALID_ARGUMENTS: Final = "INVALID_ARGUMENTS"
 

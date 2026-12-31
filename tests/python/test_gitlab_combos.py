@@ -432,6 +432,57 @@ def test_combo_schema_metaschema_and_negative_fixtures() -> None:
     assert list(exc_info.value.path) == ["records", 0]
     assert any("blockers" in list(sub.path) for sub in exc_info.value.context)
 
+    close_out_record: JSONObject = {
+        "action": "APPLIED",
+        "verified": True,
+        "mutated": True,
+        "reconciled": False,
+        "milestone_id": 77,
+        "title": "Release 2.0",
+        "state": "closed",
+        "start_date": "2026-12-01",
+        "due_date": "2026-12-31",
+        "open_issue_count": 0,
+        "open_issues_truncated": False,
+        "allow_open_issues": False,
+    }
+    pass_close_out: JSONObject = {
+        **deepcopy(pass_mr_audit),
+        "kind": "gitlab_milestone",
+        "operation": "close-out",
+        "phase": "APPLY",
+        "mutated": True,
+        "result_action": "APPLIED",
+        "cleanup": {"status": "NOT_APPLICABLE"},
+        "records": [deepcopy(close_out_record)],
+        "readback": deepcopy(close_out_record),
+    }
+    pass_close_out["plan"]["operation"] = "close-out"
+    pass_close_out["plan"]["resource_id"] = 77
+    _validate_combo(pass_close_out)
+
+    bad_pass_record_active = deepcopy(pass_close_out)
+    bad_pass_record_active["records"][0]["state"] = "active"
+    with pytest.raises(ValidationError):
+        _validate_combo(bad_pass_record_active)
+
+    bad_pass_readback_active = deepcopy(pass_close_out)
+    bad_pass_readback_active["readback"]["state"] = "active"
+    with pytest.raises(ValidationError):
+        _validate_combo(bad_pass_readback_active)
+
+    partial_close_out_active = deepcopy(pass_close_out)
+    partial_close_out_active["status"] = "PARTIAL"
+    partial_close_out_active["records"][0]["state"] = "active"
+    partial_close_out_active["records"][0]["verified"] = False
+    partial_close_out_active["readback"]["state"] = "active"
+    partial_close_out_active["readback"]["verified"] = False
+    partial_close_out_active["errors"] = [
+        {"source": "readback", "reason": "milestone_not_closed"}
+    ]
+    partial_close_out_active["summary"] = {"record_count": 1, "error_count": 1}
+    _validate_combo(partial_close_out_active)
+
 
 # ---------------------------------------------------------------------------
 # 3. Atomic A: gitlab_pipeline.py list + gitlab_issue.py list --milestone
@@ -847,7 +898,7 @@ def test_mr_audit_ready_and_blocked_and_list_mode(
             ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [ready_mr],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
             ): [
                 [_sample_pipeline(401, status="success", ref="feat/12")],
                 [_sample_pipeline(401, status="success", ref="feat/12")],
@@ -862,7 +913,7 @@ def test_mr_audit_ready_and_blocked_and_list_mode(
             ("GET", f"projects/{PROJECT_ID}/merge_requests/13"): [blocked_mr],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/merge_requests/13/pipelines?per_page=1&page=1",
+                f"projects/{PROJECT_ID}/merge_requests/13/pipelines?per_page=20&page=1",
             ): [[_sample_pipeline(402, status="failed", ref="feat/13")]],
             (
                 "GET",
@@ -993,7 +1044,7 @@ def test_milestone_close_out_full_lifecycle_and_open_issue_gate(
             ],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
             ): [
                 [_sample_issue(5)],
                 [_sample_issue(5)],
@@ -1038,7 +1089,7 @@ def test_milestone_close_out_full_lifecycle_and_open_issue_gate(
             self.calls.append(("GET", endpoint, None))
             if endpoint == f"projects/{PROJECT_ID}/milestones/77":
                 return deepcopy(milestone_state[0])
-            if endpoint.startswith(f"projects/{PROJECT_ID}/issues?"):
+            if endpoint.startswith(f"projects/{PROJECT_ID}/milestones/77/issues?"):
                 return [_sample_issue(5)]
             raise API.GitLabAPIError(f"unexpected:{endpoint}", status_code=404)
 
@@ -1156,7 +1207,7 @@ def test_milestone_close_out_group_scope_and_validation(
             ],
             (
                 "GET",
-                f"groups/{GROUP_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                f"groups/{GROUP_ID}/milestones/77/issues?per_page=100&page=1",
             ): [
                 [],
                 [],
@@ -1311,7 +1362,7 @@ def test_workflow_executor_chains_read_mr_into_audit(tmp_path: Path) -> None:
             ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [mr12],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
             ): [[_sample_pipeline(401, status="success")]],
             (
                 "GET",
@@ -1947,7 +1998,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
             ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [_sample_mr(12)],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
             ): [[]],
             (
                 "GET",
@@ -1982,7 +2033,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
         list_routes[
             (
                 "GET",
-                f"projects/{PROJECT_ID}/merge_requests/{iid}/pipelines?per_page=1&page=1",
+                f"projects/{PROJECT_ID}/merge_requests/{iid}/pipelines?per_page=20&page=1",
             )
         ] = [[]]
         list_routes[
@@ -2054,7 +2105,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                     ],
                     (
                         "GET",
-                        f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                        f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
                     ): ["not-a-list"],
                 },
             ),
@@ -2080,7 +2131,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                         ],
                         (
                             "GET",
-                            f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                            f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
                         ): [[_sample_pipeline(402, status="failed")]],
                         (
                             "GET",
@@ -2129,7 +2180,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                         ],
                         (
                             "GET",
-                            f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=1&page=1",
+                            f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
                         ): [[_sample_pipeline(402, status="failed")]],
                     },
                 ),
@@ -2148,11 +2199,11 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                 ],
                 (
                     "GET",
-                    f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                    f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
                 ): [hundred_issues],
                 (
                     "GET",
-                    f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=1&page=101",
+                    f"projects/{PROJECT_ID}/milestones/77/issues?per_page=1&page=101",
                 ): [[_sample_issue(101)]],
             },
         ),
@@ -2173,7 +2224,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                 ("GET", f"groups/{GROUP_ID}/milestones/77"): [_sample_milestone(77)],
                 (
                     "GET",
-                    f"groups/{GROUP_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                    f"groups/{GROUP_ID}/milestones/77/issues?per_page=100&page=1",
                 ): [[_sample_issue(5)]],
             },
         ),
@@ -2183,7 +2234,7 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
         77,
         allow_open_issues=False,
     )
-    assert group_snap["open_issue_iids"] == [5]
+    assert group_snap["open_issue_iids"] == [805]
 
     for bad_ms, err in [
         ({**_sample_milestone(77), "title": "  "}, r"^milestone_title_required$"),
@@ -2204,15 +2255,8 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                         "readback": {"truncated": False},
                     }
 
-            class StubIssues:
-                def __init__(self, *, action: object) -> None:
-                    self.action = action
-
-                def execute(self, api: object, sess: object, tid: int) -> JSONObject:
-                    return {"records": [], "readback": {"truncated": False}}
-
             mp.setattr(COMBOS, "ReadMilestone", StubMS)
-            mp.setattr(COMBOS, "ReadIssue", StubIssues)
+            mp.setattr(COMBOS, "_fetch_bounded_list", lambda *a, **kw: ([], False))
             with pytest.raises(ACTIONS.ActionError, match=err):
                 COMBOS.capture_close_out_snapshot(
                     SessionCheckingComboFakeAPI(session),
@@ -2235,15 +2279,13 @@ def test_audit_merge_request_and_close_out_snapshot_callbacks(
                     "readback": {"truncated": False},
                 }
 
-        class BadIssue:
-            def __init__(self, *, action: object) -> None:
-                self.action = action
-
-            def execute(self, api: object, sess: object, tid: int) -> JSONObject:
-                return {"records": [{"iid": 0}], "readback": {"truncated": False}}
-
         mp.setattr(COMBOS, "ReadMilestone", GoodMS)
-        mp.setattr(COMBOS, "ReadIssue", BadIssue)
+        mp.setattr(
+            COMBOS,
+            "_fetch_bounded_list",
+            lambda *a, **kw: ([{"id": 801, "iid": 0, "state": "opened"}], False),
+        )
+        mp.setattr(COMBOS, "normalize_issue", lambda item: item)
         with pytest.raises(ACTIONS.ActionError, match=r"^issue_iid_missing_id$"):
             COMBOS.capture_close_out_snapshot(
                 SessionCheckingComboFakeAPI(session),
@@ -2457,7 +2499,7 @@ def test_close_out_milestone_callback_collect_update_and_run_contracts(
         mp.setattr(COMBOS, "UpdateMilestone", SpyUpdateMilestone)
         plan_with_dates = _plan(
             body={
-                "allow_open_issues": False,
+                "allow_open_issues": True,
                 "start_date": "2026-12-02",
                 "due_date": "2026-12-20",
             }
@@ -3966,7 +4008,7 @@ def test_close_out_digest_and_execute_milestone_close_out_contracts(
                 ],
                 (
                     "GET",
-                    f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                    f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
                 ): [[], [], [], []],
             }
         )
@@ -4605,7 +4647,7 @@ def test_close_out_preserves_unverified_errors_consistent_blocked_plan_and_singl
             ("GET", f"projects/{PROJECT_ID}/milestones/77"): [ms_active, ms_active],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
             ): [
                 [_sample_issue(5)],
                 [_sample_issue(5)],
@@ -4652,7 +4694,7 @@ def test_close_out_preserves_unverified_errors_consistent_blocked_plan_and_singl
             ("GET", f"projects/{PROJECT_ID}/milestones/77"): [ms_active, ms_active],
             (
                 "GET",
-                f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
             ): [
                 [],
                 [],
@@ -4712,7 +4754,7 @@ def test_close_out_preserves_unverified_errors_consistent_blocked_plan_and_singl
                 ("GET", f"projects/{PROJECT_ID}/milestones/77"): [ms_active],
                 (
                     "GET",
-                    f"projects/{PROJECT_ID}/issues?state=opened&milestone=Release+2.0&per_page=100&page=1",
+                    f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
                 ): [[]],
             }
         )
@@ -5119,3 +5161,277 @@ def test_close_out_milestone_rejects_non_boolean_allow_open_issues(
         EXECUTOR.WorkflowExecutor(
             st, CALLBACKS.Callbacks([COMBOS.CloseOutMilestone(action=plan)])
         ).run()
+
+
+def test_m1_hardening_sha_matching_milestone_id_human_and_selector_checks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify #239 fixes: head SHA matching, exact milestone ID, human digest/errors, and selector checks."""
+    # 1) _select_head_pipeline & AuditMergeRequest head SHA matching
+    head_sha = "b" * 40
+    stale_sha = "a" * 40
+    pipe_stale = {
+        **_sample_pipeline(401, status="failed", ref="feat/12"),
+        "sha": stale_sha,
+    }
+    pipe_head = {
+        **_sample_pipeline(402, status="success", ref="feat/12"),
+        "sha": head_sha,
+    }
+    mr_with_sha = {**_sample_mr(12), "sha": head_sha}
+    assert COMBOS._select_head_pipeline(mr_with_sha, []) is None
+    matched = COMBOS._select_head_pipeline(mr_with_sha, [pipe_stale, pipe_head])
+    assert (
+        matched is not None and matched["id"] == 402 and matched["status"] == "success"
+    )
+    # New push with no matching pipeline yet -> None (not stale pipeline)
+    assert (
+        COMBOS._select_head_pipeline({**_sample_mr(12), "sha": "c" * 40}, [pipe_stale])
+        is None
+    )
+    # Missing or blank MR sha falls back to newest pipeline
+    for fallback_mr in (
+        _sample_mr(12),
+        {**_sample_mr(12), "sha": ""},
+        {**_sample_mr(12), "sha": 123},
+    ):
+        fb = COMBOS._select_head_pipeline(fallback_mr, [pipe_stale, pipe_head])
+        assert fb is not None and fb["id"] == 401
+
+    session = _make_session(tmp_path)
+    sha_api = SessionCheckingComboFakeAPI(
+        session,
+        {
+            ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [mr_with_sha],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
+            ): [[pipe_stale, pipe_head]],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/discussions?per_page=100&page=1",
+            ): [[]],
+        },
+    )
+    audit_res = COMBOS.AuditMergeRequest(
+        action=COMBOS.ComboAction(
+            kind="gitlab_merge_request", operation="audit", resource_id=12
+        )
+    ).execute(sha_api, session, PROJECT_ID)
+    assert audit_res["records"][0]["head_pipeline"]["id"] == 402
+    assert audit_res["records"][0]["ready_to_merge"] is True
+
+    # 2) capture_close_out_snapshot filters out closed issues and binds global IDs for groups
+    project_api = SessionCheckingComboFakeAPI(
+        session,
+        {
+            ("GET", f"projects/{PROJECT_ID}/milestones/77"): [_sample_milestone(77)],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/milestones/77/issues?per_page=100&page=1",
+            ): [[_sample_issue(5, state="opened"), _sample_issue(6, state="closed")]],
+        },
+    )
+    proj_snap = COMBOS.capture_close_out_snapshot(
+        project_api, session, "project", PROJECT_ID, 77, allow_open_issues=False
+    )
+    assert proj_snap["open_issue_count"] == 1
+    assert proj_snap["open_issue_iids"] == [5]
+
+    group_session = _make_session(tmp_path, target_kind="group")
+    issue_proj_a = {**_sample_issue(5, state="opened"), "id": 805}
+    issue_proj_b = {**_sample_issue(5, state="opened"), "id": 905}
+    issue_closed = {**_sample_issue(7, state="closed"), "id": 907}
+    group_api = SessionCheckingComboFakeAPI(
+        group_session,
+        {
+            ("GET", f"groups/{GROUP_ID}/milestones/77"): [_sample_milestone(77)],
+            (
+                "GET",
+                f"groups/{GROUP_ID}/milestones/77/issues?per_page=100&page=1",
+            ): [[issue_proj_a, issue_proj_b, issue_closed]],
+        },
+    )
+    group_snap = COMBOS.capture_close_out_snapshot(
+        group_api, group_session, "group", GROUP_ID, 77, allow_open_issues=False
+    )
+    assert group_snap["open_issue_count"] == 2
+    assert group_snap["open_issue_iids"] == [805, 905]
+
+    # Group issue with invalid global id raises issue_id_missing_id
+    with monkeypatch.context() as mp:
+
+        class _GoodMS:
+            def __init__(self, *, action: object) -> None:
+                self.action = action
+
+            def execute(self, api: object, sess: object, tid: int) -> JSONObject:
+                return {
+                    "records": [_sample_milestone(77)],
+                    "readback": {"truncated": False},
+                }
+
+        mp.setattr(COMBOS, "ReadMilestone", _GoodMS)
+        mp.setattr(
+            COMBOS,
+            "_fetch_bounded_list",
+            lambda *a, **kw: ([{"id": 0, "iid": 5, "state": "opened"}], False),
+        )
+        mp.setattr(COMBOS, "normalize_issue", lambda item: item)
+        with pytest.raises(ACTIONS.ActionError, match=r"^issue_id_missing_id$"):
+            COMBOS.capture_close_out_snapshot(
+                SessionCheckingComboFakeAPI(group_session),
+                group_session,
+                "group",
+                GROUP_ID,
+                77,
+                allow_open_issues=False,
+            )
+
+    # CloseOutMilestone blocks fail-closed when open_issues_truncated=True even if open_issue_count==0
+    plan_no_allow = ACTIONS.ActionPlan(
+        kind="gitlab_milestone",
+        operation="close-out",
+        origin=GITLAB_ORIGIN,
+        target_kind="project",
+        target_reference=PROJECT_PATH,
+        target_file="/tmp/target.toml",
+        target_source="test",
+        body={"allow_open_issues": False},
+        resource_id=77,
+    )
+    st_trunc = CALLBACK_STATE.GitLabState(session=session)
+    st_trunc.gitlab = SESSION.GitLabService(ComboFakeAPI(), session, PROJECT_ID)
+    with pytest.raises(ACTIONS.ActionError, match=r"^milestone_has_open_issues$"):
+        EXECUTOR.WorkflowExecutor(
+            st_trunc,
+            CALLBACKS.Callbacks(
+                [
+                    COMBOS.CloseOutMilestone(
+                        action=plan_no_allow,
+                        snapshot={
+                            "milestone_id": 77,
+                            "title": "Release 2.0",
+                            "state": "active",
+                            "start_date": "2026-12-01",
+                            "due_date": "2026-12-31",
+                            "open_issue_count": 0,
+                            "open_issue_iids": [],
+                            "open_issues_truncated": True,
+                            "allow_open_issues": False,
+                        },
+                    )
+                ]
+            ),
+        ).run()
+    assert st_trunc.mutated is False
+
+    # 3) format_combo_human: plan_digest on close-out PLANNED and sanitized errors on PARTIAL
+    planned_human = COMBOS.format_combo_human(
+        {
+            "kind": "gitlab_milestone",
+            "status": STATUS.PLANNED,
+            "operation": "close-out",
+            "target": {"reference": PROJECT_PATH},
+            "plan_digest": "a" * 64,
+            "readback": {
+                "close_out_snapshot": {
+                    "milestone_id": 77,
+                    "state": "active",
+                    "title": "Release 2.0",
+                    "open_issue_count": 0,
+                }
+            },
+            "records": [],
+            "errors": [],
+        }
+    )
+    assert f"Plan digest: {'a' * 64}\n" in planned_human
+    assert " (truncated)" not in planned_human
+    assert "Errors:" not in planned_human
+    # Truncated close-out snapshot shows (truncated), long plan_digest truncates at 128,
+    # non-list or non-dict-only errors omit bare Errors: header.
+    long_digest_human = COMBOS.format_combo_human(
+        {
+            "kind": "gitlab_milestone",
+            "status": STATUS.PLANNED,
+            "operation": "close-out",
+            "plan_digest": "d" * 135,
+            "readback": {
+                "close_out_snapshot": {
+                    "milestone_id": 77,
+                    "state": "active",
+                    "title": "Release 2.0",
+                    "open_issue_count": 0,
+                    "open_issues_truncated": True,
+                }
+            },
+            "errors": "not-a-list",
+        }
+    )
+    assert "open_issues=0 (truncated)\n" in long_digest_human
+    assert f"Plan digest: {'d' * 128}\n" in long_digest_human
+    assert "Errors:" not in long_digest_human
+    assert "Errors:" not in COMBOS.format_combo_human(
+        {
+            "kind": "gitlab_pipeline",
+            "status": STATUS.PARTIAL,
+            "operation": "triage",
+            "errors": ["non-dict-only"],
+        }
+    )
+    # Omit Plan digest when not PLANNED, not close-out, or empty/non-str digest
+    for non_planned in (
+        {
+            "kind": "gitlab_milestone",
+            "status": STATUS.PASS,
+            "operation": "close-out",
+            "plan_digest": "a" * 64,
+        },
+        {
+            "kind": "gitlab_pipeline",
+            "status": STATUS.PLANNED,
+            "operation": "triage",
+            "plan_digest": "a" * 64,
+        },
+        {
+            "kind": "gitlab_milestone",
+            "status": STATUS.PLANNED,
+            "operation": "close-out",
+            "plan_digest": "",
+        },
+        {
+            "kind": "gitlab_milestone",
+            "status": STATUS.PLANNED,
+            "operation": "close-out",
+            "plan_digest": 99,
+        },
+    ):
+        assert "Plan digest:" not in COMBOS.format_combo_human(non_planned)
+
+    partial_human = COMBOS.format_combo_human(
+        {
+            "kind": "gitlab_pipeline",
+            "status": STATUS.PARTIAL,
+            "operation": "triage",
+            "target": {"reference": PROJECT_PATH},
+            "records": [],
+            "errors": [
+                "skip-non-dict",
+                {},
+                {
+                    "source": "job_trace:901",
+                    "reason": "timeout\x1b[31m glpat-secret123456",
+                },
+                {"source": "s" * 130, "reason": "r" * 250},
+            ],
+        }
+    )
+    assert (
+        "Errors:\n"
+        "  : \n"
+        "  job_trace:901: timeout [REDACTED]\n"
+        f"  {'s' * 120}: {'r' * 240}\n"
+    ) in partial_human
+    assert "glpat-secret123456" not in partial_human
+    assert "\x1b" not in partial_human

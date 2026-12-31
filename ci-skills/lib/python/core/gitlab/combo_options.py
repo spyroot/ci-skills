@@ -18,6 +18,16 @@ from typing import Final
 
 GITLAB_COMBO_SCHEMA: Final[str] = "schemas/results/gitlab-combo.schema.json"
 GITLAB_COMBO_RESULT_SCHEMA: Final[str] = "results/gitlab-combo.schema.json"
+KIND_GITLAB_PIPELINE: Final[str] = "gitlab_pipeline"
+KIND_GITLAB_JOB: Final[str] = "gitlab_job"
+KIND_GITLAB_MERGE_REQUEST: Final[str] = "gitlab_merge_request"
+KIND_GITLAB_MILESTONE: Final[str] = "gitlab_milestone"
+OP_LIST: Final[str] = "list"
+OP_TRACE: Final[str] = "trace"
+OP_TRIAGE: Final[str] = "triage"
+OP_AUDIT: Final[str] = "audit"
+OP_DISCUSSIONS: Final[str] = "discussions"
+OP_CLOSE_OUT: Final[str] = "close-out"
 PIPELINE_LIST_STATUSES: Final[tuple[str, ...]] = (
     "created",
     "waiting_for_resource",
@@ -37,6 +47,7 @@ DEFAULT_TRIAGE_MAX_JOBS: Final[int] = 5
 MAX_TRIAGE_MAX_JOBS: Final[int] = 10
 DEFAULT_AUDIT_LIMIT: Final[int] = 10
 MAX_AUDIT_LIMIT: Final[int] = 20
+MR_PIPELINE_SCAN_LIMIT: Final[int] = 20
 LINES_RANGE_ERROR: Final[str] = "lines_must_be_between_1_and_500"
 MAX_JOBS_RANGE_ERROR: Final[str] = "max_jobs_must_be_between_1_and_10"
 AUDIT_LIMIT_RANGE_ERROR: Final[str] = "audit_limit_must_be_between_1_and_20"
@@ -101,15 +112,15 @@ MR_AUDIT_BLOCKERS: Final[tuple[str, ...]] = tuple(
 )
 GITLAB_COMBO_READ_OPERATIONS: Final[frozenset[tuple[str, str]]] = frozenset(
     {
-        ("gitlab_pipeline", "list"),
-        ("gitlab_pipeline", "triage"),
-        ("gitlab_job", "trace"),
-        ("gitlab_merge_request", "audit"),
+        (KIND_GITLAB_PIPELINE, OP_LIST),
+        (KIND_GITLAB_PIPELINE, OP_TRIAGE),
+        (KIND_GITLAB_JOB, OP_TRACE),
+        (KIND_GITLAB_MERGE_REQUEST, OP_AUDIT),
     }
 )
 GITLAB_COMBO_MUTATING_OPERATIONS: Final[frozenset[tuple[str, str]]] = frozenset(
     {
-        ("gitlab_milestone", "close-out"),
+        (KIND_GITLAB_MILESTONE, OP_CLOSE_OUT),
     }
 )
 GITLAB_COMBO_OPERATIONS: Final[frozenset[tuple[str, str]]] = (
@@ -126,12 +137,23 @@ __all__ = [
     "GITLAB_COMBO_READ_OPERATIONS",
     "GITLAB_COMBO_RESULT_SCHEMA",
     "GITLAB_COMBO_SCHEMA",
+    "KIND_GITLAB_JOB",
+    "KIND_GITLAB_MERGE_REQUEST",
+    "KIND_GITLAB_MILESTONE",
+    "KIND_GITLAB_PIPELINE",
     "LINES_RANGE_ERROR",
     "MAX_AUDIT_LIMIT",
     "MAX_JOBS_RANGE_ERROR",
     "MAX_TRACE_LINES",
     "MAX_TRIAGE_MAX_JOBS",
     "MR_AUDIT_BLOCKERS",
+    "MR_PIPELINE_SCAN_LIMIT",
+    "OP_AUDIT",
+    "OP_CLOSE_OUT",
+    "OP_DISCUSSIONS",
+    "OP_LIST",
+    "OP_TRACE",
+    "OP_TRIAGE",
     "PIPELINE_LIST_STATUSES",
     "MRAuditBlocker",
     "is_gitlab_combo_operation",
