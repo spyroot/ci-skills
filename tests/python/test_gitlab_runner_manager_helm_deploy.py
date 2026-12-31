@@ -2021,10 +2021,10 @@ def test_helm_deploy_mutation_hardening_all_contracts(
         meta: dict[str, object] = {
             "name": name,
             "uid": "uid-cm-1",
-            "labels": {HELM_DEPLOY._HELM_MANAGER: manager},
+            "labels": {"app.kubernetes.io/managed-by": manager},
             "annotations": {
-                HELM_DEPLOY._HELM_RELEASE_NAME: rel,
-                HELM_DEPLOY._HELM_RELEASE_NAMESPACE: rel_ns,
+                "meta.helm.sh/release-name": rel,
+                "meta.helm.sh/release-namespace": rel_ns,
             },
         }
         if ns is not None:
@@ -2061,12 +2061,17 @@ def test_helm_deploy_mutation_hardening_all_contracts(
             )
         assert str(own_err.value) == "runner_chart_resource_owner_mismatch"
 
-    cluster.objects[("configmap", NAMESPACE, "cm-1")] = {"metadata": "not-a-dict"}
-    with pytest.raises(KUBERNETES.KubernetesError) as inv_res_err:
-        HELM_DEPLOY.observe_runner_chart_resources(
-            cluster, "rel", NAMESPACE, (res_item,)
-        )
-    assert str(inv_res_err.value) == "runner_chart_resource_invalid"
+    missing_uid = _valid_chart_doc()
+    metadata = missing_uid["metadata"]
+    assert isinstance(metadata, dict)
+    del metadata["uid"]
+    for invalid in ({"metadata": "not-a-dict"}, missing_uid):
+        cluster.objects[("configmap", NAMESPACE, "cm-1")] = invalid
+        with pytest.raises(KUBERNETES.KubernetesError) as inv_res_err:
+            HELM_DEPLOY.observe_runner_chart_resources(
+                cluster, "rel", NAMESPACE, (res_item,)
+            )
+        assert str(inv_res_err.value) == "runner_chart_resource_invalid"
 
     # 7. runner_deployment_helm_owned
     def _dep_doc(

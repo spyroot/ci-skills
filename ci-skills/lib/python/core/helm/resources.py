@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Self
 
 import yaml
 
@@ -13,6 +13,8 @@ from lib.python.core.binary_build import BuildConfigLoader
 from lib.python.core.cli_api import MAX_RESPONSE_BYTES
 from lib.python.core.helm.native import HelmError
 from lib.python.core.kubernetes.kubernetes import KubernetesError
+from lib.python.core.kubernetes.objects import KubernetesObject
+from lib.python.core.kubernetes.resources import MANAGER_LABEL
 from lib.python.core.kubernetes.run_scope import validate_namespace
 
 if TYPE_CHECKING:
@@ -22,6 +24,8 @@ if TYPE_CHECKING:
 _MAX_DOCUMENTS: Final = 256
 _RESOURCE_NAME: Final = re.compile(r"[A-Za-z0-9_.:-]{1,253}")
 _HOOK_ANNOTATION: Final = "helm.sh/hook"
+_HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
+_HELM_RELEASE_NAMESPACE: Final = "meta.helm.sh/release-namespace"
 
 
 @dataclass(frozen=True)
@@ -229,6 +233,23 @@ def read_rendered_resource(
     return service.read(kind, resource.name, resource.namespace)
 
 
+def _read_inventory(
+    service: KubernetesService, resources: Sequence[RenderedResource], error_prefix: str
+) -> Iterator[tuple[RenderedResource, JSONObject | None]]:
+    """Read in render order so callers can stop at the first failed check.
+
+    :param service: Credential-bound Kubernetes transport.
+    :param resources: Identities from the chart render.
+    :param error_prefix: Chart-specific prefix for missing inventory.
+    :yields: Each identity and its native read result.
+    :raises KubernetesError: The inventory is empty.
+    """
+    if not resources:
+        raise KubernetesError(f"{error_prefix}_inventory_missing")
+    for identity in resources:
+        yield identity, read_rendered_resource(service, identity)
+
+
 def verify_rendered_absent(
     service: KubernetesService,
     resources: Sequence[RenderedResource],
@@ -242,8 +263,84 @@ def verify_rendered_absent(
     :param error_prefix: Chart-specific prefix for existing caller errors.
     :raises KubernetesError: The inventory is empty or an identity is occupied.
     """
-    if not resources:
-        raise KubernetesError(f"{error_prefix}_inventory_missing")
-    for resource in resources:
-        if read_rendered_resource(service, resource) is not None:
+    for _, document in _read_inventory(service, resources, error_prefix):
+        if document is not None:
             raise KubernetesError(f"{error_prefix}_resource_collision")
+
+
+def matches_release_annotations(
+    annotations: KubernetesObject, release: str, namespace: str
+) -> bool:
+    """Match both Helm annotations against the selected release.
+
+    :param annotations: Native metadata annotations.
+    :param release: Expected release name.
+    :param namespace: Expected release namespace, even on cluster-scoped objects.
+    :returns: Whether both release markers match.
+    """
+    return (
+        annotations.text(_HELM_RELEASE_NAME) == release
+        and annotations.text(_HELM_RELEASE_NAMESPACE) == namespace
+    )
+
+
+@dataclass(frozen=True)
+class ObservedResource:
+    """Pair a Helm-rendered identity with an independent native UID.
+
+    .. attribute :: identity
+        :type: RenderedResource
+
+        Exact resource selected by the chart render.
+
+    .. attribute :: uid
+        :type: str
+
+        UID from the actual Helm-managed object.
+    """
+
+    identity: RenderedResource
+    uid: str
+
+    @classmethod
+    def observe(
+        cls,
+        service: KubernetesService,
+        resources: Sequence[RenderedResource],
+        *,
+        release: str,
+        namespace: str,
+        error_prefix: str,
+    ) -> tuple[Self, ...]:
+        """Bind the exact render to Helm-owned live objects in render order.
+
+        :param service: Credential-bound Kubernetes transport.
+        :param resources: Identities from the chart render.
+        :param release: Selected Helm release name.
+        :param namespace: Release namespace for ownership annotations.
+        :param error_prefix: Chart-specific prefix for observation errors.
+        :returns: Verified identities and native UIDs in the caller's result type.
+        :raises KubernetesError: The inventory, ownership or UID cannot be verified.
+        """
+        result: list[Self] = []
+        for identity, document in _read_inventory(service, resources, error_prefix):
+            if document is None:
+                raise KubernetesError(f"{error_prefix}_resource_absent")
+            item = KubernetesObject(document)
+            try:
+                metadata = item.metadata
+                annotations = metadata.object("annotations")
+                if (
+                    item.text("kind") != identity.kind
+                    or item.text("apiVersion") != identity.api_version
+                    or metadata.text("name") != identity.name
+                    or (metadata.text("namespace") or "") != identity.namespace
+                    or metadata.text("deletionTimestamp") is not None
+                    or metadata.object("labels").text(MANAGER_LABEL) != "Helm"
+                    or not matches_release_annotations(annotations, release, namespace)
+                ):
+                    raise KubernetesError(f"{error_prefix}_resource_owner_mismatch")
+                result.append(cls(identity, metadata.required_text("uid")))
+            except TypeError:
+                raise KubernetesError(f"{error_prefix}_resource_invalid") from None
+        return tuple(result)

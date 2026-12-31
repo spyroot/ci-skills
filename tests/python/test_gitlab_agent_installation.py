@@ -168,6 +168,7 @@ def test_agent_chart_inventory_reconciles_exact_native_helm_owners() -> None:
         ),
         (Stage.BEFORE, (FIRST_OBJECT,), None, "agent_chart_resource_collision"),
         (Stage.AFTER, (FIRST_OBJECT, METADATA, "uid"), "", RUNTIME_INVALID),
+        (Stage.AFTER, (FIRST_OBJECT, METADATA, "uid"), 42, RUNTIME_INVALID),
         (
             Stage.AFTER,
             (FIRST_OBJECT, METADATA, "labels", MANAGER),
@@ -194,7 +195,8 @@ def test_agent_chart_inventory_reconciles_exact_native_helm_owners() -> None:
         "generated-render-name",
         "unsupported-helm-hook",
         "pre-existing-object-even-with-matching-owner",
-        "missing-native-uid",
+        "empty-native-uid",
+        "non-string-native-uid",
         "wrong-helm-manager",
         "wrong-helm-release",
         "wrong-helm-release-namespace",
@@ -303,6 +305,7 @@ def test_agent_chart_values_inventory_absence_and_observe_boundaries() -> None:
     with pytest.raises(INSTALL.KubernetesError) as empty_obs:
         INSTALL.observe_chart_resources(service, SELECTION_CASE, ())
     assert str(empty_obs.value) == "agent_chart_inventory_missing"
+    service.read.assert_not_called()
 
     # Absent native object, mismatched kind/apiVersion/name/namespace, and deletionTimestamp.
     resources = _inventory(wire)
