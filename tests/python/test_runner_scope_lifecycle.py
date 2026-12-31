@@ -953,6 +953,12 @@ def test_observe_github_namespace_arc_persistent_select_and_delete_boundaries(
         obs._owned_arc_scale_sets(selected.namespace, selected.operation)
     assert str(bad_json_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
 
+    malformed = json.dumps({"items": [{"spec": 1}]})
+    cmd_responses.append(runtime_mod.CommandResult(("kubectl",), 0, malformed, ""))
+    with pytest.raises(KUBERNETES.KubernetesError) as bad_spec:
+        obs._owned_arc_scale_sets(selected.namespace, selected.operation)
+    assert str(bad_spec.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
     def _arc_item(
         name: str,
         *,
@@ -1438,3 +1444,39 @@ def test_observe_github_namespace_arc_persistent_select_and_delete_boundaries(
     with pytest.raises(KUBERNETES.KubernetesError) as rem_err:
         deleter.run()
     assert str(rem_err.value) == "runner_namespace_cleanup_not_absent"
+
+
+def test_arc_cleanup_continues_past_shared_namespaces(
+    monkeypatch: pytest.MonkeyPatch, selected_scope: Namespace
+) -> None:
+    """Skip retained and occupied namespaces while still cleaning up the empty one."""
+    cluster = MemoryCluster()
+    action = _action(cluster, selected_scope)
+    action.runner_mode = OPTIONS.RUNNER_MODE_EPHEMERAL
+    action.context.failed = True
+    action.context.arc_retained_namespaces.add("retained")
+    ensure = WORKFLOWS.EnsureNamespace(action)
+    ensure.bind(action.context)
+    selected = ("empty", "occupied", "retained")
+
+    def inventory(service: MemoryCluster, namespace: str) -> bool:
+        assert service is cluster
+        assert namespace in ("empty", "occupied")
+        return namespace == "occupied"
+
+    monkeypatch.setattr(WORKFLOWS, "arc_namespace_in_use", inventory)
+    for name in selected:
+        resources = RESOURCES.ResourceSet(
+            cluster, CLUSTER_NAMESPACE, selected_scope.operation
+        )
+        resources.apply(
+            {
+                FIELD_API_VERSION: API_VERSION,
+                FIELD_KIND: NAMESPACE_KIND,
+                FIELD_METADATA: {FIELD_NAME: name},
+            }
+        )
+        ensure._created.append(resources)
+    assert ensure.cleanup() == {}
+    assert cluster.deleted == [(NAMESPACE_KIND.casefold(), CLUSTER_NAMESPACE, "empty")]
+    assert {key[2] for key in cluster.objects} == {"retained", "occupied"}

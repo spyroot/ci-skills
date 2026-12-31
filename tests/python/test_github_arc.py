@@ -3231,6 +3231,9 @@ def test_arc_mutation_hardening_all_contracts(
         "recovered": True,
     }
     assert cl_uninstall[-1] == (action.scale_set_name, action.namespace, action.timeout)
+    assert wait_ss_calls == [
+        (k8s_ss, action.namespace, action.scale_set_name, action.timeout)
+    ]
     assert wait_pod_calls[-1] == (
         k8s_ss,
         action.namespace,
@@ -3595,6 +3598,7 @@ def test_controller_checks_all_watched_consumers(monkeypatch, watch, tenant, pre
         "pods",
         "foreign",
         "failed-drain",
+        "foreign-without-deployment",
         "replaced",
         "collision",
         "absent",
@@ -3683,7 +3687,9 @@ def test_controller_rollback_after_dispatch(monkeypatch, consumer):
         k8s.pods[("runner-ns", "actions.github.com/scale-set-name=example-runner")] = [
             {"metadata": {"name": "terminating"}}
         ]
-    elif consumer == "foreign":
+    elif consumer in ("foreign", "foreign-without-deployment"):
+        if consumer == "foreign-without-deployment":
+            k8s.deployments.clear()
         k8s.put(
             ARC.ARC_SCALE_SET_RESOURCE,
             "foreign",
@@ -3889,9 +3895,15 @@ def test_losing_arc_install_does_not_remove_winner(tmp_path, monkeypatch, contro
         callback._install.name, action.namespace, 1, "deployed", callback._install.chart
     )
     monkeypatch.setattr(HELM.HelmClient, "status", lambda *a, **kw: release)
-    monkeypatch.setattr(
-        ARC, "read_helm_storage", lambda k, rel: SimpleNamespace(uid="winner")
-    )
+
+    def read_winner_storage(
+        service: _FakeK8S, observed_release: Any
+    ) -> SimpleNamespace:
+        assert service is k8s
+        assert observed_release is release
+        return SimpleNamespace(uid="winner")
+
+    monkeypatch.setattr(ARC, "read_helm_storage", read_winner_storage)
     monkeypatch.setattr(
         HELM.HelmClient,
         "values_match",
@@ -3902,7 +3914,7 @@ def test_losing_arc_install_does_not_remove_winner(tmp_path, monkeypatch, contro
     )
     state.failed = True
     with pytest.raises(
-        KUBERNETES.KubernetesError, match="arc_rollback_identity_mismatch"
+        KUBERNETES.KubernetesError, match="^arc_rollback_identity_mismatch$"
     ):
         callback.cleanup()
     assert state.arc_retained_namespaces == {action.namespace}
@@ -3913,6 +3925,12 @@ def test_losing_arc_install_does_not_remove_winner(tmp_path, monkeypatch, contro
 def test_arc_runner_inventory_is_unfiltered(monkeypatch, residual):
     """Namespace cleanup must include Pods and scale sets of unrelated callers."""
     k8s = _FakeK8S()
+    k8s.put(
+        ARC.ARC_SCALE_SET_RESOURCE,
+        "unrelated",
+        "different-ns",
+        {"metadata": {"name": "unrelated"}},
+    )
     if residual == "set":
         k8s.put(
             ARC.ARC_SCALE_SET_RESOURCE,
@@ -3932,3 +3950,45 @@ def test_arc_runner_inventory_is_unfiltered(monkeypatch, residual):
             ARC.arc_namespace_in_use(k8s, "runner-ns")
         return
     assert ARC.arc_namespace_in_use(k8s, "runner-ns") is (residual != "empty")
+
+
+def test_named_arc_delete_does_not_select_a_neighbour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Select only the requested set both for ownership and for the finalizer wait."""
+    k8s = _FakeK8S()
+    action = _arc_action(timeout=0)
+    key = (ARC.ARC_SCALE_SET_RESOURCE, action.scale_set_name, action.namespace)
+    other = (ARC.ARC_SCALE_SET_RESOURCE, "other", action.namespace)
+    k8s.put(*key, {"spec": {"template": {"metadata": {"labels": _owned_labels()}}}})
+    k8s.put(
+        *other,
+        {
+            "spec": {
+                "template": {"metadata": {"labels": _owned_labels(OTHER_OWNERSHIP_ID)}}
+            }
+        },
+    )
+    release = HELM.HelmRelease(
+        action.scale_set_name,
+        action.namespace,
+        1,
+        "deployed",
+        "gha-runner-scale-set-0.15.1",
+    )
+    monkeypatch.setattr(HELM.HelmClient, "status", lambda *a, **kw: release)
+
+    def uninstall(_client: Any, name: str, namespace: str, *, timeout: int) -> bool:
+        assert (name, namespace, timeout) == (
+            action.scale_set_name,
+            action.namespace,
+            action.timeout,
+        )
+        del k8s.objects[key]
+        return True
+
+    monkeypatch.setattr(HELM.HelmClient, "uninstall", uninstall)
+    delete = ARC.DeleteArcScaleSet(action)
+    delete.bind(_state(k8s))
+    assert delete.run()["release_removed"] is True
+    assert list(k8s.objects) == [other]

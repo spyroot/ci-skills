@@ -989,20 +989,21 @@ class DeployArcController(K8SCallback[ArcAction]):
             return {"action": NO_OP, "preserved": True}
         retained.add(install.namespace)
         client = HelmClient(self.kubernetes)
-        removed = False
+        action = NO_OP
         if install.verify_rollback(self.kubernetes, client, self.action.timeout):
             deployments = _controller_deployments(
                 self.kubernetes, install.namespace, install.name
             )
             if _controller_in_use(self.kubernetes, self.action, deployments):
                 return {"action": NO_OP, "preserved": True}
-            removed = client.uninstall(
+            if client.uninstall(
                 install.name, install.namespace, timeout=self.action.timeout
-            )
+            ):
+                action = APPLIED
         retained.discard(install.namespace)
         self._install = None
         return {
-            "action": APPLIED if removed else NO_OP,
+            "action": action,
             "namespace": install.namespace,
             "release": install.name,
         }
