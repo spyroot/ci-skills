@@ -155,9 +155,9 @@ def _extend_action_choices(
 def _select_head_pipeline(
     mr: JSONObject, raw_pipelines: Sequence[object]
 ) -> Optional[JSONObject]:
-    """Select the newest MR pipeline matching ``mr['sha']`` when available.
+    """Select the newest MR pipeline matching ``mr['sha']`` or merged-result ref.
 
-    :param mr: Normalized merge request record carrying optional ``sha``.
+    :param mr: Normalized merge request record carrying optional ``sha`` and ``iid``.
     :param raw_pipelines: Raw pipeline objects returned newest-first by GitLab.
     :returns: Normalized head pipeline summary, or ``None`` when no match exists.
     """
@@ -165,9 +165,18 @@ def _select_head_pipeline(
         return None
     mr_sha = mr.get("sha")
     if isinstance(mr_sha, str) and mr_sha:
+        mr_iid = mr.get("iid")
+        merge_refs: tuple[str, ...] = (
+            (
+                f"refs/merge-requests/{mr_iid}/merge",
+                f"refs/merge-requests/{mr_iid}/train",
+            )
+            if type(mr_iid) is int and mr_iid > 0
+            else ()
+        )
         for raw in raw_pipelines:
             summary = normalize_pipeline_summary(raw)
-            if summary["sha"] == mr_sha:
+            if summary["sha"] == mr_sha or summary["ref"] in merge_refs:
                 return summary
         return None
     return normalize_pipeline_summary(raw_pipelines[0])
@@ -339,6 +348,8 @@ def build_mr_audit_record(
     discussion_count: int,
     unresolved_discussions: int,
     discussions_truncated: bool,
+    *,
+    head_pipeline_missing: bool = False,
 ) -> JSONObject:
     """Assemble a schema-valid merge-readiness audit record for one MR.
 
@@ -348,6 +359,7 @@ def build_mr_audit_record(
     :param discussion_count: Number of observed MR discussions.
     :param unresolved_discussions: Number of unresolved resolvable discussions.
     :param discussions_truncated: Whether discussions exceeded the bounded page limit.
+    :param head_pipeline_missing: Whether MR pipelines exist but none match the head.
     :returns: Schema-valid ``mr_audit`` record with deterministic ``blockers``.
     """
     blockers: list[str] = []
@@ -367,6 +379,8 @@ def build_mr_audit_record(
             blockers.append(MRAuditBlocker.HEAD_PIPELINE_FAILED.value)
         elif pipe_status != "success":
             blockers.append(MRAuditBlocker.HEAD_PIPELINE_NOT_PASSED.value)
+    elif head_pipeline_missing:
+        blockers.append(MRAuditBlocker.HEAD_PIPELINE_NOT_PASSED.value)
     if failed_job_ids:
         blockers.append(MRAuditBlocker.FAILED_JOBS_PRESENT.value)
     if unresolved_discussions > 0:
@@ -664,6 +678,7 @@ class AuditMergeRequest(_GitLabComboRead):
                 "mr_pipelines",
             )
             head_pipeline = _select_head_pipeline(mr, mr_pipes)
+            head_pipeline_missing = bool(mr_pipes) and head_pipeline is None
             failed_job_ids: list[int] = []
             if head_pipeline is not None and head_pipeline["status"] != "success":
                 pid = _id(head_pipeline["id"], "pipeline")
@@ -694,6 +709,7 @@ class AuditMergeRequest(_GitLabComboRead):
                     int(disc["discussion_count"]),
                     int(disc["unresolved_discussions"]),
                     bool(disc["discussions_truncated"]),
+                    head_pipeline_missing=head_pipeline_missing,
                 )
             )
         return self._readback_envelope(audit_records, truncated)

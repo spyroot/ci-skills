@@ -5189,6 +5189,37 @@ def test_m1_hardening_sha_matching_milestone_id_human_and_selector_checks(
         COMBOS._select_head_pipeline({**_sample_mr(12), "sha": "c" * 40}, [pipe_stale])
         is None
     )
+    # Merged-result and merge-train pipelines use merge commit SHA, matched by MR ref
+    pipe_merged_1 = {
+        **_sample_pipeline(403, status="failed", ref="refs/merge-requests/1/merge"),
+        "sha": "d" * 40,
+    }
+    matched_merge = COMBOS._select_head_pipeline(
+        {**_sample_mr(1), "sha": head_sha}, [pipe_merged_1, pipe_head]
+    )
+    assert matched_merge is not None and matched_merge["id"] == 403
+    pipe_train_12 = {
+        **_sample_pipeline(404, status="running", ref="refs/merge-requests/12/train"),
+        "sha": "e" * 40,
+    }
+    matched_train = COMBOS._select_head_pipeline(
+        mr_with_sha, [pipe_train_12, pipe_head]
+    )
+    assert matched_train is not None and matched_train["id"] == 404
+    # Non-positive, bool, or non-int iid never matches synthetic merge refs
+    for bad_iid in (0, True, "12"):
+        bad_ref_pipe = {
+            **_sample_pipeline(
+                405, status="success", ref=f"refs/merge-requests/{bad_iid}/merge"
+            ),
+            "sha": "f" * 40,
+        }
+        assert (
+            COMBOS._select_head_pipeline(
+                {**_sample_mr(12), "iid": bad_iid, "sha": head_sha}, [bad_ref_pipe]
+            )
+            is None
+        )
     # Missing or blank MR sha falls back to newest pipeline
     for fallback_mr in (
         _sample_mr(12),
@@ -5197,6 +5228,24 @@ def test_m1_hardening_sha_matching_milestone_id_human_and_selector_checks(
     ):
         fb = COMBOS._select_head_pipeline(fallback_mr, [pipe_stale, pipe_head])
         assert fb is not None and fb["id"] == 401
+
+    # Direct build_mr_audit_record head_pipeline_missing default vs True
+    rec_no_pipes = COMBOS.build_mr_audit_record(
+        READ.normalize_merge_request(mr_with_sha), None, [], 0, 0, False
+    )
+    assert rec_no_pipes["ready_to_merge"] is True
+    assert rec_no_pipes["blockers"] == []
+    rec_unmatched_head = COMBOS.build_mr_audit_record(
+        READ.normalize_merge_request(mr_with_sha),
+        None,
+        [],
+        0,
+        0,
+        False,
+        head_pipeline_missing=True,
+    )
+    assert rec_unmatched_head["ready_to_merge"] is False
+    assert rec_unmatched_head["blockers"] == ["head_pipeline_not_passed"]
 
     session = _make_session(tmp_path)
     sha_api = SessionCheckingComboFakeAPI(
@@ -5220,6 +5269,92 @@ def test_m1_hardening_sha_matching_milestone_id_human_and_selector_checks(
     ).execute(sha_api, session, PROJECT_ID)
     assert audit_res["records"][0]["head_pipeline"]["id"] == 402
     assert audit_res["records"][0]["ready_to_merge"] is True
+
+    # Audit-level regression: stale-only pipelines block readiness (head_pipeline_not_passed)
+    stale_only_api = SessionCheckingComboFakeAPI(
+        session,
+        {
+            ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [
+                {**_sample_mr(12), "sha": "c" * 40}
+            ],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
+            ): [[pipe_stale]],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/discussions?per_page=100&page=1",
+            ): [[]],
+        },
+    )
+    stale_audit = COMBOS.AuditMergeRequest(
+        action=COMBOS.ComboAction(
+            kind="gitlab_merge_request", operation="audit", resource_id=12
+        )
+    ).execute(stale_only_api, session, PROJECT_ID)
+    assert stale_audit["records"][0]["head_pipeline"] is None
+    assert stale_audit["records"][0]["ready_to_merge"] is False
+    assert stale_audit["records"][0]["blockers"] == ["head_pipeline_not_passed"]
+
+    # Audit-level regression: empty pipelines preserve ready_to_merge=True
+    empty_pipes_api = SessionCheckingComboFakeAPI(
+        session,
+        {
+            ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [mr_with_sha],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
+            ): [[]],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/discussions?per_page=100&page=1",
+            ): [[]],
+        },
+    )
+    empty_audit = COMBOS.AuditMergeRequest(
+        action=COMBOS.ComboAction(
+            kind="gitlab_merge_request", operation="audit", resource_id=12
+        )
+    ).execute(empty_pipes_api, session, PROJECT_ID)
+    assert empty_audit["records"][0]["head_pipeline"] is None
+    assert empty_audit["records"][0]["ready_to_merge"] is True
+    assert empty_audit["records"][0]["blockers"] == []
+
+    # Audit-level regression: failed merged-result pipeline is not skipped for older source SHA
+    pipe_merged_12 = {
+        **_sample_pipeline(406, status="failed", ref="refs/merge-requests/12/merge"),
+        "sha": "d" * 40,
+    }
+    merged_result_api = SessionCheckingComboFakeAPI(
+        session,
+        {
+            ("GET", f"projects/{PROJECT_ID}/merge_requests/12"): [mr_with_sha],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/pipelines?per_page=20&page=1",
+            ): [[pipe_merged_12, pipe_head]],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/pipelines/406/jobs?scope%5B%5D=failed&per_page=100&page=1",
+            ): [[_sample_job(955, name="merge-check", stage="test")]],
+            (
+                "GET",
+                f"projects/{PROJECT_ID}/merge_requests/12/discussions?per_page=100&page=1",
+            ): [[]],
+        },
+    )
+    merged_audit = COMBOS.AuditMergeRequest(
+        action=COMBOS.ComboAction(
+            kind="gitlab_merge_request", operation="audit", resource_id=12
+        )
+    ).execute(merged_result_api, session, PROJECT_ID)
+    assert merged_audit["records"][0]["head_pipeline"]["id"] == 406
+    assert merged_audit["records"][0]["failed_job_ids"] == [955]
+    assert merged_audit["records"][0]["ready_to_merge"] is False
+    assert merged_audit["records"][0]["blockers"] == [
+        "head_pipeline_failed",
+        "failed_jobs_present",
+    ]
 
     # 2) capture_close_out_snapshot filters out closed issues and binds global IDs for groups
     project_api = SessionCheckingComboFakeAPI(
