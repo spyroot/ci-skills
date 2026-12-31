@@ -7,7 +7,7 @@ serving certificate requests and verify its Ready state. The command never boots
 
 ## Prepare access and choose inputs
 
-Install the skill as described in its [entrypoint](../SKILL.md). The dispatch computer needs Python 3.11+
+Install the skill as described in its [entrypoint](../SKILL.md). The dispatch computer needs Python 3.12+
 with PyYAML and jsonschema, `kubectl`, and `oc`. Default tool discovery uses local `curl` to read Red Hat's
 published checksum manifest. Tool archives, package installation, ISO generation and ISO inspection run
 inside the cluster Pod.

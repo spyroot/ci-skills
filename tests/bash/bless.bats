@@ -342,12 +342,31 @@ YAML
 #!/usr/bin/env bash
 printf '%s\\n' '$fixture/conda'
 EOF
-  : >"$fixture/conda/envs/staged-env/bin/python"
-  chmod +x "$fixture/fake-conda" "$fixture/conda/envs/staged-env/bin/python"
+  local named="$fixture/conda/envs/staged-env/bin/python"
+  ln -s "$(command -v python3)" "$named"
+  chmod +x "$fixture/fake-conda"
   export CONDA_EXE="$fixture/fake-conda"
   run bless_python "$fixture/index"
   [ "$status" -eq 0 ]
-  [ "$output" = "$fixture/conda/envs/staged-env/bin/python" ]
+  [ "$output" = "$named" ]
+
+  # Simulate an environment that rejects the 3.12 minimum, then an old PATH too.
+  unlink "$named"
+  cat >"$named" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == -c && $2 == *'(3, 12)'* ]] && exit 1
+exit 0
+EOF
+  chmod +x "$named"
+  run bless_python "$fixture/index"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(command -v python3)" ]
+
+  ln -s "$named" "$fixture/python3"
+  export PATH="$fixture:$PATH"
+  run bless_python "$fixture/index"
+  [ "$status" -eq "$CI_EXIT_BLOCKED" ]
+  [[ $output == *'bless needs Python 3.12 or newer'* ]]
 }
 
 @test 'an unknown argument is a usage error' {

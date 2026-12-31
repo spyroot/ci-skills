@@ -113,6 +113,7 @@
         "--receipt-out",
         "--revision",
         "--run-id",
+        "--version",
         "--yaml"
       ],
       "purpose": "Prove access to every selected authority and emit one receipt.",
@@ -147,6 +148,7 @@
         "--provider",
         "--run-id",
         "--token-file",
+        "--version",
         "--yaml"
       ],
       "purpose": "Read one caller-selected GitHub or GitLab API endpoint with bounded output.",
@@ -196,6 +198,7 @@
         "--source-commit",
         "--source-repo",
         "--spec",
+        "--version",
         "--yaml"
       ],
       "purpose": "Plan an exact-commit OpenShift Binary BuildConfig without applying it.",
@@ -241,6 +244,7 @@
         "--ready",
         "--revision",
         "--run-id",
+        "--version",
         "--yaml"
       ],
       "purpose": "Read Ceph health, root/rack/host/OSD hierarchy, inactive PGs, and OSD/monitor Pods.",
@@ -270,6 +274,7 @@
         "--json",
         "--revision",
         "--search",
+        "--version",
         "--yaml"
       ],
       "purpose": "Classify host Ceph/RBD kernel journal lines through an existing Pod.",
@@ -296,6 +301,7 @@
         "--json",
         "--revision",
         "--search",
+        "--version",
         "--yaml"
       ],
       "purpose": "Read Cilium daemon status and health from an existing agent Pod on one node.",
@@ -332,6 +338,7 @@
         "--revision",
         "--run-id",
         "--search",
+        "--version",
         "--yaml"
       ],
       "purpose": "Aggregate Cilium agent, operator and node health by real exec.",
@@ -380,6 +387,7 @@
         "--runner-root",
         "--spec",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Build, publish, deploy and register a toolbox-backed GitHub runner.",
@@ -451,6 +459,7 @@
         "--run-id",
         "--search",
         "--to",
+        "--version",
         "--yaml"
       ],
       "purpose": "Return a time-ordered event trace from both event APIs.",
@@ -486,6 +495,7 @@
         "--receipt-out",
         "--revision",
         "--run-id",
+        "--version",
         "--yaml"
       ],
       "purpose": "Resolve the effective GitLab credential and read back identity and exact target.",
@@ -534,6 +544,7 @@
         "--revision",
         "--run-id",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Connect a selected GitLab project to Kubernetes through its Agent.",
@@ -610,6 +621,7 @@
         "--run-id",
         "--timeout",
         "--unprotect-access-level",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect, protect, or unprotect GitLab project branches and verify the live rule.",
@@ -695,6 +707,7 @@
         "--state",
         "--timeout",
         "--title",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect project issues or open an exact GitLab bug issue with independent read-back.",
@@ -777,6 +790,7 @@
         "--stuck-after",
         "--timeout",
         "--to",
+        "--version",
         "--yaml"
       ],
       "purpose": "Get one CI job, list bounded jobs, or read a bounded sanitized job log tail from one GitLab project.",
@@ -853,6 +867,7 @@
         "--state",
         "--timeout",
         "--title",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect, create, or update an exact GitLab milestone with independent read-back.",
@@ -940,6 +955,7 @@
         "--revision",
         "--run-id",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Synchronize a selected GitLab project to GitHub with independent ref verification.",
@@ -1000,6 +1016,7 @@
         "--target-branch",
         "--timeout",
         "--title",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect, audit merge readiness, create, or update GitLab merge requests with independent read-back.",
@@ -1094,6 +1111,7 @@
         "--status",
         "--timeout",
         "--variable",
+        "--version",
         "--yaml"
       ],
       "purpose": "Read, list, triage, start, or watch an exact GitLab CI pipeline.",
@@ -1177,6 +1195,7 @@
         "--run-id",
         "--start-branch",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Commit caller-supplied files to a GitLab branch and verify their bytes.",
@@ -1241,6 +1260,7 @@
         "--timeout",
         "--to-tag",
         "--token-out",
+        "--version",
         "--yaml"
       ],
       "purpose": "Read and manage a selected GitLab runner record with verified actions.",
@@ -1401,6 +1421,7 @@
         "--tag",
         "--timeout",
         "--token-file",
+        "--version",
         "--yaml"
       ],
       "purpose": "Deploy or remove one toolbox-backed GitLab shell runner.",
@@ -1480,6 +1501,7 @@
         "--timeout",
         "--value",
         "--value-file",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect or update an existing GitLab project CI/CD variable and verify the live value.",
@@ -1549,6 +1571,7 @@
         "--slug",
         "--timeout",
         "--title",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect, create, or update an exact GitLab wiki page with independent read-back.",
@@ -1621,6 +1644,7 @@
         "--revision",
         "--run-id",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Pull a Harbor toolbox in Kubernetes and execute its doctor.",
@@ -1670,6 +1694,7 @@
         "--source-image",
         "--tag",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Copy a selected image to Harbor and verify the immutable digest.",
@@ -1741,6 +1766,7 @@
         "--tag",
         "--timeout",
         "--toolbox-spec",
+        "--version",
         "--yaml"
       ],
       "purpose": "Probe nested Podman or publish the configured Harbor toolbox for a GitLab runner.",
@@ -1803,6 +1829,7 @@
         "--revision",
         "--run-id",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Compare PCI Ethernet uplink MTUs across selected Kubernetes nodes.",
@@ -1850,6 +1877,7 @@
         "--run-id",
         "--scope",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Inspect NVIDIA GPU Operator health and safely pause or resume node, policy, or MachineConfigPool reconciliation on OpenShift.",
@@ -1929,6 +1957,7 @@
         "--spec",
         "--timeout",
         "--tool-pod-spec",
+        "--version",
         "--yaml"
       ],
       "purpose": "Build an OpenShift node ISO in-cluster, join its node, and verify selected storage.",
@@ -2024,6 +2053,7 @@
         "--spec",
         "--starting-csv",
         "--timeout",
+        "--version",
         "--wait-for",
         "--yaml"
       ],
@@ -2095,6 +2125,7 @@
         "--run-id",
         "--spec",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Prepare, reuse or remove a cluster Pod with declared tools.",
@@ -2154,6 +2185,7 @@
         "--search",
         "--card",
         "--part",
+        "--version",
         "--describe",
         "--dry-run",
         "--log-format",
@@ -2203,6 +2235,7 @@
         "--run-id",
         "--search",
         "--storage-class",
+        "--version",
         "--yaml"
       ],
       "purpose": "Correlate claims, volumes, attachments, pods and controllers.",
@@ -2238,6 +2271,7 @@
         "--run-id",
         "--spec",
         "--timeout",
+        "--version",
         "--yaml"
       ],
       "purpose": "Build or delete a toolbox using the configured OpenShift and Harbor.",
@@ -2292,6 +2326,7 @@
     "--json": "versioned JSON document",
     "--revision": "exact source commit of the installed copy, recorded as a claim",
     "--search": "case-insensitive text filter over returned records",
+    "--version": "print the skill revision, digest and Python runtime as JSON, then exit",
     "--yaml": "versioned YAML document"
   },
   "read_only": false,
@@ -2374,6 +2409,7 @@
     "--output-dir": "write paired JSON and text reports to this explicit path",
     "--revision": "exact source commit of the installed copy, recorded as a claim",
     "--run-id": "caller-selected identifier included in diagnostic logs",
+    "--version": "print the skill revision, digest and Python runtime as JSON, then exit",
     "--yaml": "versioned YAML document"
   }
 }

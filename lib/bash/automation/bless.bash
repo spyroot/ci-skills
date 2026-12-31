@@ -82,7 +82,7 @@ bless_tool() {
     "Install $name with the toolchain, then commit again."
 }
 
-# Summary: Select a Python 3.11 or newer: the conda environment named in
+# Summary: Select a Python 3.12 or newer: the conda environment named in
 # environment.yml in the selected Git view, then python3 on PATH.
 # Arguments: $1 selected snapshot directory.
 # Stdout: interpreter path.
@@ -90,6 +90,7 @@ bless_tool() {
 # Returns: 0 or CI_EXIT_BLOCKED.
 bless_python() {
   local snap=$1 name='' conda base candidate
+  local probe='import sys; sys.exit(sys.version_info < (3, 12))'
   if [[ -f $snap/environment.yml ]]; then
     name=$(sed -n 's/^name:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$snap/environment.yml" | head -n 1)
   fi
@@ -97,18 +98,17 @@ bless_python() {
   [[ -n $conda ]] || conda=$(command -v conda || true)
   if [[ -n $name && -n $conda ]] && base=$("$conda" info --base 2>/dev/null); then
     candidate=$base/envs/$name/bin/python
-    if [[ -x $candidate ]]; then
+    if [[ -x $candidate ]] && "$candidate" -c "$probe" 2>/dev/null; then
       printf '%s\n' "$candidate"
       return 0
     fi
   fi
   candidate=$(command -v python3 || true)
-  if [[ -n $candidate ]] &&
-    "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  if [[ -n $candidate ]] && "$candidate" -c "$probe" 2>/dev/null; then
     printf '%s\n' "$candidate"
     return 0
   fi
-  ci_fail "$CI_EXIT_BLOCKED" 'bless needs Python 3.11 or newer' \
+  ci_fail "$CI_EXIT_BLOCKED" 'bless needs Python 3.12 or newer' \
     "Create the conda environment from environment.yml (${name:-its name}), then commit again."
 }
 

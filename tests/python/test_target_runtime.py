@@ -12,7 +12,7 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TypeAlias, Union
+from typing import Union
 
 import pytest
 from conftest import REPO_ROOT, import_script_module
@@ -24,9 +24,7 @@ from lib.python.core.endpoints import (
     KUBERNETES_AUTHORITY,
 )
 
-HarborTargetCase: TypeAlias = tuple[
-    Path, tuple[Path, ...], Mapping[Path, tuple[bytes, int]]
-]
+type HarborTargetCase = tuple[Path, tuple[Path, ...], Mapping[Path, tuple[bytes, int]]]
 
 
 @pytest.fixture(params=("combined", "pair"))

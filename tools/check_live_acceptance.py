@@ -42,7 +42,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Final, Optional, TypeAlias, TypedDict
+from typing import Final, Optional, TypedDict
 from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
@@ -171,8 +171,8 @@ from skillkit.smoke_cleanup import (
     TESTED_REVISION_FIELD,
 )
 
-OperationKey: TypeAlias = tuple[str, Optional[str], Optional[str]]
-ReceiptPairKey: TypeAlias = tuple[str, str, str, str, str, int, str]
+type OperationKey = tuple[str, Optional[str], Optional[str]]
+type ReceiptPairKey = tuple[str, str, str, str, str, int, str]
 
 
 class AcceptanceResult(TypedDict, total=False):

@@ -33,6 +33,8 @@ from lib.python.core.catalog import (
     HELP_VERB_OPTIONS,
     PROJECT_DIR,
     TARGET_FILENAME,
+    UNIVERSAL_OPTIONS,
+    VERSION_OPTION,
     describe,
     missing_required_options,
     supports_gitlab_selection,
@@ -117,6 +119,27 @@ def output_mode(args: argparse.Namespace) -> str:
     return "json"
 
 
+class _StandaloneVersion(argparse.Action):
+    """Reject mixed operations after the bootstrap handles standalone queries."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: Optional[str] = None,
+    ) -> NoReturn:
+        """Reject a runtime query mixed with command-specific arguments.
+
+        :param parser: Command parser with its native error format.
+        :param namespace: Parsed arguments so far.
+        :param values: Empty sequence for this flag.
+        :param option_string: Option that triggered the action.
+        :raises SystemExit: The runtime query must be standalone.
+        """
+        parser.error(f"use {VERSION_OPTION} alone or followed by --json")
+
+
 class MachineArgumentParser(TrackedArgumentParser):
     """Keep parser failures in the selected machine-readable result shape."""
 
@@ -142,6 +165,13 @@ class MachineArgumentParser(TrackedArgumentParser):
             epilog=epilog,
             allow_abbrev=False,
             formatter_class=CommandHelpFormatter,
+        )
+        self.add_argument(
+            VERSION_OPTION,
+            nargs=0,
+            action=_StandaloneVersion,
+            default=argparse.SUPPRESS,
+            help=UNIVERSAL_OPTIONS[VERSION_OPTION],
         )
         self.report_kind = report_kind
         self.help_contract = help_contract

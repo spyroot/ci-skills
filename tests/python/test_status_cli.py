@@ -237,6 +237,28 @@ def test_machine_argument_parser_init_defaults_and_explicit_fields() -> None:
     assert explicit_parser.formatter_class is help_mod.CommandHelpFormatter
 
 
+def test_machine_argument_parser_standalone_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keep runtime discovery separate from command arguments.
+
+    :param capsys: Capture the diagnostic for a mixed version request.
+    """
+    cli = import_script_module("lib.python.core.cli")
+    catalog = import_script_module("lib.python.core.catalog")
+    parser = cli.MachineArgumentParser(prog="unit.py")
+
+    assert "version" not in vars(parser.parse_args([]))
+    assert "[--version]" in parser.format_usage()
+    help_text = " ".join(parser.format_help().split())
+    assert catalog.UNIVERSAL_OPTIONS["--version"] in help_text
+
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(["--version", "--help"])
+    assert exc_info.value.code == 2
+    assert "use --version alone or followed by --json" in capsys.readouterr().err
+
+
 def test_machine_argument_parser_format_help_fallback_and_contracts() -> None:
     """Cover argparse fallback, catalog lookup, explicit contracts, and verb help.
 

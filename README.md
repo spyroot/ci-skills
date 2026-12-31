@@ -31,13 +31,17 @@ git clone https://github.com/spyroot/ci-skills.git
 cd ci-skills
 ```
 
-**1. Install the tools.** This setup uses `git`, `conda`, and `jq`. Installed commands require Python 3.11 or newer;
+**1. Install the tools.** This setup uses `git`, `conda`, and `jq`. Installed commands require Python 3.12 or newer.
 [requirements.txt](requirements.txt) declares their Python dependencies, including PyYAML and JSON Schema support.
-Create the `ci-skills` conda environment if absent, then install those dependencies:
+Create the `ci-skills` environment if absent. For an existing 3.11 environment, use
+`conda install -n ci-skills python=3.12` instead of the create command. Use the path shown by `conda env list` for
+`CI_SKILLS_PYTHON`, the optional interpreter override for the installer and skill commands.
 
 ```bash
-conda create -n ci-skills python=3.11
-conda run -n ci-skills python -m pip install -r requirements.txt
+conda create -n ci-skills python=3.12
+conda env list
+export CI_SKILLS_PYTHON="/path/to/envs/ci-skills/bin/python"
+"$CI_SKILLS_PYTHON" -m pip install -r requirements.txt
 ```
 
 Install the native clients for the capabilities you intend to use. The command's `--describe` output declares its
@@ -67,11 +71,10 @@ it does not install the other native clients. For example, before using the runn
 selected clients with `command -v gh kubectl oc skopeo helm`. Commands such as `cilium-health` and `journalctl` run in
 their declared Pod, not on the calling machine.
 
-**2. Install the `ci-skills` skill.** Activate the `ci-skills` conda environment. From the repository where
-Codex should find `glab-stack`, point to a clean committed ci-skills checkout, inspect the plan, then install:
+**2. Install the `ci-skills` skill.** Keep your project's environment active. Point to a clean committed ci-skills
+checkout and run the installer from the repository where Codex should find `glab-stack`.
 
 ```bash
-conda activate ci-skills
 CI_SKILLS_CHECKOUT="$PWD"
 CI_SKILLS_INSTALLER="$CI_SKILLS_CHECKOUT/install.sh"
 cd /path/to/consumer-repository
@@ -79,10 +82,14 @@ cd /path/to/consumer-repository
 FINGERPRINT="$("$CI_SKILLS_INSTALLER" --dry-run | jq -r '.fingerprint')"
 "$CI_SKILLS_INSTALLER" --apply --confirm-install "$FINGERPRINT" --timeout 600s
 CI_SKILLS_ROOT="${CODEX_HOME:-$HOME/.codex}/skills/ci-skills"
+"$CI_SKILLS_ROOT/bin/reference.py" --version
 ```
 
 Keep the consumer repository as the working directory. `CI_SKILLS_ROOT` names the default installed copy; if you chose
-a different skills directory, set it to that copy. All command examples below invoke that installed root.
+a different skills directory, set it to that copy. Each command's `--version` reports its Python executable,
+prefix, version, process IDs, working directory and skill identity as JSON. Without an explicit override, commands
+look for the named `ci-skills` environment at runtime and otherwise use the current Python. The command alone
+changes interpreters. The calling shell keeps its environment and working directory.
 
 If `glab` was missing, the first apply installs it and requests a new dry-run fingerprint before installing its skill.
 
@@ -148,15 +155,13 @@ authentication. The skill does not manage that credential store.
 administrator identity:
 
 ```bash
-conda run -n ci-skills python \
-  "$CI_SKILLS_ROOT/bin/gitlab_access.py" check --json
+"$CI_SKILLS_ROOT/bin/gitlab_access.py" check --json
 ```
 
 When testing publication access against the selected runtime target, run the full publication check:
 
 ```bash
-conda run -n ci-skills python \
-  "$CI_SKILLS_ROOT/bin/access_check.py" --publication
+"$CI_SKILLS_ROOT/bin/access_check.py" --publication
 ```
 
 Its `PASS` means every selected authority was reached and each required live read succeeded, and the receipt names the
@@ -200,9 +205,9 @@ before installation; unknown fields and malformed JSON block the plan.
 `glab-stack` still goes to `$REPO_ROOT/.agents/skills`. For a Claude or Antigravity user install:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
+"$CI_SKILLS_PYTHON" "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
   --scope claude-user --dry-run --json
-conda run -n ci-skills python "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
+"$CI_SKILLS_PYTHON" "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
   --scope antigravity-user --dry-run --json
 ```
 
@@ -218,9 +223,9 @@ FINGERPRINT="$("$CI_SKILLS_INSTALLER" --upgrade --dry-run | jq -r '.fingerprint'
 Interrupted installations have a separate recovery path:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
+"$CI_SKILLS_PYTHON" "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
   --recover --json
-conda run -n ci-skills python "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
+"$CI_SKILLS_PYTHON" "$CI_SKILLS_CHECKOUT/tools/install_ci_skills.py" \
   --recover --apply --confirm-recover --timeout 10s --json
 ```
 
@@ -258,9 +263,9 @@ interface contracts and delivery plans.
 With the installed root selected above, run:
 
 ```bash
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/reference.py" --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/reference.py" glab --json
-conda run -n ci-skills python "$CI_SKILLS_ROOT/bin/reference.py" gitlab_job.py --json
+"$CI_SKILLS_ROOT/bin/reference.py" --json
+"$CI_SKILLS_ROOT/bin/reference.py" glab --json
+"$CI_SKILLS_ROOT/bin/reference.py" gitlab_job.py --json
 ```
 
 These select the root, GitLab tools, and one command's connections. `--yaml` is also supported; no credentials are needed.
@@ -561,11 +566,9 @@ instance table; `--project` overrides it for one invocation.
 The operation access check reads back the effective GitLab identity and exact numeric target before a write:
 
 ```bash
-conda run -n ci-skills python \
-  "$CI_SKILLS_ROOT/bin/gitlab_access.py" check \
+"$CI_SKILLS_ROOT/bin/gitlab_access.py" check \
   --project group/project --json
-conda run -n ci-skills python \
-  "$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
+"$CI_SKILLS_ROOT/bin/gitlab_milestone.py" create \
   --project group/project --title "Release checkpoint" --json
 ```
 

@@ -15,6 +15,7 @@ selected; invoke commands under `$CI_SKILLS_ROOT/bin/`.
 
 ## Rules For Agents
 
+- Keep the caller’s environment active. Run `<cmd> --version` to check the skill’s own Python.
 - **Do not scan `bin/` or `lib/` source code** to learn flags, verbs, or
   output shapes. Discover commands offline with:
   - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/<cmd>" -h --json`
@@ -22,9 +23,9 @@ selected; invoke commands under `$CI_SKILLS_ROOT/bin/`.
   - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/<cmd>" --describe --json`
     (full machine contract) or `--help` (human help)
   - `"${CI_SKILLS_PYTHON:-python3}" "$CI_SKILLS_ROOT/bin/reference.py" <cmd-or-topic>`
-- **Interpreter:** Default to `"${CI_SKILLS_PYTHON:-python3}"` (Python 3.11+).
-  Avoid hardcoding `conda run` inside sandboxed shells where external Conda
-  paths are blocked. Commands that parse YAML or validate JSON schemas require
+- **Interpreter:** Use `CI_SKILLS_PYTHON` if set, then the named `ci-skills`
+  environment, then the current Python (3.12+). Run the interpreter directly.
+  Commands that parse YAML or validate JSON schemas require
   `requirements.txt` packages (`PyYAML`, `jsonschema`); native CLI tools
   (`glab`, `gh`, `kubectl`, `oc`, `skopeo`) are declared in each command's
   `--describe` under `required_tools`.

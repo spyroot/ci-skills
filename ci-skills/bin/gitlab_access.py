@@ -14,7 +14,6 @@ import socket
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Final, Optional
 
@@ -79,6 +78,8 @@ def _dry_run(
     :param reference: Selected project or group path or numeric reference.
     :returns: Dry-run access report with no identity or credential evidence.
     """
+    from datetime import UTC, datetime
+
     return {
         "schema_version": "1.0",
         "kind": "gitlab_access",
