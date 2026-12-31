@@ -1989,10 +1989,11 @@ def test_helm_deploy_mutation_hardening_all_contracts(
         HELM_DEPLOY.verify_runner_chart_absent(cluster, ())
     assert str(abs_empty.value) == "runner_chart_inventory_missing"
     res_item = HELM_DEPLOY.RenderedResource("v1", "ConfigMap", "cm-1", NAMESPACE)
-    cluster.objects[("configmap", NAMESPACE, "cm-1")] = {"metadata": {"name": "cm-1"}}
-    with pytest.raises(KUBERNETES.KubernetesError) as abs_col:
-        HELM_DEPLOY.verify_runner_chart_absent(cluster, (res_item,))
-    assert str(abs_col.value) == "runner_chart_resource_collision"
+    for occupied in ({"metadata": {"name": "cm-1"}}, {}):
+        cluster.objects[("configmap", NAMESPACE, "cm-1")] = occupied
+        with pytest.raises(KUBERNETES.KubernetesError) as abs_col:
+            HELM_DEPLOY.verify_runner_chart_absent(cluster, (res_item,))
+        assert str(abs_col.value) == "runner_chart_resource_collision"
 
     # 6. observe_runner_chart_resources
     with pytest.raises(KUBERNETES.KubernetesError) as obs_empty:
