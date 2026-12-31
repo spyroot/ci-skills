@@ -12,6 +12,7 @@ import json
 import sys
 import time
 from collections.abc import MutableMapping, Sequence
+from contextlib import ExitStack
 from typing import Optional
 
 from lib.python.access.gitlab import check_gitlab_operation_access
@@ -223,16 +224,19 @@ def execute_gitlab_job(args: argparse.Namespace) -> int:
         )
     if any(
         (
-            args.project,
+            args.project is not None,
             args.status,
-            args.pipeline_id,
-            args.ref,
-            args.last,
-            args.from_time,
-            args.to_time,
-            args.name_glob,
-            args.limit != 50,
-            args.stuck_after != 600,
+            args.pipeline_id is not None,
+            args.pipeline_range is not None,
+            args.job_range is not None,
+            args.download is not None,
+            args.ref is not None,
+            args.last is not None,
+            args.from_time is not None,
+            args.to_time is not None,
+            args.name_glob is not None,
+            args.limit is not None,
+            args.stuck_after is not None,
         )
     ):
         return _failure(args, kind, "arguments", "list_options_require_list")
@@ -298,6 +302,7 @@ def execute_gitlab_job_list(args: argparse.Namespace) -> int:
     Target, provider, and collection exceptions become structured failure reports.
     """  # noqa: DOC501, DOC503 - the target-kind validation is caught by this adapter.
     from lib.python.core.gitlab.gitlab_jobs import JobQuery, list_jobs
+    from lib.python.core.gitlab.job_transport import JobTransport
     from lib.python.core.target import select_gitlab_reference
 
     kind = "gitlab_job"
@@ -326,7 +331,7 @@ def execute_gitlab_job_list(args: argparse.Namespace) -> int:
                 target_source,
                 project,
                 filters,
-                ["bounded GitLab project jobs pages"],
+                ["GitLab job pages including retries", *query.download],
             )
         else:
             source = "credential"
@@ -340,12 +345,26 @@ def execute_gitlab_job_list(args: argparse.Namespace) -> int:
                 revision=args.revision,
             )
             source = "access"
-            gate = check_gitlab_operation_access(session)
-            if gate["status"] == PASS:
-                source = "list_jobs"
-                result = list_jobs(
-                    session, json_integer(json_object(gate["target"])["id"]), query
+            with ExitStack() as scope:
+                client = (
+                    scope.enter_context(JobTransport().active())
+                    if query.collecting or query.pipeline_id is not None
+                    else None
                 )
+                gate = (
+                    check_gitlab_operation_access(session, api_client=client)
+                    if client
+                    else check_gitlab_operation_access(session)
+                )
+                if gate["status"] == PASS:
+                    source = "list_jobs"
+                    project_id = json_integer(json_object(gate["target"])["id"])
+                    result = (
+                        list_jobs(session, project_id, query, client)
+                        if client
+                        else list_jobs(session, project_id, query)
+                    )
+            if gate["status"] == PASS:
                 data = report(
                     kind,
                     target.gitlab.url,
@@ -353,6 +372,8 @@ def execute_gitlab_job_list(args: argparse.Namespace) -> int:
                     [json_object(copy_json(record)) for record in result.records],
                     result.errors,
                 )
+                if result.collection is not None:
+                    data["collection"] = result.collection
                 if result.first_page_failed:
                     data["status"] = BLOCKED
                 truncated = result.truncated

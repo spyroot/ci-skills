@@ -411,3 +411,146 @@ def test_pipeline_malformed_provider_response_has_machine_failure(
         "source": "pipeline",
         "reason": "pipeline_jobs_envelope_invalid",
     }
+
+
+def test_pipeline_provenance_and_nonintegral_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep source timestamps, job identity and stage percentages on a default client read.
+
+    :param monkeypatch: Supply the repository's fixture API instead of a provider.
+    """
+    from unittest.mock import Mock, call
+
+    session = _session()
+    base = "projects/42/pipelines/17"
+    detail = {
+        "id": 17,
+        "project_id": 42,
+        "status": "running",
+        "ref": "main",
+        "sha": "a" * 40,
+        "created_at": "2026-10-01T01:23:00Z",
+        "updated_at": "2026-10-01T01:26:00Z",
+        "started_at": "2026-10-01T01:24:00Z",
+        "finished_at": "2026-10-01T01:25:00Z",
+    }
+    jobs = [_job(1), _job(2, "running"), _job(3, "pending")]
+    api = Mock()
+    api.get_json.side_effect = [detail, jobs]
+    factory = Mock(return_value=api)
+    monkeypatch.setattr(PIPELINES, "GlabAPIClient", factory)
+    record, errors = PIPELINES.read_pipeline(session, 42, 17)
+    factory.assert_called_once_with()
+    assert api.get_json.call_args_list == [
+        call(session, base),
+        call(session, base + "/jobs?per_page=100&page=1"),
+    ]
+    progress = {
+        "total": 3,
+        "terminal": 1,
+        "terminal_percent": 33.3,
+        "by_status": {"pending": 1, "running": 1, "success": 1},
+    }
+    assert record == {
+        **detail,
+        "progress": progress,
+        "stages": [{"name": "test", **progress}],
+        "jobs": [
+            {
+                "id": i,
+                "name": f"job-{i}",
+                "status": status,
+                "stage": "test",
+                "failure_reason": None,
+            }
+            for i, status in enumerate(("success", "running", "pending"), 1)
+        ],
+    }
+    assert not errors
+    result = {"status": "PASS"}
+    access = {"status": "PASS", "target": {"id": 42}}
+    PIPELINES.attach_pipeline_provenance(result, session, access)
+    assert result == {
+        "status": "PASS",
+        "access": access,
+        "execution_host": "unit-host",
+        "tested_revision": "a" * 40,
+        "skill": session.skill,
+        "target_source": "fixture",
+    }
+    assert result["skill"] is not session.skill
+    empty, errors = PIPELINES.read_pipeline(session, 42, 17, PipelineAPI({1: []}))
+    assert not errors and empty["jobs"] == [] and empty["stages"] == []
+    assert empty["progress"] == {
+        "total": 0,
+        "terminal": 0,
+        "terminal_percent": None,
+        "by_status": {},
+    }
+
+
+def test_pipeline_refuses_invalid_project_pipeline_and_job_identities() -> None:
+    """Reject malformed native identities, wrong parents and duplicates at the read boundary."""
+    from unittest.mock import Mock
+
+    session = _session()
+    api = Mock()
+    for bad in (0, -1, True, 1.5, "17", None):
+        for project, pipeline in ((bad, 17), (42, bad)):
+            with pytest.raises(
+                ValueError, match="^project_and_pipeline_ids_must_be_positive$"
+            ):
+                PIPELINES.read_pipeline(session, project, pipeline, api)
+    api.get_json.assert_not_called()
+    detail = {
+        "id": 17,
+        "project_id": 42,
+        "ref": "main",
+        "sha": "abc",
+        "status": "success",
+    }
+    for field, value in (
+        ("id", 18),
+        ("id", 17.0),
+        ("project_id", 43),
+        ("project_id", 42.0),
+        ("status", " "),
+        ("sha", None),
+        ("ref", ""),
+    ):
+        api.get_json.return_value = {**detail, field: value}
+        with pytest.raises(ValueError, match="^pipeline_response_invalid$"):
+            PIPELINES.read_pipeline(session, 42, 17, api)
+    for jobs, reason in (
+        ([_job(7), _job(7)], "pipeline_jobs_duplicate_id"),
+        ([None], "pipeline_job_response_invalid"),
+        ([{**_job(7), "pipeline": 17}], "pipeline_job_reference_mismatch"),
+        ([{**_job(7), "pipeline": {"id": 18}}], "pipeline_job_reference_mismatch"),
+    ):
+        with pytest.raises(ValueError, match=f"^{reason}$"):
+            PIPELINES.read_pipeline(session, 42, 17, PipelineAPI({1: jobs}))
+
+
+def test_pipeline_accepts_first_native_ids_and_budgets_one_lookahead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep ID one valid and allow only one extra page for a complete boundary.
+
+    :param monkeypatch: Observe the budget passed to the shared job pager.
+    """
+    from unittest.mock import Mock
+
+    session = _session()
+    client = Mock()
+    client.get_json.side_effect = [
+        {"id": 1, "project_id": 1, "sha": "a" * 40, "ref": "main", "status": "success"},
+        [{**_job(1), "pipeline": {"id": 1}}],
+    ]
+    pages = Mock(wraps=PIPELINES.job_pages)
+    monkeypatch.setattr(PIPELINES, "job_pages", pages)
+    record, errors = PIPELINES.read_pipeline(session, 1, 1, client)
+    assert not errors and record["jobs"][0]["id"] == 1
+    pages.assert_called_once_with(
+        client, session, "projects/1/pipelines/1", PIPELINES.MAX_JOB_PAGES + 1
+    )

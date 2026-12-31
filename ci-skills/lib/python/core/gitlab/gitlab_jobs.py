@@ -7,9 +7,11 @@ spyroot@gmail.com
 
 from __future__ import annotations
 
+import re
 from argparse import Namespace
 from collections.abc import Mapping, MutableSequence, MutableSet, Sequence
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from math import isfinite
@@ -26,11 +28,15 @@ from lib.python.core.gitlab.gitlab_job_fields import (
     GitLabJobFields,
     job_text,
 )
+from lib.python.core.gitlab.gitlab_pipelines import PAGE_SIZE, job_pages
 from lib.python.core.gitlab.gitlab_session import BoundGitLabSession
+from lib.python.core.gitlab.job_manifest import JobManifest
+from lib.python.core.gitlab.job_transport import JobTransport
 from lib.python.core.json_types import JSONObject, JSONValue, json_object
 from lib.python.core.time_window import _timestamp, parse_window
 
-PAGE_SIZE: Final = 100
+COLLECTION_PAGES: Final = 2000
+DEFAULT_LIMIT: Final = 50
 SCAN_PAGES: Final = 20
 MAX_RESULTS: Final = 500
 MAX_RECORD_ERRORS: Final = 32
@@ -154,6 +160,7 @@ class JobListResult:
     :param errors: Bounded source and reason entries for collection failures.
     :param truncated: Whether matching results exceeded the return limit.
     :param first_page_failed: Whether the initial provider page could not be read.
+    :param collection: Private manifest location and bounded evidence counts.
 
     .. attribute :: records
         :type: Sequence[JobSummary]
@@ -180,6 +187,24 @@ class JobListResult:
     errors: Sequence[Mapping[str, str]]
     truncated: bool
     first_page_failed: bool = False
+    collection: Optional[JSONObject] = None
+
+
+def _range(value: Optional[str]) -> Optional[tuple[int, int]]:
+    """Parse one inclusive pair of positive decimal IDs.
+
+    :param value: Optional CLI interval.
+    :returns: Integer endpoints or no restriction.
+    :raises ValueError: Invalid syntax, zero or reversed bounds.
+    """
+    if value is None:
+        return None
+    if not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", value):
+        raise ValueError("job_range_invalid")
+    low, high = map(int, value.split(":"))
+    if low > high:
+        raise ValueError("job_range_reversed")
+    return low, high
 
 
 @dataclass(frozen=True)
@@ -195,6 +220,11 @@ class JobQuery:
     :param start: Inclusive UTC lower bound, when selected.
     :param end: Inclusive UTC upper bound, when selected.
     :param stuck_after: Minimum pending or created age in seconds.
+    :param pipeline_range: Inclusive pipeline identifiers.
+    :param job_range: Inclusive job identifiers.
+    :param download: Evidence categories requested after matching.
+    :param output_dir: Optional parent for a private manifest.
+    :param explicit_limit: Whether the caller requested a hard match ceiling.
 
     .. attribute :: statuses
         :type: tuple[str, ...]
@@ -222,7 +252,7 @@ class JobQuery:
         Shell-style job-name pattern, when selected.
 
     .. attribute :: limit
-        :type: int
+        :type: Optional[int]
 
         Maximum returned matching records.
 
@@ -247,10 +277,23 @@ class JobQuery:
     ref: Optional[str]
     search: Optional[str]
     name_glob: Optional[str]
-    limit: int
+    limit: Optional[int]
     start: Optional[datetime]
     end: Optional[datetime]
     stuck_after: int
+    pipeline_range: Optional[tuple[int, int]] = None
+    job_range: Optional[tuple[int, int]] = None
+    download: tuple[str, ...] = ()
+    output_dir: Optional[str] = None
+    explicit_limit: bool = False
+
+    @property
+    def collecting(self) -> bool:
+        """Identify requests requiring a complete streaming manifest.
+
+        :returns: Whether either range or evidence retrieval was requested.
+        """
+        return bool(self.pipeline_range or self.job_range or self.download)
 
     @classmethod
     def from_args(cls, args: Namespace) -> JobQuery:
@@ -263,7 +306,19 @@ class JobQuery:
         statuses = tuple(dict.fromkeys(args.status or ()))
         if any(status not in FILTERABLE_JOB_STATUSES for status in statuses):
             raise ValueError("job_status_invalid")
-        if not 1 <= args.limit <= MAX_RESULTS:
+        pipelines, jobs = _range(args.pipeline_range), _range(args.job_range)
+        if pipelines and args.pipeline_id is not None:
+            raise ValueError("pipeline_id_conflicts_with_pipeline_range")
+        download = tuple(args.download.split(",")) if args.download is not None else ()
+        if len(set(download)) != len(download) or set(download) - {
+            "traces",
+            "artifacts",
+        }:
+            raise ValueError("job_download_invalid")
+        limit = args.limit
+        if limit is None and not (pipelines or jobs or download):
+            limit = DEFAULT_LIMIT
+        if limit is not None and not 1 <= limit <= MAX_RESULTS:
             raise ValueError("job_limit_out_of_range")
         if args.pipeline_id is not None and args.pipeline_id <= 0:
             raise ValueError("pipeline_id_must_be_positive")
@@ -280,7 +335,8 @@ class JobQuery:
             )
         ):
             raise ValueError("job_filter_must_be_nonempty")
-        if args.stuck_after <= 0:
+        stuck_after = 600 if args.stuck_after is None else args.stuck_after
+        if stuck_after <= 0:
             raise ValueError("stuck_after_must_be_positive")
         if args.last is not None and (args.from_time or args.to_time):
             raise ValueError("last_conflicts_with_from_or_to")
@@ -297,10 +353,15 @@ class JobQuery:
             ref=args.ref,
             search=args.search.casefold() if args.search else None,
             name_glob=args.name_glob,
-            limit=args.limit,
+            limit=limit,
+            pipeline_range=pipelines,
+            job_range=jobs,
+            download=download,
+            output_dir=args.output_dir,
+            explicit_limit=args.limit is not None,
             start=start,
             end=end,
-            stuck_after=args.stuck_after,
+            stuck_after=stuck_after,
         )
 
     def public(self) -> JSONObject:
@@ -308,7 +369,17 @@ class JobQuery:
 
         :returns: The selected list filters and bounded result limit.
         """
+        extra: dict[str, JSONValue] = {}
+        for key, bounds in (
+            ("pipeline_range", self.pipeline_range),
+            ("job_range", self.job_range),
+        ):
+            if bounds:
+                extra[key] = f"{bounds[0]}:{bounds[1]}"
+        if self.download:
+            extra["download"] = list(self.download)
         return {
+            **extra,
             "status": list(self.statuses),
             "pipeline_id": self.pipeline_id,
             "ref": self.ref,
@@ -327,6 +398,13 @@ class JobQuery:
         :param now: UTC observation time for the derived stuck state.
         :returns: Whether the record matches every selected filter.
         """
+        if (
+            self.pipeline_range
+            and not self.pipeline_range[0] <= job.pipeline_id <= self.pipeline_range[1]
+        ):
+            return False
+        if self.job_range and not self.job_range[0] <= job.id <= self.job_range[1]:
+            return False
         stuck = job.is_stuck(now, self.stuck_after)
         if self.statuses and not (
             job.status in self.statuses or ("stuck" in self.statuses and stuck)
@@ -645,15 +723,31 @@ class JobScan:
             self.records[: self.query.limit], self.errors, truncated, first_page_failed
         )
 
-    def _consume(self, items: Sequence[JSONValue]) -> bool:
+    def _consume(
+        self,
+        items: Sequence[JSONValue],
+        manifest: Optional[JobManifest] = None,
+        project_id: Optional[int] = None,
+    ) -> bool:
         """Validate one page's ordering and append matching public records.
 
-        :param items: Bounded decoded job values from one cursor page.
+        :param items: Bounded decoded job values from one page.
+        :param manifest: Writer for the complete collection, if requested.
+        :param project_id: Expected project on the offset-paged route.
         :returns: Whether scanning may continue within record and error bounds.
         """
         for item in items:
             try:
                 job = JobRecord.from_api(item, self.session.host)
+                if project_id is not None:
+                    parent = json_object(json_object(item)["pipeline"])
+                    if parent.get("project_id", project_id) != project_id:
+                        raise ValueError("job_project_mismatch")
+                    if (
+                        self.query.pipeline_id
+                        and job.pipeline_id != self.query.pipeline_id
+                    ):
+                        raise ValueError("job_pipeline_mismatch")
             except ValueError as exc:
                 self.errors.append({"source": "jobs", "reason": str(exc)})
                 if len(self.errors) >= MAX_RECORD_ERRORS:
@@ -673,10 +767,61 @@ class JobScan:
             self.previous_id = job.id
             if self.query.matches(job, self.now):
                 stuck = job.is_stuck(self.now, self.query.stuck_after)
-                self.records.append(job.public(stuck))
-                if len(self.records) > self.query.limit:
-                    return False
+                record = job.public(stuck)
+                limit = self.query.limit
+                if manifest is None:
+                    self.records.append(record)
+                    if limit is not None and len(self.records) > limit:
+                        if self.query.explicit_limit and not self.errors:
+                            self.errors.append(
+                                {
+                                    "source": "jobs",
+                                    "reason": "job_limit_exceeded_use_a_range_without_limit",
+                                }
+                            )
+                        return False
+                else:
+                    if limit is not None and manifest.jobs >= limit:
+                        self.errors.append(
+                            {"source": "jobs", "reason": "job_limit_exceeded"}
+                        )
+                        return False
+                    manifest.add(json_object(item), record)
+                    if len(self.records) < (limit or DEFAULT_LIMIT):
+                        self.records.append(record)
         return True
+
+    def paged(self, project_id: int, manifest: Optional[JobManifest]) -> JobListResult:
+        """Scan by descending job ID, including retries from older pipelines.
+
+        :param project_id: Project verified by the access gate.
+        :param manifest: Complete writer for ranges or downloads.
+        :returns: Bounded preview with explicit pagination failures.
+        """
+        base = f"projects/{project_id}"
+        if self.query.pipeline_id:
+            base += f"/pipelines/{self.query.pipeline_id}"
+        try:
+            for items in job_pages(
+                self.client,
+                self.session,
+                base,
+                COLLECTION_PAGES,
+                include_retried=self.query.pipeline_id is not None,
+            ):
+                if not self._consume(items, manifest, project_id):
+                    return self._result(True)
+                if (
+                    self.query.job_range
+                    and self.previous_id is not None
+                    and self.previous_id <= self.query.job_range[0]
+                ):
+                    break
+        except (GitLabAPIError, ValueError) as exc:
+            reason = exc.reason if isinstance(exc, GitLabAPIError) else str(exc)
+            self.errors.append({"source": "jobs", "reason": reason})
+            return self._result(True, first_page_failed=self.previous_id is None)
+        return self._result(bool(self.errors))
 
     def run(self, endpoint: str) -> JobListResult:
         """Follow bounded cursor pages while preserving partial provider evidence.
@@ -729,10 +874,32 @@ def list_jobs(
     :param api_client: Optional caller-owned transport; otherwise use the native client.
     :returns: Public records, classified errors, and truncation state.
     :raises ValueError: The project ID is not a positive built-in integer.
+    :raises TypeError: The injected transport cannot collect binary evidence.
     """
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("project_id_invalid")
+    if query.collecting:
+        with ExitStack() as scope:
+            transport = (
+                api_client
+                if api_client is not None
+                else scope.enter_context(JobTransport().active())
+            )
+            if not isinstance(transport, JobTransport):
+                raise TypeError("job_collection_transport_required")
+            scan = JobScan(session, query, transport)
+            with JobManifest(
+                session, project_id, transport, query.output_dir, query.download
+            ) as manifest:
+                result = scan.paged(project_id, manifest)
+            if manifest.missing:
+                scan.errors.append(
+                    {"source": "jobs", "reason": "job_evidence_unavailable"}
+                )
+            return replace(result, collection=manifest.public(not result.truncated))
     client = api_client if api_client is not None else GlabAPIClient()
+    if query.pipeline_id is not None:
+        return JobScan(session, query, client).paged(project_id, None)
     scopes = set(query.statuses) - {"stuck"}
     if "stuck" in query.statuses:
         scopes.update(("pending", "created"))

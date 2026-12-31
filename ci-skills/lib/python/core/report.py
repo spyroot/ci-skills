@@ -721,6 +721,16 @@ def human(data: JSONObject) -> str:
     lines.extend(_report_file_lines(data))
     if kind == "gitlab_job" and data.get("operation") == "list":
         lines.append(f"Truncated: {str(data.get('truncated', False)).lower()}")
+        if data.get("collection"):
+            collection = json_object(data["collection"])
+            lines.extend(
+                (
+                    f"Manifest: {collection['manifest']}",
+                    f"Jobs: {collection['jobs']}  Files: {collection['files']}  Bytes: {collection['bytes']}  Unavailable: {collection['unavailable']}",
+                )
+            )
+            if collection.get("continuation"):
+                lines.append(str(collection["continuation"]))
     return "\n".join(lines) + "\n"
 
 

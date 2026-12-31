@@ -1113,8 +1113,9 @@ COMMANDS: Mapping[str, CommandDefinition] = {
         ),
         "related": ("gitlab_pipeline.py", "gitlab_runner.py"),
         "kind": "gitlab_job",
-        "purpose": "Get one CI job, list bounded jobs, or read a bounded sanitized job log tail from one GitLab project.",
-        "use_when": "You need exact job facts, a filtered view of recent jobs, or the trailing sanitized log lines of one job.",
+        "purpose": "Get one CI job, collect matching jobs and evidence, or read a sanitized job log tail from one GitLab project.",
+        "use_when": "You need exact job facts, matching jobs and evidence by ID range, or a bounded sanitized log tail.",
+        "side_effects": "Ranges and downloads write a private manifest and any requested files under --output-dir or a private temporary directory.",
         "requires": (GITLAB_AUTHORITY,),
         "capabilities": ("filters_records", "time_ranged"),
         "options": {
@@ -1126,9 +1127,12 @@ COMMANDS: Mapping[str, CommandDefinition] = {
             "--receipt-out": "write one portable trace receipt",
             "--status": "list state; repeatable; includes derived stuck",
             "--pipeline-id": "list jobs of one numeric pipeline ID",
+            "--pipeline-range": "inclusive positive pipeline IDs A:B, excludes --pipeline-id",
+            "--job-range": "inclusive positive job IDs A:B, intersects other filters",
+            "--download": "fetch traces, artifacts or traces,artifacts for matching jobs",
             "--ref": "list jobs of one exact branch or tag",
             "--name-glob": "shell-style job-name pattern for list",
-            "--limit": "maximum matching list records, 1–500 (default 50)",
+            "--limit": "1–500 matches (default 50, all for ranges or downloads)",
             "--stuck-after": "minimum pending or created age in seconds (default 600)",
         },
         "required_options": ("--job-url",),
@@ -1139,9 +1143,9 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "required_options": ["--job-url"],
             },
             "list": {
-                "purpose": "filter newest jobs of one verified project",
+                "purpose": "filter project jobs and optionally download matching evidence",
                 "required_options": [],
-                "read_back": "GitLab project jobs keyset API; at most 20 pages of 100",
+                "read_back": "Verify project and job IDs, page boundaries and downloaded file sizes and SHA-256 digests.",
                 "result_schema": "schemas/results/gitlab-job-list.schema.json",
             },
             "trace": {
@@ -1152,11 +1156,20 @@ COMMANDS: Mapping[str, CommandDefinition] = {
                 "result_schema": GITLAB_COMBO_SCHEMA,
             },
         },
+        "examples": [
+            {
+                "description": "Collect matching jobs with full traces and artifacts",
+                "command": 'gitlab_job.py list --pipeline-range "$FIRST:$LAST" --name-glob "$GLOB" --download traces,artifacts',
+            },
+            {
+                "description": "Intersect job IDs with a pipeline",
+                "command": 'gitlab_job.py list --job-range "$LOW:$HIGH" --pipeline-id "$PIPELINE"',
+            },
+        ],
         "returns": (
-            "Get: one job, pipeline, runner, and bounded trace. "
-            "List: up to 500 validated job records, record_count and truncated; "
-            "PARTIAL if the page scan cannot prove completeness. "
-            "Trace: one bounded, ANSI-stripped, secret-redacted trailing log slice."
+            "Get returns a job, pipeline, runner and bounded trace. List returns a bounded preview. "
+            "Ranges and downloads include a manifest. Incomplete collection exits 2. "
+            "Trace returns a bounded, ANSI-stripped, secret-redacted trailing log slice."
         ),
     },
     "gitlab_pipeline.py": {
@@ -2286,6 +2299,9 @@ HELP_VERB_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = (
                         "--project",
                         "--status",
                         "--pipeline-id",
+                        "--pipeline-range",
+                        "--job-range",
+                        "--download",
                         "--ref",
                         "--last",
                         "--from",
@@ -3200,6 +3216,7 @@ def manifest() -> MutableMapping[str, JSONValue]:
                 "browse tools and references": "reference.py",
                 "prove configured access authorities": "access_check.py",
                 "a named CI job failed": "gitlab_job.py",
+                "collect GitLab job ranges, traces and artifacts": "gitlab_job.py",
                 "check GitLab pipeline progress": "gitlab_pipeline.py",
                 "GitLab operation access": "gitlab_access.py",
                 "create or change a GitLab milestone": "gitlab_milestone.py",

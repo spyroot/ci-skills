@@ -8,7 +8,7 @@ spyroot@gmail.com
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, MutableMapping, MutableSequence, Sequence
+from collections.abc import Iterator, Mapping, MutableMapping, MutableSequence, Sequence
 from typing import Optional, TypeGuard
 
 from lib.python.core.gitlab.gitlab_api import GlabAPIClient
@@ -132,6 +132,38 @@ def _pipeline(
     return pipeline
 
 
+def job_pages(
+    client: GlabAPIClient,
+    session: BoundGitLabSession,
+    base: str,
+    max_pages: int,
+    *,
+    include_retried: bool = False,
+) -> Iterator[Sequence[JSONValue]]:
+    """Page through a project or pipeline, proving exact multiples with one lookahead.
+
+    :param client: Transport shared with the access gate.
+    :param session: Authenticated project session.
+    :param base: Verified project or pipeline resource.
+    :param max_pages: Maximum number of requests, including any lookahead.
+    :param include_retried: Include earlier attempts for a specific pipeline.
+    :yields: Each validated jobs array in provider order.
+    :ytype: Sequence[JSONValue]
+    :raises ValueError: Invalid envelope or no terminal page within the budget.
+    """
+    suffix = "&include_retried=true" if include_retried else ""
+    for page in range(1, max_pages + 1):
+        items = client.get_json(
+            session, f"{base}/jobs?per_page={PAGE_SIZE}&page={page}{suffix}"
+        )
+        if not isinstance(items, list) or len(items) > PAGE_SIZE:
+            raise ValueError("pipeline_jobs_envelope_invalid")
+        yield items
+        if len(items) < PAGE_SIZE:
+            return
+    raise ValueError("job_page_budget_exhausted")
+
+
 def _pipeline_jobs(
     client: GlabAPIClient,
     session: BoundGitLabSession,
@@ -150,19 +182,14 @@ def _pipeline_jobs(
     """  # noqa: DOC503 - job page reads propagate GitLabAPIError
     jobs: MutableSequence[GitLabJobFields] = []
     errors: Sequence[Mapping[str, str]] = []
-    for page in range(1, MAX_JOB_PAGES + 2):
-        items = client.get_json(
-            session, f"{base}/jobs?per_page={PAGE_SIZE}&page={page}"
-        )
-        if not isinstance(items, list) or len(items) > PAGE_SIZE:
-            raise ValueError("pipeline_jobs_envelope_invalid")
+    for page, items in enumerate(
+        job_pages(client, session, base, MAX_JOB_PAGES + 1), 1
+    ):
         if page > MAX_JOB_PAGES:
             if items:
                 errors = [{"source": "jobs", "reason": "job_limit_exceeded"}]
             break
         jobs.extend(_job(item, pipeline_id) for item in items)
-        if len(items) < PAGE_SIZE:
-            break
     identifiers = [job.id for job in jobs]
     if len(identifiers) != len(set(identifiers)):
         raise ValueError("pipeline_jobs_duplicate_id")
