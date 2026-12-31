@@ -269,7 +269,8 @@ def verify_runner_chart_absent(
 
     :param service: Existing credential-bound Kubernetes transport.
     :param resources: Nonempty parsed identity inventory from the exact render.
-    """
+    :raises KubernetesError: The inventory is empty, a read fails or an object exists.
+    """  # noqa: DOC502 - verify_rendered_absent propagates KubernetesError.
     verify_rendered_absent(service, resources, error_prefix=_CHART_PREFIX)
 
 
@@ -291,7 +292,9 @@ def observe_runner_chart_resources(
     :param namespace: Exact release namespace selected before installation.
     :param resources: Nonempty identity inventory independently verified absent.
     :returns: Immutable resource identities for subsequent read-back and cleanup.
-    """
+    :raises KubernetesError: The inventory is empty, a read fails or an expected
+        object, UID or Helm owner cannot be verified.
+    """  # noqa: DOC502 - ObservedRunnerChartResource.observe propagates KubernetesError.
     return ObservedRunnerChartResource.observe(
         service,
         resources,
