@@ -209,6 +209,108 @@ def test_deleting_runner_preserves_borrowed_namespace_and_uid(
     assert cluster.deleted == []
 
 
+def test_retained_arc_namespace_survives_delete_and_failure_cleanup(
+    selected_scope: Namespace,
+) -> None:
+    """Keep an owned namespace while the shared controller is serving another set.
+
+    :param selected_scope: Namespace identity shared by the callbacks.
+    """
+    selected = selected_scope
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    before = NAMESPACES.ObserveGitHubNamespace(action)
+    before.bind(action.context)
+    before.run()
+    action.context.arc_retained_namespaces.add(selected.namespace)
+    deletion = NAMESPACES.DeleteGitHubNamespace(action)
+    deletion.bind(action.context)
+    assert deletion.run() == {
+        FIELD_VERIFIED: True,
+        FIELD_ACTION: STATUS.NO_OP,
+        "namespace": selected.namespace,
+    }
+    assert cluster.deleted == []
+    cluster.objects[selected.namespace_key][FIELD_METADATA][FIELD_UID] = (
+        selected.replacement_uid
+    )
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match=NAMESPACES.NAMESPACE_UID_CHANGED
+    ):
+        deletion.run()
+
+    created = RESOURCES.ResourceSet(cluster, CLUSTER_NAMESPACE, selected.operation)
+    created.created.append((NAMESPACE_KIND, selected.namespace))
+    rollback = WORKFLOWS.EnsureNamespace(action)
+    rollback.bind(action.context)
+    rollback._created.append(created)
+    action.context.failed = True
+    assert rollback.cleanup() == {}
+    assert cluster.deleted == []
+    assert selected.namespace_key in cluster.objects
+
+
+@pytest.mark.parametrize("rollback", (False, True))
+@pytest.mark.parametrize("inventory", ("present", "unknown", "empty"))
+def test_arc_cleanup_checks_runner_separately_from_controller(
+    monkeypatch: pytest.MonkeyPatch,
+    selected_scope: Namespace,
+    rollback: bool,
+    inventory: str,
+) -> None:
+    """Require an empty inventory for both deletion paths, regardless of controller location.
+
+    :param monkeypatch: Substitute only the live ARC inventory lookup.
+    :param selected_scope: Native runner namespace created by this operation.
+    :param rollback: Exercise failure cleanup or normal delete.
+    :param inventory: Other tenants present, read failed, or confirmed empty.
+    """
+    selected = selected_scope
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    before = NAMESPACES.ObserveGitHubNamespace(action)
+    before.bind(action.context)
+    before.run()
+    action.runner_mode = NAMESPACES.RUNNER_MODE_EPHEMERAL
+    action.context.arc_retained_namespaces.add("separate-controller")
+    lookup = Mock(return_value=inventory == "present")
+    if inventory == "unknown":
+        lookup.side_effect = KUBERNETES.KubernetesError("inventory denied")
+    if rollback:
+        monkeypatch.setattr(WORKFLOWS, "arc_namespace_in_use", lookup)
+        action.context.failed = True
+        ensure = WORKFLOWS.EnsureNamespace(action)
+        ensure.bind(action.context)
+        resources = RESOURCES.ResourceSet(
+            cluster, CLUSTER_NAMESPACE, selected.operation
+        )
+        resources.created.append((NAMESPACE_KIND, selected.namespace))
+        resources.evidence.append(
+            {"kind": NAMESPACE_KIND, "name": selected.namespace, "uid": selected.uid}
+        )
+        ensure._created.append(resources)
+        run = ensure.cleanup
+    else:
+        monkeypatch.setattr(NAMESPACES, "arc_namespace_in_use", lookup)
+        deletion = NAMESPACES.DeleteGitHubNamespace(action)
+        deletion.bind(action.context)
+        run = deletion.run
+    if inventory == "unknown":
+        with pytest.raises(KUBERNETES.KubernetesError, match="inventory denied"):
+            run()
+    else:
+        result = run()
+        if not rollback:
+            assert result[FIELD_ACTION] == (
+                STATUS.NO_OP if inventory == "present" else STATUS.APPLIED
+            )
+    lookup.assert_called_once_with(cluster, selected.namespace)
+    assert (selected.namespace_key in cluster.objects) == (inventory != "empty")
+    assert bool(cluster.deleted) == (inventory == "empty")
+
+
 def test_namespace_replacement_blocks_deletion_of_new_uid(
     selected_scope: Namespace,
 ) -> None:
@@ -851,6 +953,12 @@ def test_observe_github_namespace_arc_persistent_select_and_delete_boundaries(
         obs._owned_arc_scale_sets(selected.namespace, selected.operation)
     assert str(bad_json_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
 
+    malformed = json.dumps({"items": [{"spec": 1}]})
+    cmd_responses.append(runtime_mod.CommandResult(("kubectl",), 0, malformed, ""))
+    with pytest.raises(KUBERNETES.KubernetesError) as bad_spec:
+        obs._owned_arc_scale_sets(selected.namespace, selected.operation)
+    assert str(bad_spec.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
     def _arc_item(
         name: str,
         *,
@@ -1336,3 +1444,39 @@ def test_observe_github_namespace_arc_persistent_select_and_delete_boundaries(
     with pytest.raises(KUBERNETES.KubernetesError) as rem_err:
         deleter.run()
     assert str(rem_err.value) == "runner_namespace_cleanup_not_absent"
+
+
+def test_arc_cleanup_continues_past_shared_namespaces(
+    monkeypatch: pytest.MonkeyPatch, selected_scope: Namespace
+) -> None:
+    """Skip retained and occupied namespaces while still cleaning up the empty one."""
+    cluster = MemoryCluster()
+    action = _action(cluster, selected_scope)
+    action.runner_mode = OPTIONS.RUNNER_MODE_EPHEMERAL
+    action.context.failed = True
+    action.context.arc_retained_namespaces.add("retained")
+    ensure = WORKFLOWS.EnsureNamespace(action)
+    ensure.bind(action.context)
+    selected = ("empty", "occupied", "retained")
+
+    def inventory(service: MemoryCluster, namespace: str) -> bool:
+        assert service is cluster
+        assert namespace in ("empty", "occupied")
+        return namespace == "occupied"
+
+    monkeypatch.setattr(WORKFLOWS, "arc_namespace_in_use", inventory)
+    for name in selected:
+        resources = RESOURCES.ResourceSet(
+            cluster, CLUSTER_NAMESPACE, selected_scope.operation
+        )
+        resources.apply(
+            {
+                FIELD_API_VERSION: API_VERSION,
+                FIELD_KIND: NAMESPACE_KIND,
+                FIELD_METADATA: {FIELD_NAME: name},
+            }
+        )
+        ensure._created.append(resources)
+    assert ensure.cleanup() == {}
+    assert cluster.deleted == [(NAMESPACE_KIND.casefold(), CLUSTER_NAMESPACE, "empty")]
+    assert {key[2] for key in cluster.objects} == {"retained", "occupied"}
