@@ -32,7 +32,7 @@ items inside a plan stay in that plan; this list does not repeat them.
 - [ ] (PC-CLOSE-CI01) [CI01 skill catalog][p01] moved to completed (slices PC-21 to PC-23).
 - [ ] (PC-CLOSE-HOOK) [Session hooks][hook] moved to completed (slices PC-24 to PC-26).
 - [ ] (PC-CLOSE-CI11) [CI11 tool delivery][p11] moved to completed (slices PC-27 to PC-30).
-- [ ] (PC-CLOSE-CI15) [CI15 runner workflows][p15] moved to completed (slices PC-31 to PC-35).
+- [x] (PC-CLOSE-CI15) [CI15 runner workflows][p15] moved to completed (slices PC-31 to PC-35).
 - [ ] (PC-CLOSE-CI16) [CI16 OLM operator][p16] moved to completed (slices PC-36 to PC-39).
 - [ ] (PC-CLOSE-CI17) [CI17 NVIDIA GPU operator][p17] moved to completed (slices PC-40 to PC-44).
 
@@ -433,7 +433,7 @@ the [live-smoke guideline][guideline]. It introduces no module, schema, command,
 [p08]: ci08-routing.md
 [p09]: ci09-reference-navigation.md
 [p11]: ci11-tool-delivery.md
-[p15]: ci15-runner-workflows.md
+[p15]: ../completed/ci15-runner-workflows.md
 [p16]: ci16-olm-operator.md
 [p17]: ci17-nvidia-gpu-operator.md
 [hook]: skill-session-hook.md
