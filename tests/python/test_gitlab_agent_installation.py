@@ -232,6 +232,19 @@ def test_agent_installation_rejects_one_changed_render_or_native_invariant(
     assert str(rejected.value) == reason
 
 
+def test_agent_chart_stops_reading_at_first_collision() -> None:
+    """Read the absent Deployment and occupied ServiceAccount only."""
+    wire = json.loads(BASELINE)
+    service = create_autospec(INSTALL.KubernetesService, instance=True)
+    service.read.side_effect = [None, wire[Stage.AFTER][1]]
+
+    with pytest.raises(INSTALL.KubernetesError) as collision:
+        INSTALL.verify_chart_absent(service, _inventory(wire))
+
+    assert str(collision.value) == "agent_chart_resource_collision"
+    assert tuple(service.mock_calls) == READS[:2]
+
+
 def test_agent_chart_values_inventory_absence_and_observe_boundaries() -> None:
     """Kill remaining boundary mutants in ``cluster_agent.installation``."""
     provider_mod = import_script_module("lib.python.core.gitlab.cluster_agent.provider")
@@ -286,6 +299,7 @@ def test_agent_chart_values_inventory_absence_and_observe_boundaries() -> None:
     with pytest.raises(INSTALL.KubernetesError) as empty_abs:
         INSTALL.verify_chart_absent(service, ())
     assert str(empty_abs.value) == "agent_chart_inventory_missing"
+    service.read.assert_not_called()
     with pytest.raises(INSTALL.KubernetesError) as empty_obs:
         INSTALL.observe_chart_resources(service, SELECTION_CASE, ())
     assert str(empty_obs.value) == "agent_chart_inventory_missing"

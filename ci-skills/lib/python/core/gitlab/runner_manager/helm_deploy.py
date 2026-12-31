@@ -34,8 +34,9 @@ from lib.python.core.helm.native import (
 )
 from lib.python.core.helm.resources import (
     RenderedResource,
-    read_rendered_resource,
+    read_rendered_inventory,
     rendered_resources,
+    verify_rendered_absent,
 )
 from lib.python.core.helm.storage import read_helm_storage
 from lib.python.core.json_types import (
@@ -93,6 +94,7 @@ _SECRET_KIND: Final = "Secret"
 _SECRET_TYPE: Final = "Opaque"
 _LEGACY_TOKEN_PROJECTION: Final = "token-only"
 _DEPLOYED: Final = "deployed"
+_CHART_PREFIX: Final = "runner_chart"
 _HELM_MANAGER: Final = "app.kubernetes.io/managed-by"
 _HELM_RELEASE_NAME: Final = "meta.helm.sh/release-name"
 _HELM_RELEASE_NAMESPACE: Final = "meta.helm.sh/release-namespace"
@@ -262,12 +264,6 @@ def runner_chart_inventory(
     return resources
 
 
-def _read_rendered(
-    service: KubernetesService, resource: RenderedResource
-) -> JSONObject | None:
-    return read_rendered_resource(service, resource)
-
-
 def verify_runner_chart_absent(
     service: KubernetesService, resources: Sequence[RenderedResource]
 ) -> None:
@@ -275,13 +271,9 @@ def verify_runner_chart_absent(
 
     :param service: Existing credential-bound Kubernetes transport.
     :param resources: Nonempty parsed identity inventory from the exact render.
-    :raises KubernetesError: An object already occupies an intended identity.
-    """
-    if not resources:
-        raise KubernetesError("runner_chart_inventory_missing")
-    for resource in resources:
-        if _read_rendered(service, resource) is not None:
-            raise KubernetesError("runner_chart_resource_collision")
+    :raises KubernetesError: The inventory is empty, a read fails or an object exists.
+    """  # noqa: DOC502 - verify_rendered_absent propagates KubernetesError.
+    verify_rendered_absent(service, resources, error_prefix=_CHART_PREFIX)
 
 
 @dataclass(frozen=True)
@@ -316,13 +308,13 @@ def observe_runner_chart_resources(
     :param namespace: Exact release namespace selected before installation.
     :param resources: Nonempty identity inventory independently verified absent.
     :returns: Immutable resource identities for subsequent read-back and cleanup.
-    :raises KubernetesError: An expected object, UID, or Helm owner is unverified.
+    :raises KubernetesError: The inventory is empty, a read fails or an expected
+        object, UID or Helm owner cannot be verified.
     """
-    if not resources:
-        raise KubernetesError("runner_chart_inventory_missing")
     result = []
-    for identity in resources:
-        document = _read_rendered(service, identity)
+    for identity, document in read_rendered_inventory(
+        service, resources, _CHART_PREFIX
+    ):
         if document is None:
             raise KubernetesError("runner_chart_resource_absent")
         item = KubernetesObject(document)
