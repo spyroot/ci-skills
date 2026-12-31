@@ -1849,10 +1849,17 @@ def test_qa_hardening_contracts_for_arc_and_helm(
     assert rb["release_removed"] is True
     assert uninstalled == [("example-runner", "runner-ns")]
 
-    # 10. DeployArcScaleSet read-back rejects mismatched image or bounds.
+    # 10. Distinguish a missing scale set from mismatched live values.
     deploy_rb = ARC.DeployArcScaleSet(
         _arc_action(tmp_path, min_runners=0, max_runners=1)
     )
+    with pytest.raises(KUBERNETES.KubernetesError) as missing:
+        deploy_rb._verify_scale_set_readback(
+            None,
+            expected_url="https://github.com/owner/repo",
+            expected_image=FAKE_IMAGE,
+        )
+    assert str(missing.value) == ARC.ARC_SCALE_SET_READBACK_MISSING
     with pytest.raises(
         KUBERNETES.KubernetesError, match=ARC.ARC_SCALE_SET_READBACK_MISMATCH
     ):
