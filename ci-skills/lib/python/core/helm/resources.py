@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import yaml
 
@@ -13,6 +13,10 @@ from lib.python.core.binary_build import BuildConfigLoader
 from lib.python.core.cli_api import MAX_RESPONSE_BYTES
 from lib.python.core.helm.native import HelmError
 from lib.python.core.kubernetes.run_scope import validate_namespace
+
+if TYPE_CHECKING:
+    from lib.python.core.json_types import JSONObject
+    from lib.python.core.kubernetes.kubernetes import KubernetesService
 
 _MAX_DOCUMENTS: Final = 256
 _RESOURCE_NAME: Final = re.compile(r"[A-Za-z0-9_.:-]{1,253}")
@@ -135,7 +139,8 @@ def _resource(
         or name in {".", ".."}
     ):
         raise HelmError("helm_render_resource_name_invalid")
-    annotations = metadata.get("annotations", {})
+    raw_annotations = metadata.get("annotations")
+    annotations = {} if raw_annotations is None else raw_annotations
     if not isinstance(annotations, Mapping) or any(
         not isinstance(value, str) for value in annotations.values()
     ):
@@ -204,3 +209,20 @@ def rendered_resources(
     if not identities:
         raise HelmError("helm_render_empty")
     return tuple(identities)
+
+
+def read_rendered_resource(
+    service: KubernetesService, resource: RenderedResource
+) -> JSONObject | None:
+    """Read one rendered Helm object by its exact group, version, kind, and name.
+
+    :param service: Credential-bound Kubernetes service used for the read.
+    :param resource: Rendered Helm resource identity.
+    :returns: Live Kubernetes object mapping when present, otherwise ``None``.
+    """
+    group, separator, version = resource.api_version.partition("/")
+    if separator:
+        kind = f"{resource.kind.lower()}.{version}.{group}"
+    else:
+        kind = resource.kind
+    return service.read(kind, resource.name, resource.namespace)

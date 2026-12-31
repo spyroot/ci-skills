@@ -9,16 +9,19 @@ from __future__ import annotations
 
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Final, Optional
 
 from lib.python.core.abstract.context import ExecutionContext
 from lib.python.core.abstract.skill_action import AuthAction
 from lib.python.core.json_types import JSONObject
 from lib.python.core.runner_scope import ScopeObservation
 
+ARC_CONTROLLER_OBSERVATION_REQUIRED: Final = "arc_controller_observation_required"
+
 if TYPE_CHECKING:
     from lib.python.access.harbor_credentials import RegistryCredential
     from lib.python.core.cli_api import ReadSession, RequestDeadline
+    from lib.python.core.github.arc import ArcControllerObservation
     from lib.python.core.github.github import GitHubService
     from lib.python.core.github.session import GitHubIdentitySession
     from lib.python.core.harbor.registry_mirror import HarborService
@@ -153,6 +156,11 @@ class DeliveryState(ExecutionContext):
         :type: MutableMapping[str, JSONObject]
 
         Safe provider identity records, populated by authentication.
+
+    .. attribute :: arc_controller
+        :type: Optional[ArcControllerObservation]
+
+        Observed ARC controller release state for ephemeral GitHub runner workflows.
     """
 
     kubernetes_target: Target = field(init=False, repr=False)
@@ -171,3 +179,14 @@ class DeliveryState(ExecutionContext):
     deployment_result: JSONObject = field(init=False, repr=False)
     access_evidence: MutableMapping[str, JSONObject] = field(default_factory=dict)
     runner_scopes: MutableMapping[str, ScopeObservation] = field(default_factory=dict)
+    arc_controller: Optional[ArcControllerObservation] = None
+
+    def require_arc_controller(self) -> ArcControllerObservation:
+        """Return the observed ARC controller state or fail closed when absent.
+
+        :returns: Live ARC controller observation recorded earlier in the workflow.
+        :raises ValueError: Controller observation has not been recorded yet.
+        """
+        if self.arc_controller is None:
+            raise ValueError(ARC_CONTROLLER_OBSERVATION_REQUIRED)
+        return self.arc_controller

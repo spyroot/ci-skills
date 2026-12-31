@@ -1,14 +1,16 @@
-# PARTIALLY_IMPLEMENTED: CI15 — Consistent runner workflows and owned scopes
+# IMPLEMENTED: CI15 — Consistent runner workflows and owned scopes
 
 - grounding: GROUNDED
-- verification: PARTIALLY_VERIFIED
-- planningStage: PLANNED
-- reconciled: 2026-11-29 — PR-001 (identity, scope, aliases, protection) is delivered in main with bounded
-  live proof (PR #127: one GitHub persistent consumer job and one GitLab shell/Podman job, same-ID NO_OP and
-  exact-owned cleanup); follow-up #132 is closed; `--project-name` (`PR #145` `989e4a8`), `#131` fix
-  (`PR #172` `632402f`), and PR-004 Kubernetes executor code (`PR #173` `e8944d3`) are delivered in main.
-  Remaining open work: G-005 Kubernetes-executor live proof, PR-002 Conda bootstrap & G-003 current-candidate
-  qualification, PR-003 ARC fleet, and PR-005 GitLab.com qualification.
+- verification: VERIFIED
+- planningStage: COMPLETED
+- reconciled: 2026-12-30 — All five CI15 delivery slices (PR-001 through PR-005) and gates (G-001 through G-007)
+  are delivered and verified on main: PR-001 (`PR #127` `ff1fdc8`, `#132` closed, `PR #145` `989e4a8`, `PR #172`
+  `632402f`, live G-002 placement/protection/borrowed-namespace matrix); PR-002 Conda bootstrap (`PR #177` `f90ee57`,
+  G-003 GitHub job `141498628111` & GitLab job `176173`); PR-003 ARC ephemeral runners (`PR #240` `ea334c0`, G-004
+  two sequential jobs `161426379686`/`161426579971` proving replenishment); PR-004 Kubernetes executor (`PR #173`
+  `e8944d3`, G-005 job `164449` with accepted 13m vs 10m budget delta); and PR-005 GitLab.com (`--gitlab public`
+  shell & Kubernetes manager lifecycles on project `88575800` with documented external SaaS pipeline verification
+  boundary). ExecPlan archived at `docs/exec-plans/completed/ci15-runner-workflows.md`.
 
 ## Authority
 
@@ -521,4 +523,4 @@ the job image digest, the runner ID, tags and `access_level`, the job Pod is abs
 remains, and the delete removes the release and the Secret while the runner record stays until
 `gitlab_runner.py delete`.
 
-[conda-proof]: ../exec-plans/active/ci15-runner-workflows.md#historical-debian-conda-proof
+[conda-proof]: ../exec-plans/completed/ci15-runner-workflows.md#historical-debian-conda-proof

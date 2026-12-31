@@ -12,7 +12,7 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TypeAlias, Union
+from typing import Union
 
 import pytest
 from conftest import REPO_ROOT, import_script_module
@@ -24,9 +24,7 @@ from lib.python.core.endpoints import (
     KUBERNETES_AUTHORITY,
 )
 
-HarborTargetCase: TypeAlias = tuple[
-    Path, tuple[Path, ...], Mapping[Path, tuple[bytes, int]]
-]
+type HarborTargetCase = tuple[Path, tuple[Path, ...], Mapping[Path, tuple[bytes, int]]]
 
 
 @pytest.fixture(params=("combined", "pair"))
@@ -598,3 +596,1085 @@ def test_error_class_maps_command_failures(
     result = runtime.CommandResult(("tool",), returncode, "", stderr)
 
     assert runtime.error_class(result) == expected
+
+
+def test_target_mutation_hardening_all_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise every target selection, routing, registry, and validation branch."""
+    from argparse import Namespace
+    from types import MappingProxyType
+
+    target_mod = import_script_module("lib.python.core.target")
+    endpoints = import_script_module("lib.python.core.endpoints")
+    paths_mod = import_script_module("lib.python.core.paths")
+    skill_root = paths_mod.SKILL_ROOT
+    priv_tbl = endpoints.GITLAB_PRIVATE_TABLE
+    pub_tbl = endpoints.GITLAB_PUBLIC_TABLE
+    routing_tbl = endpoints.GITLAB_ROUTING_TABLE
+    gl_opt = endpoints.GITLAB_TARGET_OPTION
+    argv_pfx = endpoints.ROUTING_ARGV_PREFIX
+    pub_req = endpoints.GITLAB_INSTANCE_REQUIRED.format(table=pub_tbl)
+    k8s_pair_unk = endpoints.GITLAB_ROUTING_PAIRING_UNKNOWN.format(
+        routing=routing_tbl, authority="kubernetes"
+    )
+    harbor_pair_unk = endpoints.GITLAB_ROUTING_PAIRING_UNKNOWN.format(
+        routing=routing_tbl, authority="harbor"
+    )
+
+    # 1. GitLabSelection.from_args and validate
+    sel_pub = target_mod.GitLabSelection.from_args(
+        Namespace(gitlab="public", gitlab_profile=None)
+    )
+    assert sel_pub == target_mod.GitLabSelection("public", None)
+    sel_prof = target_mod.GitLabSelection.from_args(
+        Namespace(gitlab=None, gitlab_profile="legacy")
+    )
+    assert sel_prof == target_mod.GitLabSelection(None, "legacy")
+    assert target_mod.GitLabSelection.from_args(
+        Namespace()
+    ) == target_mod.GitLabSelection(None, None)
+
+    sel_pub.validate()
+    sel_prof.validate()
+    with pytest.raises(target_mod.TargetError) as err_conf:
+        target_mod.GitLabSelection("private", "legacy").validate()
+    assert str(err_conf.value) == endpoints.GITLAB_SELECTOR_CONFLICT
+    with pytest.raises(target_mod.TargetError) as err_unk:
+        target_mod.GitLabSelection("bogus", None).validate()
+    assert str(err_unk.value) == endpoints.GITLAB_SELECTOR_UNKNOWN
+
+    # 2. GitLabRouting.parse, select, route_for, instance_required, pairing_unknown
+    assert target_mod.GitLabRouting.instance_required(pub_tbl) == pub_req
+    assert target_mod.GitLabRouting.pairing_unknown("harbor") == harbor_pair_unk
+    default_routing = target_mod.GitLabRouting.parse({}, {priv_tbl: priv_tbl})
+    assert default_routing.default == endpoints.GITLAB_DEFAULT_INSTANCE
+    assert (
+        default_routing.routes[priv_tbl].selected_by
+        == endpoints.ROUTING_SELECTED_BY_DEFAULT
+    )
+
+    with pytest.raises(target_mod.TargetError) as err_rt_tbl:
+        target_mod.GitLabRouting.parse({routing_tbl: "bad"}, {priv_tbl: priv_tbl})
+    assert (
+        str(err_rt_tbl.value)
+        == f"{endpoints.GITLAB_ROUTING_TABLE} must be a TOML table"
+    )
+
+    two_inst = {priv_tbl: priv_tbl, pub_tbl: "gitlab.public"}
+    parsed_explicit = target_mod.GitLabRouting.parse(
+        {
+            "kubernetes": {},
+            "harbor": {},
+            routing_tbl: {
+                "default": pub_tbl,
+                priv_tbl: {"kubernetes": "kubernetes", "harbor": "harbor"},
+                pub_tbl: {},
+            },
+        },
+        two_inst,
+    )
+    assert parsed_explicit.default == pub_tbl
+    assert (
+        parsed_explicit.routes[priv_tbl].selected_by
+        == endpoints.ROUTING_SELECTED_BY_DEFAULT
+    )
+    assert parsed_explicit.route_for("gitlab.public") == parsed_explicit.routes[pub_tbl]
+    assert parsed_explicit.route_for("missing") is None
+
+    parsed_implicit_default = target_mod.GitLabRouting.parse(
+        {
+            routing_tbl: {
+                priv_tbl: {},
+                pub_tbl: {},
+            }
+        },
+        two_inst,
+    )
+    assert parsed_implicit_default.default == endpoints.GITLAB_DEFAULT_INSTANCE
+
+    for bad_default in (123, "unknown"):
+        with pytest.raises(target_mod.TargetError) as err_def:
+            target_mod.GitLabRouting.parse(
+                {
+                    routing_tbl: {
+                        "default": bad_default,
+                        priv_tbl: {},
+                    }
+                },
+                {priv_tbl: priv_tbl},
+            )
+        assert str(err_def.value) == endpoints.GITLAB_ROUTING_DEFAULT_UNKNOWN
+
+    with pytest.raises(target_mod.TargetError) as err_row_unk:
+        target_mod.GitLabRouting.parse(
+            {routing_tbl: {priv_tbl: {}, pub_tbl: {}}},
+            {priv_tbl: priv_tbl},
+        )
+    assert str(err_row_unk.value) == endpoints.GITLAB_ROUTING_ROW_UNKNOWN
+
+    with pytest.raises(target_mod.TargetError) as err_row_miss:
+        target_mod.GitLabRouting.parse(
+            {routing_tbl: {priv_tbl: {}}},
+            two_inst,
+        )
+    assert str(err_row_miss.value) == endpoints.GITLAB_ROUTING_ROW_MISSING
+
+    with pytest.raises(target_mod.TargetError) as err_row_bad:
+        target_mod.GitLabRouting.parse(
+            {routing_tbl: {priv_tbl: "bad"}},
+            {priv_tbl: priv_tbl},
+        )
+    assert f"{routing_tbl}.{priv_tbl}" in str(err_row_bad.value)
+
+    # Pairing validation: wrong authority in data, missing from data, non-str in data
+    for bad_pair_data, expected_pair_err in (
+        (
+            {
+                priv_tbl: {},
+                routing_tbl: {priv_tbl: {"kubernetes": priv_tbl}},
+            },
+            k8s_pair_unk,
+        ),
+        (
+            {
+                routing_tbl: {priv_tbl: {"harbor": "harbor"}},
+            },
+            harbor_pair_unk,
+        ),
+        (
+            {
+                123: {},
+                routing_tbl: {priv_tbl: {"kubernetes": 123}},
+            },
+            k8s_pair_unk,
+        ),
+    ):
+        with pytest.raises(target_mod.TargetError) as err_pair:
+            target_mod.GitLabRouting.parse(bad_pair_data, {priv_tbl: priv_tbl})
+        assert str(err_pair.value) == expected_pair_err
+
+    # GitLabRouting.select
+    assert (
+        parsed_implicit_default.select(
+            target_mod.GitLabSelection("public", None)
+        ).gitlab
+        == "gitlab.public"
+    )
+    assert (
+        parsed_implicit_default.select(
+            target_mod.GitLabSelection("public", None)
+        ).selected_by
+        == f"{argv_pfx}{gl_opt}=public"
+    )
+    with pytest.raises(target_mod.TargetError) as err_req_inst:
+        default_routing.select(target_mod.GitLabSelection("public", None))
+    assert str(err_req_inst.value) == pub_req
+
+    legacy_routing = target_mod.GitLabRouting.parse({}, {priv_tbl: "gitlab"})
+    assert (
+        legacy_routing.select(target_mod.GitLabSelection(None, None)).selected_by
+        == endpoints.ROUTING_SELECTED_BY_LEGACY
+    )
+    assert (
+        default_routing.select(target_mod.GitLabSelection(None, None)).selected_by
+        == endpoints.ROUTING_SELECTED_BY_DEFAULT
+    )
+
+    # 3. GitLabTarget.selection_source, Target methods, kubernetes_label
+    gl_no_route = target_mod.GitLabTarget(
+        url="https://gl.example.test", host="gl.example.test"
+    )
+    assert gl_no_route.selection_source("user:/t") == "user:/t"
+    gl_with_route = target_mod.GitLabTarget(
+        url="https://gl.example.test",
+        host="gl.example.test",
+        route=target_mod.GitLabRoute(
+            priv_tbl, None, None, f"{argv_pfx}{gl_opt}=private"
+        ),
+    )
+    assert (
+        gl_with_route.selection_source("user:/t")
+        == f"user:/t;{argv_pfx}{gl_opt}=private"
+    )
+
+    reg_a = target_mod.RegistryTarget("https://a.example.test", "a.example.test")
+    reg_b = target_mod.RegistryTarget("https://b.example.test", "b.example.test")
+    empty_t = target_mod.Target(
+        github=None,
+        gitlab=None,
+        kubernetes=None,
+        registries=MappingProxyType({"a": reg_a, "b": reg_b}),
+    )
+    assert empty_t.registry_for("b.example.test") is reg_b
+    assert empty_t.registry_for("missing.example.test") is None
+    assert empty_t.selection_source("user:/t") == "user:/t"
+    assert empty_t.selection_report() == {
+        "target_file": None,
+        "target_source": None,
+        "target_selection": None,
+    }
+
+    populated_t = target_mod.Target(
+        github=target_mod.GitHubTarget("github.example.test", "o/r"),
+        gitlab=gl_with_route,
+        kubernetes=target_mod.KubernetesTarget("ctx", "https://api.example.test", None),
+        harbor=target_mod.HarborTarget(
+            "https://h.example.test", "h.example.test", "proj"
+        ),
+        source_file=tmp_path / "t.toml",
+        source_kind="user",
+        target_reference="user:t.toml",
+    )
+    assert (
+        populated_t.selection_source("user:/t") == f"user:/t;{argv_pfx}{gl_opt}=private"
+    )
+    assert populated_t.selection_report() == {
+        "target_file": str(tmp_path / "t.toml"),
+        "target_source": "user",
+        "target_selection": "user:t.toml",
+    }
+    monkeypatch.setattr(target_mod, "TARGET_REPORT_KEYS", ("only_one",))
+    with pytest.raises(ValueError):
+        populated_t.selection_report()
+    monkeypatch.undo()
+
+    assert populated_t.require_github() is populated_t.github
+    assert populated_t.require_gitlab() is populated_t.gitlab
+    assert populated_t.require_kubernetes() is populated_t.kubernetes
+    assert populated_t.require_harbor() is populated_t.harbor
+    assert target_mod.kubernetes_label(populated_t) == "ctx -> https://api.example.test"
+
+    for method_name, expected_msg in (
+        ("require_github", "github_target_required"),
+        ("require_gitlab", "gitlab_target_required"),
+        ("require_kubernetes", "kubernetes_target_required"),
+        ("require_harbor", "harbor_target_required"),
+    ):
+        with pytest.raises(target_mod.TargetError) as req_err:
+            getattr(empty_t, method_name)()
+        assert str(req_err.value) == expected_msg
+
+    # 4. _table, _https_url, _optional_files, _optional_names, _optional_file, _optional_reference
+    with pytest.raises(target_mod.TargetError) as tbl_err1:
+        target_mod._table("bad", "sec", set())
+    assert str(tbl_err1.value) == "sec must be a TOML table"
+    with pytest.raises(target_mod.TargetError) as tbl_err2:
+        target_mod._table({"b": 1, "a": 2}, "sec", set())
+    assert str(tbl_err2.value) == "sec contains unsupported fields: a, b"
+
+    assert target_mod._https_url("https://host.example.testX/", "k") == (
+        "https://host.example.testX",
+        "host.example.testx",
+    )
+    for bad_url in (
+        "http://host.example.test",
+        "https://",
+        "https://localhost",
+        "https://:pass@host.example.test",
+        "https://host.example.test/path",
+        "https://host.example.test?q=1",
+        "https://host.example.test#frag",
+    ):
+        with pytest.raises(target_mod.TargetError) as url_err:
+            target_mod._https_url(bad_url, "my.url")
+        assert (
+            str(url_err.value) == "my.url must be an HTTPS origin with a full hostname"
+        )
+    with pytest.raises(target_mod.TargetError) as port_err:
+        target_mod._https_url("https://host.example.test:99999", "my.url")
+    assert str(port_err.value) == "my.url has an invalid port"
+
+    p1 = tmp_path / "k1.yaml"
+    p2 = tmp_path / "k2.yaml"
+    p1.write_text("a", encoding="utf-8")
+    p2.write_text("b", encoding="utf-8")
+    assert target_mod._optional_files({"k": [str(p1), str(p2)]}, "k", skill_root) == (
+        p1.resolve(),
+        p2.resolve(),
+    )
+    for bad_files, expected_files_err in (
+        ("str", "k must be a nonempty list when supplied"),
+        ([], "k must be a nonempty list when supplied"),
+        ([123], "k entries must be nonempty paths"),
+        (["   "], "k entries must be nonempty paths"),
+        (["rel/file"], "k entries must be absolute paths"),
+        ([str(p1), str(p1)], "k entries must be unique"),
+    ):
+        with pytest.raises(target_mod.TargetError) as fl_err:
+            target_mod._optional_files({"k": bad_files}, "k", skill_root)
+        assert str(fl_err.value) == expected_files_err
+    with pytest.raises(target_mod.TargetError) as inside_fl_err:
+        target_mod._optional_files(
+            {"kubeconfigs": [str(skill_root / "x")]}, "kubeconfigs", skill_root
+        )
+    assert str(inside_fl_err.value).startswith("kubeconfigs ")
+
+    assert target_mod._optional_names({}, "checks") == ()
+    assert target_mod._optional_names({"checks": [" a ", "b"]}, "checks") == ("a", "b")
+    for bad_names, expected_names_err in (
+        ("str", "checks must be a nonempty list when supplied"),
+        ([], "checks must be a nonempty list when supplied"),
+        ([123], "checks entries must be nonempty strings"),
+        (["   "], "checks entries must be nonempty strings"),
+        (["a", " a "], "checks entries must be unique"),
+    ):
+        with pytest.raises(target_mod.TargetError) as nm_err:
+            target_mod._optional_names({"checks": bad_names}, "checks")
+        assert str(nm_err.value) == expected_names_err
+
+    with pytest.raises(target_mod.TargetError) as of_err1:
+        target_mod._optional_file({"tok": ""}, "tok", skill_root, name="sec")
+    assert str(of_err1.value) == "sec.tok must be a nonempty path when supplied"
+    with pytest.raises(target_mod.TargetError) as of_err2:
+        target_mod._optional_file({"tok": 123}, "tok", skill_root, name=None)
+    assert str(of_err2.value) == "tok must be a nonempty path when supplied"
+    monkeypatch.chdir(tmp_path)
+    assert (
+        target_mod._optional_file(
+            {"tok": "k1.yaml"}, "tok", skill_root, target_directory=None
+        )
+        == p1.resolve()
+    )
+    with pytest.raises(target_mod.TargetError) as of_inside:
+        target_mod._optional_file(
+            {"tok": str(skill_root / "x")}, "tok", skill_root, name="sec"
+        )
+    assert "sec.tok" in str(of_inside.value)
+
+    assert target_mod._optional_reference({}, "project", "gl") is None
+    assert target_mod._optional_reference({"project": 1}, "project", "gl") == "1"
+    assert (
+        target_mod._optional_reference({"project": " grp/proj "}, "project", "gl")
+        == "grp/proj"
+    )
+    for bad_ref, expected_ref_err in (
+        (True, "gl.project must be a path or positive numeric ID"),
+        (1.5, "gl.project must be a path or positive numeric ID"),
+        (0, "gl.project must be a positive numeric ID"),
+        (-1, "gl.project must be a positive numeric ID"),
+        ("   ", "gl.project must be a relative path or numeric ID"),
+        ("/abs", "gl.project must be a relative path or numeric ID"),
+        ("trail/", "gl.project must be a relative path or numeric ID"),
+        ("https://host/p", "gl.project must be a relative path or numeric ID"),
+        ("a b", "gl.project must be a relative path or numeric ID"),
+    ):
+        with pytest.raises(target_mod.TargetError) as ref_err:
+            target_mod._optional_reference({"project": bad_ref}, "project", "gl")
+        assert str(ref_err.value) == expected_ref_err
+
+    # 5. _legacy_table, _declared_instances, _table_settings, _select_gitlab, _reject_nested
+    with pytest.raises(target_mod.TargetError) as leg_err1:
+        target_mod._legacy_table({"gitlab": "bad"})
+    assert str(leg_err1.value) == "gitlab must be a table"
+    assert (
+        target_mod._legacy_table(
+            {"gitlab": {"url": "https://a.b", "pub": {"url": "https://c.d"}}}
+        )
+        is not None
+    )
+    with pytest.raises(target_mod.TargetError) as leg_err2:
+        target_mod._legacy_table({"gitlab": {"z": 1, "a": 2}})
+    assert str(leg_err2.value) == "gitlab contains unsupported fields: a, z"
+
+    with pytest.raises(target_mod.TargetError) as decl_dup:
+        target_mod._declared_instances(
+            {"gitlab": {"url": "https://a.b"}, priv_tbl: {"url": "https://a.b"}}
+        )
+    assert str(decl_dup.value) == endpoints.GITLAB_PRIVATE_DECLARED_TWICE
+    assert dict(target_mod._declared_instances({pub_tbl: {}})) == {pub_tbl: pub_tbl}
+    assert dict(
+        target_mod._declared_instances(
+            {"gitlab": {endpoints.GITLAB_LEGACY_PUBLIC_KEY: {}}}
+        )
+    ) == {pub_tbl: f"gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"}
+
+    target_mod._reject_nested("not-dict", priv_tbl)
+    with pytest.raises(target_mod.TargetError) as nest_err:
+        target_mod._reject_nested({"z": {}, "a": {}}, priv_tbl)
+    assert str(nest_err.value) == target_mod.NESTED_TABLE_DIAGNOSTIC.format(
+        path=f"{priv_tbl}.a",
+        parent=priv_tbl,
+        child="a",
+        advice=target_mod.GITLAB_INSTANCE_ADVICE,
+    )
+
+    with pytest.raises(target_mod.TargetError) as ts_nest:
+        target_mod._table_settings({priv_tbl: {"sub": {}}}, priv_tbl)
+    assert f"{priv_tbl}.sub" in str(ts_nest.value)
+    with pytest.raises(target_mod.TargetError) as ts_unk:
+        target_mod._table_settings({priv_tbl: {"bad": 1}}, priv_tbl)
+    assert priv_tbl in str(ts_unk.value)
+    with pytest.raises(target_mod.TargetError) as ts_leg_bad:
+        target_mod._table_settings({"gitlab": "bad"}, "gitlab")
+    assert str(ts_leg_bad.value) == "gitlab must be a table"
+    assert target_mod._table_settings(
+        {"gitlab": {"public": {"url": "https://gitlab.com"}}}, "gitlab.public"
+    ) == {"url": "https://gitlab.com"}
+    with pytest.raises(target_mod.TargetError) as ts_pub_bad:
+        target_mod._table_settings({"gitlab": {"public": {"bad": 1}}}, "gitlab.public")
+    assert "gitlab.public" in str(ts_pub_bad.value)
+
+    # _select_gitlab profile paths
+    with pytest.raises(target_mod.TargetError) as sg_blank:
+        target_mod._select_gitlab({}, target_mod.GitLabSelection(None, "   "))
+    assert str(sg_blank.value) == endpoints.GITLAB_PROFILE_NAME_INVALID
+    for sg_data, sg_prof in (
+        ({}, "custom"),
+        ({"gitlab": {"url": {}}}, "url"),
+        ({"gitlab": {"url": "https://a.b"}}, "missing"),
+    ):
+        with pytest.raises(target_mod.TargetError) as sg_unk:
+            target_mod._select_gitlab(
+                sg_data, target_mod.GitLabSelection(None, sg_prof)
+            )
+        assert str(sg_unk.value) == endpoints.GITLAB_PROFILE_UNKNOWN
+
+    sg_data_paired = {
+        "kubernetes": {},
+        "harbor": {},
+        "gitlab": {
+            endpoints.GITLAB_LEGACY_PUBLIC_KEY: {"url": "https://gitlab.com"},
+            "alt": {"url": "https://alt.example.test"},
+        },
+        routing_tbl: {
+            pub_tbl: {"kubernetes": "kubernetes", "harbor": "harbor"},
+        },
+    }
+    sg_tbl, sg_route = target_mod._select_gitlab(
+        sg_data_paired,
+        target_mod.GitLabSelection(None, endpoints.GITLAB_LEGACY_PUBLIC_KEY),
+    )
+    assert sg_tbl == {"url": "https://gitlab.com"}
+    assert sg_route == target_mod.GitLabRoute(
+        f"gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}",
+        "kubernetes",
+        "harbor",
+        f'{argv_pfx}{gl_opt}-profile="{endpoints.GITLAB_LEGACY_PUBLIC_KEY}"',
+    )
+    sg_tbl2, sg_route2 = target_mod._select_gitlab(
+        sg_data_paired, target_mod.GitLabSelection(None, "alt")
+    )
+    assert sg_tbl2 == {"url": "https://alt.example.test"}
+    assert sg_route2 == target_mod.GitLabRoute(
+        "gitlab.alt", None, None, f'{argv_pfx}{gl_opt}-profile="alt"'
+    )
+
+    # 6. _parse_gitlab and _load_gitlab (deprecation logging)
+    rt_priv = target_mod.GitLabRoute(priv_tbl, None, None, "default")
+    with pytest.raises(target_mod.TargetError) as pg_url:
+        target_mod._parse_gitlab(
+            {"url": "http://bad.test"}, rt_priv, skill_root, target_directory=tmp_path
+        )
+    assert f"{priv_tbl}.url" in str(pg_url.value)
+    for bad_rid in (True, "1", 0, -1):
+        with pytest.raises(target_mod.TargetError) as pg_rid:
+            target_mod._parse_gitlab(
+                {"url": "https://gl.example.test", "runner_id": bad_rid},
+                rt_priv,
+                skill_root,
+                target_directory=tmp_path,
+            )
+        assert (
+            str(pg_rid.value) == f"{priv_tbl}.runner_id must be a positive numeric ID"
+        )
+    with pytest.raises(target_mod.TargetError) as pg_tok:
+        target_mod._parse_gitlab(
+            {"url": "https://gl.example.test", "token_file": ""},
+            rt_priv,
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert f"{priv_tbl}.token_file" in str(pg_tok.value)
+    with pytest.raises(target_mod.TargetError) as pg_proj:
+        target_mod._parse_gitlab(
+            {"url": "https://gl.example.test", "project": "/bad"},
+            rt_priv,
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert f"{priv_tbl}.project" in str(pg_proj.value)
+    with pytest.raises(target_mod.TargetError) as pg_grp:
+        target_mod._parse_gitlab(
+            {"url": "https://gl.example.test", "group": "/bad"},
+            rt_priv,
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert f"{priv_tbl}.group" in str(pg_grp.value)
+
+    parsed_gl = target_mod._parse_gitlab(
+        {
+            "url": "https://gl.example.test",
+            "project": "g/p",
+            "group": "g",
+            "runner_id": 1,
+        },
+        rt_priv,
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert parsed_gl.project == "g/p"
+    assert parsed_gl.group == "g"
+    assert parsed_gl.runner_id == 1
+
+    log_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def _spy_log(*a: object, **kw: object) -> None:
+        log_calls.append((a, kw))
+
+    monkeypatch.setattr(target_mod, "log_event", _spy_log)
+    # Modern table: no deprecation log
+    target_mod._load_gitlab(
+        {priv_tbl: {"url": "https://gl.example.test"}},
+        target_mod.GitLabSelection(None, None),
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert log_calls == []
+
+    # Legacy table with different bound_log_settings
+    for log_cfg, expected_persist in (
+        (Namespace(describe=False, dry_run=False), True),
+        (Namespace(describe=True, dry_run=False), False),
+        (Namespace(describe=False, dry_run=True), False),
+        (Namespace(), True),
+    ):
+        log_calls.clear()
+        monkeypatch.setattr(target_mod, "bound_log_settings", lambda c=log_cfg: c)
+        target_mod._load_gitlab(
+            {"gitlab": {"public": {"url": "https://gitlab.com"}}},
+            target_mod.GitLabSelection(None, "public"),
+            skill_root,
+            target_directory=tmp_path,
+        )
+        assert len(log_calls) == 1
+        args_l, kw_l = log_calls[0]
+        assert args_l == (
+            log_cfg,
+            target_mod.GITLAB_DEPRECATION_COMPONENT,
+            target_mod.GITLAB_DEPRECATION_EVENT,
+            target_mod.GITLAB_DEPRECATION_STATUS,
+        )
+        assert kw_l["level"] == "warning"
+        assert kw_l["persist"] is expected_persist
+        assert kw_l["details"] == {
+            target_mod.GITLAB_DEPRECATION_TABLE_KEY: "gitlab.public",
+            endpoints.ROUTING_SELECTED_BY_KEY: f'{argv_pfx}{gl_opt}-profile="public"',
+            target_mod.GITLAB_DEPRECATION_REPLACEMENT_KEY: target_mod.GITLAB_REPLACEMENT,
+        }
+
+    # Non-legacy route selected while legacy [gitlab] also exists -> table key is "gitlab"
+    log_calls.clear()
+    monkeypatch.setattr(target_mod, "bound_log_settings", lambda: Namespace())
+    target_mod._load_gitlab(
+        {
+            "gitlab": {"url": "https://priv.example.test"},
+            pub_tbl: {"url": "https://gitlab.com"},
+        },
+        target_mod.GitLabSelection("public", None),
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert (
+        log_calls[0][1]["details"][target_mod.GITLAB_DEPRECATION_TABLE_KEY] == "gitlab"
+    )
+
+    # OSError in log_event is swallowed
+    monkeypatch.setattr(
+        target_mod,
+        "log_event",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk")),
+    )
+    target_mod._load_gitlab(
+        {"gitlab": {"url": "https://priv.example.test"}},
+        target_mod.GitLabSelection(None, None),
+        skill_root,
+        target_directory=tmp_path,
+    )
+    monkeypatch.undo()
+
+    # 7. _read_target_data, load_gitlab_target, select_gitlab_reference
+    with pytest.raises(target_mod.TargetError) as rd_in:
+        target_mod._read_target_data(skill_root / "target.toml", skill_root)
+    assert str(rd_in.value).startswith("target file ")
+    missing_path = tmp_path / "does-not-exist.toml"
+    with pytest.raises(target_mod.TargetError) as rd_miss:
+        target_mod._read_target_data(missing_path, skill_root)
+    assert (
+        str(rd_miss.value) == f"target file is unavailable or invalid: {missing_path}"
+    )
+
+    gl_tok = tmp_path / "gl.tok"
+    gl_tok.write_text("tok\n", encoding="utf-8")
+    gl_file = tmp_path / "gl-target.toml"
+    gl_file.write_text(
+        (
+            '[gitlab]\nurl = "https://priv.example.test"\ntoken_file = "gl.tok"\n'
+            '[gitlab.alt]\nurl = "https://alt.example.test"\n'
+            f'[{pub_tbl}]\nurl = "https://gitlab.com"\ntoken_file = "gl.tok"\n'
+        ),
+        encoding="utf-8",
+    )
+    gl_op_pub = target_mod.load_gitlab_target(gl_file, gitlab="public")
+    assert gl_op_pub.gitlab.url == "https://gitlab.com"
+    assert gl_op_pub.gitlab.token_file == gl_tok.resolve()
+    assert gl_op_pub.source_file == gl_file.resolve()
+    gl_op_alt = target_mod.load_gitlab_target(gl_file, gitlab_profile="alt")
+    assert gl_op_alt.gitlab.url == "https://alt.example.test"
+
+    gl_bad_tok = tmp_path / "gl-bad-tok.toml"
+    gl_bad_tok.write_text(
+        f'[{priv_tbl}]\nurl = "https://priv.example.test"\ntoken_file = "{skill_root / "x"}"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(target_mod.TargetError):
+        target_mod.load_gitlab_target(gl_bad_tok)
+
+    # select_gitlab_reference
+    op_none = target_mod.GitLabOperationTarget(
+        target_mod.GitLabTarget("https://gl.example.test", "gl.example.test"), gl_file
+    )
+    op_proj = target_mod.GitLabOperationTarget(
+        target_mod.GitLabTarget(
+            "https://gl.example.test", "gl.example.test", project="g/p"
+        ),
+        gl_file,
+    )
+    op_grp = target_mod.GitLabOperationTarget(
+        target_mod.GitLabTarget(
+            "https://gl.example.test", "gl.example.test", group="grp"
+        ),
+        gl_file,
+    )
+    op_both = target_mod.GitLabOperationTarget(
+        target_mod.GitLabTarget(
+            "https://gl.example.test", "gl.example.test", project="g/p", group="grp"
+        ),
+        gl_file,
+    )
+    with pytest.raises(target_mod.TargetError) as sr_conf:
+        target_mod.select_gitlab_reference(op_none, project="g/p", group="grp")
+    assert str(sr_conf.value) == "project_and_group_conflict"
+    assert target_mod.select_gitlab_reference(op_none, project="g/p") == (
+        "project",
+        "g/p",
+    )
+    assert target_mod.select_gitlab_reference(op_none, group="grp") == ("group", "grp")
+    with pytest.raises(target_mod.TargetError):
+        target_mod.select_gitlab_reference(op_none, project="/bad")
+    with pytest.raises(target_mod.TargetError):
+        target_mod.select_gitlab_reference(op_none, group="/bad")
+    assert target_mod.select_gitlab_reference(op_proj) == ("project", "g/p")
+    assert target_mod.select_gitlab_reference(op_grp) == ("group", "grp")
+    for bad_op in (op_none, op_both):
+        with pytest.raises(target_mod.TargetError) as sr_one:
+            target_mod.select_gitlab_reference(bad_op)
+        assert str(sr_one.value) == "select_exactly_one_gitlab_project_or_group"
+
+    # 8. _node_diagnostics, _node_pod_route, _absolute_path
+    with pytest.raises(target_mod.TargetError) as nd_bad:
+        target_mod._node_diagnostics("bad")
+    assert "kubernetes.node_diagnostics" in str(nd_bad.value)
+    with pytest.raises(target_mod.TargetError) as nd_ws:
+        target_mod._node_diagnostics({"node": "node 1"})
+    assert (
+        str(nd_ws.value)
+        == "kubernetes.node_diagnostics.node must not contain whitespace"
+    )
+    nd_min = target_mod._node_diagnostics({"node": "node-1"})
+    assert nd_min.journal is None and nd_min.cilium is None
+    with pytest.raises(target_mod.TargetError) as nd_jbad:
+        target_mod._node_diagnostics({"node": "node-1", "journal": "bad"})
+    assert "kubernetes.node_diagnostics.journal" in str(nd_jbad.value)
+    with pytest.raises(target_mod.TargetError) as nd_jmiss:
+        target_mod._node_diagnostics(
+            {
+                "node": "node-1",
+                "journal": {
+                    "namespace": "ns",
+                    "selector": "app=j",
+                    "container": "c",
+                    "directory": "/var/log/j",
+                },
+            }
+        )
+    assert "kubernetes.node_diagnostics.journal" in str(nd_jmiss.value)
+    for bad_field, bad_val in (
+        ("directory", "rel/dir"),
+        ("directory", "/var/../log"),
+        ("directory", "/"),
+        ("host_path", "rel/dir"),
+    ):
+        j_doc = {
+            "namespace": "ns",
+            "selector": "app=j",
+            "container": "c",
+            "directory": "/var/log/j",
+            "host_path": "/host/log/j",
+        }
+        j_doc[bad_field] = bad_val
+        with pytest.raises(target_mod.TargetError) as ap_err:
+            target_mod._node_diagnostics({"node": "node-1", "journal": j_doc})
+        assert (
+            str(ap_err.value)
+            == f"kubernetes.node_diagnostics.journal.{bad_field} must be an absolute directory"
+        )
+    nd_full = target_mod._node_diagnostics(
+        {
+            "node": "node-1",
+            "journal": {
+                "namespace": "ns",
+                "selector": "app=j",
+                "container": "c",
+                "directory": "/var/log/j",
+                "host_path": "/host/log/j",
+            },
+        }
+    )
+    assert nd_full.journal == target_mod.JournalPodRoute(
+        pod=target_mod.NodePodRoute("ns", "app=j", "c"),
+        directory="/var/log/j",
+        host_path="/host/log/j",
+    )
+
+    with pytest.raises(target_mod.TargetError) as npr_bad:
+        target_mod._node_pod_route("bad", "cilium")
+    assert "kubernetes.node_diagnostics.cilium" in str(npr_bad.value)
+    for miss_key in ("selector", "container"):
+        route_doc = {"namespace": "ns", "selector": "app=c", "container": "cilium"}
+        del route_doc[miss_key]
+        with pytest.raises(target_mod.TargetError) as npr_miss:
+            target_mod._node_pod_route(route_doc, "cilium")
+        assert "kubernetes.node_diagnostics.cilium" in str(npr_miss.value)
+    with pytest.raises(target_mod.TargetError) as npr_ws:
+        target_mod._node_pod_route(
+            {"namespace": "n s", "selector": "app=c", "container": "cilium"}, "cilium"
+        )
+    assert str(npr_ws.value) == "kubernetes.node_diagnostics.cilium has invalid name"
+
+    # 9. _parse_github, _registry_credential_files, _parse_harbor, _parse_registry, _parse_registries, _parse_kubernetes
+    with pytest.raises(target_mod.TargetError) as gh_bad:
+        target_mod._parse_github("bad", skill_root, target_directory=tmp_path)
+    assert "github" in str(gh_bad.value)
+    for bad_host in ("gh.example/sub", "gh.example:443"):
+        with pytest.raises(target_mod.TargetError) as gh_h:
+            target_mod._parse_github(
+                {"host": bad_host, "repository": "o/r"},
+                skill_root,
+                target_directory=tmp_path,
+            )
+        assert str(gh_h.value) == "github.host must be a full hostname"
+    for bad_repo in ("o/", "a/b/c"):
+        with pytest.raises(target_mod.TargetError) as gh_r:
+            target_mod._parse_github(
+                {"host": "github.example.test", "repository": bad_repo},
+                skill_root,
+                target_directory=tmp_path,
+            )
+        assert str(gh_r.value) == "github.repository must be owner/repository"
+    with pytest.raises(target_mod.TargetError) as gh_arc_bad:
+        target_mod._parse_github(
+            {"host": "github.example.test", "repository": "o/r", "arc": "bad"},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert "github.arc" in str(gh_arc_bad.value)
+    gh_parsed = target_mod._parse_github(
+        {
+            "host": "github.example.test",
+            "repository": "o/r",
+            "arc": {"token_file": "gl.tok"},
+            "required_checks": ["lint", "test"],
+        },
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert gh_parsed.arc_token_file == gl_tok.resolve()
+    assert gh_parsed.required_checks == ("lint", "test")
+
+    for bad_cred in (
+        {"username_file": "gl.tok"},
+        {"credential_file": "gl.tok", "username_file": "gl.tok"},
+        {},
+    ):
+        with pytest.raises(target_mod.TargetError) as cr_err:
+            target_mod._registry_credential_files(
+                bad_cred, "harbor", skill_root, target_directory=tmp_path
+            )
+        assert str(cr_err.value) == "harbor_credential_selection_invalid"
+
+    with pytest.raises(target_mod.TargetError) as hb_bad:
+        target_mod._parse_harbor("bad", skill_root, target_directory=tmp_path)
+    assert "harbor" in str(hb_bad.value)
+    with pytest.raises(target_mod.TargetError) as hb_url:
+        target_mod._parse_harbor(
+            {"url": "http://bad.test", "project": "p", "credential_file": str(gl_tok)},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert str(hb_url.value).startswith("harbor.url ")
+    with pytest.raises(target_mod.TargetError) as hb_cr:
+        target_mod._parse_harbor(
+            {"url": "https://h.example.test", "project": "p"},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert str(hb_cr.value) == "harbor_credential_selection_invalid"
+    with pytest.raises(target_mod.TargetError) as hb_rt:
+        target_mod._parse_harbor(
+            {
+                "url": "https://h.example.test",
+                "project": "p",
+                "credential_file": str(gl_tok),
+                "reference_toolbox": "",
+            },
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert "harbor" in str(hb_rt.value)
+    hb_ok = target_mod._parse_harbor(
+        {
+            "url": "https://h.example.test/",
+            "project": "p",
+            "credential_file": "gl.tok",
+            "reference_toolbox": "tb:1",
+        },
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert hb_ok.url == "https://h.example.test"
+    assert hb_ok.host == "h.example.test"
+    assert hb_ok.reference_toolbox == "tb:1"
+
+    assert target_mod._parse_registries(
+        None, skill_root, target_directory=tmp_path
+    ) == MappingProxyType({})
+    assert target_mod._parse_registries(
+        "non-empty", skill_root, target_directory=tmp_path
+    ) == MappingProxyType({})
+    assert target_mod._parse_registries(
+        {}, skill_root, target_directory=tmp_path
+    ) == MappingProxyType({})
+    with pytest.raises(target_mod.TargetError) as regs_bad_field:
+        target_mod._parse_registries(
+            {"quay": {"bad": 1}}, skill_root, target_directory=tmp_path
+        )
+    assert str(regs_bad_field.value).startswith("registry.quay ")
+    for bad_reg_name in ("bad name", 123):
+        with pytest.raises(target_mod.TargetError) as rn_err:
+            target_mod._parse_registries(
+                {bad_reg_name: {}}, skill_root, target_directory=tmp_path
+            )
+        assert str(rn_err.value) == "registry_profile_name_invalid"
+    with pytest.raises(target_mod.TargetError) as rp_err:
+        target_mod._parse_registry("quay", "bad", skill_root, target_directory=tmp_path)
+    assert str(rp_err.value) == "registry_profile_invalid"
+    with pytest.raises(target_mod.TargetError) as rp_unk:
+        target_mod._parse_registry(
+            "quay", {"bad": 1}, skill_root, target_directory=tmp_path
+        )
+    assert "registry.quay" in str(rp_unk.value)
+    with pytest.raises(target_mod.TargetError) as rp_url:
+        target_mod._parse_registry(
+            "quay",
+            {"url": "http://bad.test", "credential_file": str(gl_tok)},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert "registry.quay.url" in str(rp_url.value)
+    with pytest.raises(target_mod.TargetError) as rp_miss_url:
+        target_mod._parse_registry(
+            "quay",
+            {"credential_file": str(gl_tok)},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert "registry" in str(rp_miss_url.value)
+    with pytest.raises(target_mod.TargetError) as rp_cr:
+        target_mod._parse_registry(
+            "quay",
+            {"url": "https://quay.example.test"},
+            skill_root,
+            target_directory=tmp_path,
+        )
+    assert str(rp_cr.value) == "registry_credential_selection_invalid"
+    with pytest.raises(target_mod.TargetError):
+        target_mod._parse_registry(
+            "quay",
+            {
+                "url": "https://quay.example.test",
+                "credential_file": str(skill_root / "x"),
+            },
+            skill_root,
+            target_directory=tmp_path,
+        )
+    regs_ok = target_mod._parse_registries(
+        {"quay": {"url": "https://quay.example.test/", "credential_file": "gl.tok"}},
+        skill_root,
+        target_directory=tmp_path,
+    )
+    assert regs_ok["quay"].url == "https://quay.example.test"
+    assert regs_ok["quay"].host == "quay.example.test"
+    assert regs_ok["quay"].credential_file == gl_tok.resolve()
+
+    with pytest.raises(target_mod.TargetError) as k8s_bad:
+        target_mod._parse_kubernetes("bad", skill_root)
+    assert "kubernetes" in str(k8s_bad.value)
+    with pytest.raises(target_mod.TargetError) as k8s_srv:
+        target_mod._parse_kubernetes(
+            {"context": "ctx", "server": "http://bad.test"}, skill_root
+        )
+    assert str(k8s_srv.value).startswith("kubernetes.server ")
+    k8s_kc = target_mod._parse_kubernetes(
+        {"context": "ctx", "server": "https://api.example.test", "kubeconfig": str(p1)},
+        skill_root,
+    )
+    assert k8s_kc.kubeconfig == p1.resolve()
+    with pytest.raises(target_mod.TargetError) as k8s_both:
+        target_mod._parse_kubernetes(
+            {
+                "context": "ctx",
+                "server": "https://api.example.test",
+                "kubeconfig": str(p1),
+                "kubeconfigs": [str(p2)],
+            },
+            skill_root,
+        )
+    assert (
+        str(k8s_both.value) == "declare kubernetes.kubeconfig or kubeconfigs, not both"
+    )
+
+    # 10. _select_surfaces, _legacy_compat, _routed_tables, load_target
+    with pytest.raises(target_mod.TargetError) as ss_unk:
+        target_mod._select_surfaces({"z": {}, "a": {}}, (), ("github",))
+    assert str(ss_unk.value) == "target contains unsupported tables: a, z"
+    with pytest.raises(target_mod.TargetError) as ss_miss:
+        target_mod._select_surfaces({}, ("gitlab", "github"), ())
+    assert str(ss_miss.value) == target_mod.MISSING_AUTHORITY_TABLES + "github, gitlab"
+    assert target_mod._select_surfaces({"github": {}}, (), ("github", "gitlab")) == (
+        "github",
+    )
+    with pytest.raises(target_mod.TargetError) as ss_empty:
+        target_mod._select_surfaces({}, (), ("github",))
+    assert (
+        str(ss_empty.value)
+        == "target has no configured authority tables for this command"
+    )
+
+    assert (
+        target_mod._legacy_compat(
+            {routing_tbl: {}}, target_mod.GitLabSelection(None, None), None
+        )
+        is False
+    )
+    assert (
+        target_mod._legacy_compat({}, target_mod.GitLabSelection("private", None), None)
+        is False
+    )
+    assert (
+        target_mod._legacy_compat({}, target_mod.GitLabSelection(None, None), None)
+        is True
+    )
+    gl_pub_target = target_mod.GitLabTarget(
+        "https://gitlab.com",
+        "gitlab.com",
+        route=target_mod.GitLabRoute(pub_tbl, None, None, "default"),
+    )
+    assert (
+        target_mod._legacy_compat(
+            {pub_tbl: {}}, target_mod.GitLabSelection(None, None), gl_pub_target
+        )
+        is False
+    )
+
+    with pytest.raises(target_mod.TargetError) as rt_err_both:
+        target_mod._routed_tables(
+            target_mod.GitLabRoute(priv_tbl, None, None, "default"),
+            ("kubernetes", "harbor"),
+            legacy_compat=True,
+        )
+    assert (
+        str(rt_err_both.value)
+        == target_mod.MISSING_AUTHORITY_TABLES + "harbor, kubernetes"
+    )
+    assert (
+        target_mod._routed_tables(
+            target_mod.GitLabRoute(priv_tbl, None, "harbor_custom", "default"),
+            ("harbor",),
+            legacy_compat=False,
+        )["harbor"]
+        == "harbor_custom"
+    )
+
+    for bad_req, bad_opt in (
+        ((), ()),
+        (("github", "github"), ()),
+        (("bogus",), ()),
+    ):
+        with pytest.raises(target_mod.TargetError) as lt_surf:
+            target_mod.load_target(
+                gl_file, required_surfaces=bad_req, optional_surfaces=bad_opt
+            )
+        assert str(lt_surf.value) == "required_target_surfaces_invalid"
+
+    gh_only_file = tmp_path / "gh-only.toml"
+    gh_only_file.write_text(
+        '[github]\nhost = "github.example.test"\nrepository = "o/r"\n',
+        encoding="utf-8",
+    )
+    for bad_gl_kw in ({"gitlab": "private"}, {"gitlab_profile": "alt"}):
+        with pytest.raises(target_mod.TargetError) as lt_req_gl:
+            target_mod.load_target(
+                gh_only_file, required_surfaces=("github",), **bad_gl_kw
+            )
+        assert str(lt_req_gl.value) == endpoints.GITLAB_SELECTION_REQUIRES_GITLAB
+
+    routed_missing_k8s = tmp_path / "routed-miss.toml"
+    routed_missing_k8s.write_text(
+        (
+            f'[{priv_tbl}]\nurl = "https://priv.example.test"\n'
+            '[kubernetes]\ncontext = "c"\nserver = "https://api.example.test"\n'
+            f"[{routing_tbl}]\n{priv_tbl} = {{}}\n"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(target_mod.TargetError) as lt_rt_miss:
+        target_mod.load_target(
+            routed_missing_k8s, required_surfaces=("gitlab", "kubernetes")
+        )
+    assert str(lt_rt_miss.value) == target_mod.MISSING_AUTHORITY_TABLES + "kubernetes"
+
+    pub_unrouted_k8s = tmp_path / "pub-unrouted.toml"
+    pub_unrouted_k8s.write_text(
+        (
+            f'[gitlab.{endpoints.GITLAB_LEGACY_PUBLIC_KEY}]\nurl = "https://gitlab.com"\n'
+            '[kubernetes]\ncontext = "c"\nserver = "https://api.example.test"\n'
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(target_mod.TargetError) as lt_pub_miss:
+        target_mod.load_target(
+            pub_unrouted_k8s,
+            required_surfaces=("gitlab", "kubernetes"),
+            gitlab_profile=endpoints.GITLAB_LEGACY_PUBLIC_KEY,
+        )
+    assert str(lt_pub_miss.value) == target_mod.MISSING_AUTHORITY_TABLES + "kubernetes"
+
+    reg_file = tmp_path / "reg-target.toml"
+    reg_file.write_text(
+        '[registry.quay]\nurl = "https://quay.example.test"\ncredential_file = "gl.tok"\n',
+        encoding="utf-8",
+    )
+    loaded_reg = target_mod.load_target(reg_file, required_surfaces=("registry",))
+    assert loaded_reg.active_surfaces == ("registry",)
+    assert loaded_reg.registries["quay"].host == "quay.example.test"
+    assert loaded_reg.registries["quay"].credential_file == gl_tok.resolve()
+
+    reg_bad_file = tmp_path / "reg-bad.toml"
+    reg_bad_file.write_text(
+        f'[registry.quay]\nurl = "https://quay.example.test"\ncredential_file = "{skill_root / "x"}"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(target_mod.TargetError):
+        target_mod.load_target(reg_bad_file, required_surfaces=("registry",))

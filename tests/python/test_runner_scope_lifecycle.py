@@ -701,3 +701,638 @@ def test_legacy_github_runner_in_explicit_borrowed_namespace_retains_verified_id
         == observed
     )
     assert cluster.applied == cluster.deleted == []
+
+
+def test_observe_namespace_boundaries_and_error_contracts(
+    monkeypatch: pytest.MonkeyPatch, selected_scope: Namespace
+) -> None:
+    """Kill all boundary and field-forwarding mutants in ``observe_namespace``."""
+    selected = selected_scope
+    cluster = MemoryCluster()
+    state = WORKFLOWS.DeliveryState()
+
+    # Default required=False returns PLANNED observation with exact fields.
+    planned = NAMESPACES.observe_namespace(
+        state,
+        cluster,
+        namespace=selected.namespace,
+        purpose=SCOPES.ScopePurpose.RUNNER,
+        source=SCOPES.ScopeSource.OPERATION_CREATED,
+        operation=selected.operation,
+    )
+    assert planned == SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.OPERATION_CREATED,
+        uid=None,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PLANNED,
+        retention=SCOPES.ScopeRetention.RETAINED,
+        cleanup_status=SCOPES.PENDING,
+    )
+
+    # Re-observing while previous is PLANNED (no uid, state != ABSENT) keeps PLANNED, not removed().
+    planned_again = NAMESPACES.observe_namespace(
+        state,
+        cluster,
+        namespace=selected.namespace,
+        purpose=SCOPES.ScopePurpose.RUNNER,
+        source=SCOPES.ScopeSource.OPERATION_CREATED,
+        operation=selected.operation,
+    )
+    assert planned_again == planned
+
+    # Malformed read-back raises exact NAMESPACE_READBACK_INVALID.
+    cluster.objects[selected.namespace_key] = {"metadata": "bad"}
+    with pytest.raises(KUBERNETES.KubernetesError) as err:
+        NAMESPACES.observe_namespace(
+            state,
+            cluster,
+            namespace=selected.namespace,
+            purpose=SCOPES.ScopePurpose.RUNNER,
+            source=SCOPES.ScopeSource.EXPLICIT,
+            operation=selected.operation,
+        )
+    assert str(err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
+    # Present owned namespace forwards exact (service, "", operation) to ResourceSet and sets source/cleanup_status.
+    rs_calls: list[tuple[object, str, str]] = []
+    real_rs = NAMESPACES.ResourceSet
+
+    def _spy_rs(svc: object, ns: str, op: str) -> object:
+        rs_calls.append((svc, ns, op))
+        return real_rs(svc, ns, op)
+
+    monkeypatch.setattr(NAMESPACES, "ResourceSet", _spy_rs)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    present = NAMESPACES.observe_namespace(
+        state,
+        cluster,
+        namespace=selected.namespace,
+        purpose=SCOPES.ScopePurpose.RUNNER,
+        source=SCOPES.ScopeSource.EXPLICIT,
+        operation=selected.operation,
+    )
+    assert rs_calls == [(cluster, "", selected.operation)]
+    assert present == SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.EXPLICIT,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PRESENT,
+        retention=SCOPES.ScopeRetention.RETAINED,
+        cleanup_status=SCOPES.NOT_REQUIRED,
+    )
+
+    # UID change raises exact NAMESPACE_UID_CHANGED.
+    replaced = _namespace(selected, owned=True)
+    replaced[FIELD_METADATA][FIELD_UID] = selected.replacement_uid
+    cluster.objects[selected.namespace_key] = replaced
+    with pytest.raises(KUBERNETES.KubernetesError) as uid_err:
+        NAMESPACES.observe_namespace(
+            state,
+            cluster,
+            namespace=selected.namespace,
+            purpose=SCOPES.ScopePurpose.RUNNER,
+            source=SCOPES.ScopeSource.EXPLICIT,
+            operation=selected.operation,
+        )
+    assert str(uid_err.value) == NAMESPACES.NAMESPACE_UID_CHANGED
+
+
+def test_observe_github_namespace_arc_persistent_select_and_delete_boundaries(
+    monkeypatch: pytest.MonkeyPatch, selected_scope: Namespace
+) -> None:
+    """Exercise all remaining branches of ``ObserveGitHubNamespace`` and ``DeleteGitHubNamespace``."""
+    selected = selected_scope
+    cluster = MemoryCluster()
+    action = _action(cluster, selected)
+    obs = NAMESPACES.ObserveGitHubNamespace(action)
+    obs.bind(action.context)
+
+    # _repository_matches: github=None returns False; malformed deployment raises NAMESPACE_READBACK_INVALID.
+    action.target = SimpleNamespace(github=None)
+    assert obs._repository_matches(NAMESPACES.KubernetesObject({})) is False
+    action.target = SimpleNamespace(
+        github=TARGET.GitHubTarget(selected.host, selected.repository)
+    )
+    with pytest.raises(KUBERNETES.KubernetesError) as repo_err:
+        obs._repository_matches(NAMESPACES.KubernetesObject({"spec": "bad"}))
+    assert str(repo_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
+    # _owned_arc_scale_sets: full argv check, error propagation, malformed JSON, multi-item filtering.
+    runtime_mod = import_script_module("lib.python.core.runtime")
+    expected_url = f"https://{selected.host}/{selected.repository}"
+    cmd_calls: list[tuple[str, ...]] = []
+    cmd_responses: list[object] = []
+
+    def _fake_command(*args: str) -> object:
+        cmd_calls.append(args)
+        return cmd_responses.pop(0)
+
+    monkeypatch.setattr(cluster, "command", _fake_command, raising=False)
+    cmd_responses.append(runtime_mod.CommandResult(("kubectl",), 1, "", "forbidden"))
+    with pytest.raises(KUBERNETES.KubernetesError) as cmd_err:
+        obs._owned_arc_scale_sets(selected.namespace, selected.operation)
+    assert str(cmd_err.value) == runtime_mod.error_class(
+        runtime_mod.CommandResult(("kubectl",), 1, "", "forbidden")
+    )
+    assert cmd_calls[-1] == (
+        NAMESPACES.GET_VERB,
+        NAMESPACES.ARC_SCALE_SET_RESOURCE,
+        NAMESPACES.NAMESPACE_OPTION,
+        selected.namespace,
+        *NAMESPACES.JSON_OPTIONS,
+    )
+
+    cmd_responses.append(runtime_mod.CommandResult(("kubectl",), 0, "not-json", ""))
+    with pytest.raises(KUBERNETES.KubernetesError) as bad_json_err:
+        obs._owned_arc_scale_sets(selected.namespace, selected.operation)
+    assert str(bad_json_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
+    def _arc_item(
+        name: str,
+        *,
+        url: str = expected_url,
+        op: str | None = selected.operation,
+        manager: str = RESOURCES.MANAGER_VALUE,
+    ) -> JSONObject:
+        labels: dict[str, str] = {}
+        if manager:
+            labels[RESOURCES.MANAGER_LABEL] = manager
+        if op is not None:
+            labels[RESOURCES.OPERATION_LABEL] = op
+        return {
+            FIELD_METADATA: {FIELD_NAME: name},
+            NAMESPACES.SPEC_FIELD: {
+                "githubConfigUrl": url,
+                NAMESPACES.TEMPLATE_FIELD: {FIELD_METADATA: {FIELD_LABELS: labels}},
+            },
+        }
+
+    rs_spy_calls: list[tuple[object, str, str]] = []
+    real_rs = NAMESPACES.ResourceSet
+
+    def _spy_rs(svc: object, ns: str, op: str) -> object:
+        rs_spy_calls.append((svc, ns, op))
+        return real_rs(svc, ns, op)
+
+    resolved_calls: list[tuple[str, object]] = []
+    real_resolved = NAMESPACES.ResolvedName
+
+    def _spy_resolved(val: str, src: object) -> object:
+        resolved_calls.append((val, src))
+        return real_resolved(val, src)
+
+    monkeypatch.setattr(NAMESPACES, "ResourceSet", _spy_rs)
+    monkeypatch.setattr(NAMESPACES, "ResolvedName", _spy_resolved)
+
+    items = [
+        _arc_item("wrong-url", url="https://other.invalid/a/b"),
+        _arc_item("missing-op", op=None),
+        _arc_item("wrong-op", op="other-op"),
+        _arc_item("wrong-mgr", manager="other-manager"),
+        _arc_item("wrong-name"),
+        _arc_item("BAD_NAME!"),
+        _arc_item(selected.operation),
+    ]
+    # Explicit args.name filters out wrong-name while keeping selected.operation.
+    cmd_responses.append(
+        runtime_mod.CommandResult(("kubectl",), 0, json.dumps({"items": items}), "")
+    )
+    found = obs._owned_arc_scale_sets(selected.namespace, selected.operation)
+    assert found == ((selected.operation, selected.operation),)
+    assert (cluster, selected.namespace, selected.operation) in rs_spy_calls
+    assert (selected.operation, IDENTITY.NameSource.EXPLICIT) in resolved_calls
+
+    # Without args.name attribute and with operation=None (borrowed namespace), missing-op is skipped, valid items kept.
+    action.args = Namespace(action=CREATE_OPERATION, timeout=COMMAND_TIMEOUT)
+    cmd_responses.append(
+        runtime_mod.CommandResult(
+            ("kubectl",),
+            0,
+            json.dumps(
+                {
+                    "items": [
+                        _arc_item("missing-op", op=None),
+                        _arc_item("BAD_NAME!"),
+                        _arc_item(selected.operation),
+                    ]
+                }
+            ),
+            "",
+        )
+    )
+    assert obs._owned_arc_scale_sets(selected.namespace, None) == (
+        (selected.operation, selected.operation),
+    )
+
+    # _owned_runners: forwards (namespace, operation) when ephemeral; works when workflow lacks runner_mode.
+    arc_forward: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        obs,
+        "_owned_arc_scale_sets",
+        lambda ns, op: arc_forward.append((ns, op)) or (("op", "name"),),
+    )
+    action.runner_mode = OPTIONS.RUNNER_MODE_EPHEMERAL
+    assert obs._owned_runners(selected.namespace, selected.operation) == (
+        ("op", "name"),
+    )
+    assert arc_forward == [(selected.namespace, selected.operation)]
+    delattr(action, "runner_mode")
+
+    # Persistent _owned_runners: verifies exact json() argv, multi-item continue, explicit name filter, TypeError.
+    json_calls: list[tuple[str, ...]] = []
+    json_responses: list[object] = []
+
+    def _fake_json(*args: str) -> object:
+        json_calls.append(args)
+        return json_responses.pop(0)
+
+    monkeypatch.setattr(cluster, "json", _fake_json)
+
+    def _dep(
+        name: str,
+        *,
+        op: str | None = selected.operation,
+        manager: str = RESOURCES.MANAGER_VALUE,
+        repo: str = selected.repository,
+    ) -> JSONObject:
+        labels: dict[str, str] = {}
+        if manager:
+            labels[RESOURCES.MANAGER_LABEL] = manager
+        if op is not None:
+            labels[RESOURCES.OPERATION_LABEL] = op
+        return {
+            FIELD_METADATA: {FIELD_NAME: name, FIELD_LABELS: labels},
+            NAMESPACES.SPEC_FIELD: {
+                NAMESPACES.TEMPLATE_FIELD: {
+                    NAMESPACES.SPEC_FIELD: {
+                        NAMESPACES.INIT_CONTAINERS_FIELD: [
+                            {
+                                NAMESPACES.ENVIRONMENT_FIELD: [
+                                    {
+                                        FIELD_NAME: NAMESPACES.RUNNER_REPOSITORY_ENV,
+                                        NAMESPACES.ENV_VALUE_FIELD: repo,
+                                    },
+                                    {
+                                        FIELD_NAME: NAMESPACES.RUNNER_HOST_ENV,
+                                        NAMESPACES.ENV_VALUE_FIELD: selected.host,
+                                    },
+                                ]
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+
+    action.args = Namespace(
+        action=CREATE_OPERATION, name=selected.operation, timeout=COMMAND_TIMEOUT
+    )
+    rs_spy_calls.clear()
+    resolved_calls.clear()
+    json_responses.append(
+        {
+            "items": [
+                _dep("no-op", op=None),
+                _dep("wrong-op", op="other"),
+                _dep("wrong-mgr", manager="other"),
+                _dep("wrong-repo", repo=selected.alternate_repository),
+                _dep("other-name"),
+                _dep("BAD_NAME!"),
+                _dep(selected.operation),
+            ]
+        }
+    )
+    assert obs._owned_runners(selected.namespace, selected.operation) == (
+        (selected.operation, selected.operation),
+    )
+    assert json_calls[-1] == (
+        NAMESPACES.GET_VERB,
+        NAMESPACES.DEPLOYMENT_RESOURCE,
+        NAMESPACES.NAMESPACE_OPTION,
+        selected.namespace,
+        NAMESPACES.SELECTOR_OPTION,
+        f"{RESOURCES.MANAGER_LABEL}={RESOURCES.MANAGER_VALUE},{RESOURCES.OPERATION_LABEL}={selected.operation}",
+        *NAMESPACES.JSON_OPTIONS,
+    )
+    assert (cluster, selected.namespace, selected.operation) in rs_spy_calls
+    assert (selected.operation, IDENTITY.NameSource.EXPLICIT) in resolved_calls
+
+    # Without args.name attribute and malformed response raises exact NAMESPACE_READBACK_INVALID.
+    action.args = Namespace(action=CREATE_OPERATION, timeout=COMMAND_TIMEOUT)
+    json_responses.append({"items": [_dep("BAD_NAME!"), _dep(selected.operation)]})
+    assert obs._owned_runners(selected.namespace, None) == (
+        (selected.operation, selected.operation),
+    )
+    json_responses.append("not-a-dict")
+    with pytest.raises(KUBERNETES.KubernetesError) as dep_err:
+        obs._owned_runners(selected.namespace, None)
+    assert str(dep_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
+    # _select_namespace boundaries
+    owned_runner_calls: list[tuple[str, str | None]] = []
+    owned_runner_results: list[tuple[tuple[str, str], ...]] = []
+    monkeypatch.setattr(
+        obs,
+        "_owned_runners",
+        lambda ns, op: (
+            owned_runner_calls.append((ns, op)) or owned_runner_results.pop(0)
+        ),
+    )
+
+    # Current-owned namespace preserves workflow.runner.operation and .name; keeps BUILD scopes while clearing RUNNER scopes.
+    action.args = Namespace(
+        action=CREATE_OPERATION, name=selected.operation, timeout=COMMAND_TIMEOUT
+    )
+    action.resolved_runner_name = IDENTITY.ResolvedName(
+        "keep-explicit", IDENTITY.NameSource.EXPLICIT
+    )
+    build_key = NAMESPACES.scope_key(SCOPES.ScopePurpose.BUILD, "build-ns")
+    old_runner_key = NAMESPACES.scope_key(SCOPES.ScopePurpose.RUNNER, "old-ns")
+    action.context.runner_scopes[build_key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.BUILD, "build-ns", SCOPES.ScopeSource.EXPLICIT
+    )
+    action.context.runner_scopes[old_runner_key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER, "old-ns", SCOPES.ScopeSource.EXPLICIT
+    )
+    rs_spy_calls.clear()
+    json_responses.append({"items": [_namespace(selected, owned=True)]})
+    assert (
+        obs._select_namespace(explicit=False) == SCOPES.ScopeSource.EXISTING_RUN_SCOPE
+    )
+    assert json_calls[-1] == (
+        NAMESPACES.GET_VERB,
+        NAMESPACES.NAMESPACE_RESOURCE,
+        NAMESPACES.SELECTOR_OPTION,
+        f"{RESOURCES.MANAGER_LABEL}={RESOURCES.MANAGER_VALUE}",
+        *NAMESPACES.JSON_OPTIONS,
+    )
+    assert (cluster, "", selected.operation) in rs_spy_calls
+    assert action.runner.operation == selected.operation
+    assert action.runner.name == selected.operation
+    assert action.resolved_runner_name.value == "keep-explicit"
+    assert build_key in action.context.runner_scopes
+    assert old_runner_key not in action.context.runner_scopes
+
+    # Explicit match returns ScopeSource.EXPLICIT; explicit empty returns EXPLICIT; non-explicit empty returns OPERATION_CREATED.
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    assert obs._select_namespace(explicit=True) == SCOPES.ScopeSource.EXPLICIT
+    cluster.objects.clear()
+    assert obs._select_namespace(explicit=True) == SCOPES.ScopeSource.EXPLICIT
+    json_responses.append({"items": []})
+    assert obs._select_namespace(explicit=False) == SCOPES.ScopeSource.OPERATION_CREATED
+
+    # Non-current namespaces: unowned skipped (continue, not break), empty runners skipped (continue),
+    # owned ns forwards native op, borrowed explicit ns forwards None, >1 runners or >1 owned raises NAMESPACE_AMBIGUOUS.
+    other_owned = _namespace(selected, owned=True)
+    other_owned[FIELD_METADATA][FIELD_NAME] = "ns-other"
+    other_owned[FIELD_METADATA][FIELD_LABELS][RESOURCES.OPERATION_LABEL] = "other-op"
+    empty_owned = _namespace(selected, owned=True)
+    empty_owned[FIELD_METADATA][FIELD_NAME] = "ns-empty"
+    empty_owned[FIELD_METADATA][FIELD_LABELS][RESOURCES.OPERATION_LABEL] = "empty-op"
+    unowned_ns = _namespace(selected, owned=False)
+    unowned_ns[FIELD_METADATA][FIELD_NAME] = "ns-unowned"
+
+    action.args = Namespace(action=CREATE_OPERATION, timeout=COMMAND_TIMEOUT)
+    action.resolved_runner_name = None
+    owned_runner_calls.clear()
+    owned_runner_results.extend([(), (("other-op", "resolved-name"),)])
+    rs_spy_calls.clear()
+    json_responses.append({"items": [unowned_ns, empty_owned, other_owned]})
+    assert (
+        obs._select_namespace(explicit=False) == SCOPES.ScopeSource.EXISTING_RUN_SCOPE
+    )
+    assert owned_runner_calls == [("ns-empty", "empty-op"), ("ns-other", "other-op")]
+    assert (cluster, "", "other-op") in rs_spy_calls
+    assert action.resolved_runner_name == IDENTITY.ResolvedName(
+        "resolved-name", IDENTITY.NameSource.PROVIDER
+    )
+
+    # Minimal SkillAction without runner_mode / arc attributes kills getattr default removal mutants.
+    class _MinimalAction(WORKFLOWS.SkillAction):
+        def __init__(self) -> None:
+            self.args = Namespace(
+                action=UPDATE_OPERATION, namespace=selected.namespace, timeout=1
+            )
+            self.runner = replace(
+                action.runner,
+                namespace=selected.namespace,
+                ownership_id="distinct-op",
+                name="distinct-name",
+            )
+            self.target = action.target
+            self.repository_identity = action.repository_identity
+            self.resolved_runner_name = None
+
+    minimal_wf = _MinimalAction()
+    minimal_obs = NAMESPACES.ObserveGitHubNamespace(minimal_wf)  # type: ignore[arg-type]
+    minimal_obs.bind(action.context)
+    json_responses.append({"items": []})
+    assert minimal_obs._owned_runners(selected.namespace, None) == ()
+    distinct_ns = _namespace(selected, owned=True)
+    distinct_ns[FIELD_METADATA][FIELD_LABELS][RESOURCES.OPERATION_LABEL] = "distinct-op"
+    cluster.objects[selected.namespace_key] = distinct_ns
+    assert minimal_obs._select_namespace(explicit=True) == SCOPES.ScopeSource.EXPLICIT
+    assert minimal_wf.runner.ownership_id == "distinct-op"
+    with pytest.raises(
+        KUBERNETES.KubernetesError, match="runner_update_identity_missing"
+    ):
+        minimal_obs.run()
+
+    # Explicit borrowed namespace with foreign operation label (no manager label) still passes operation=None.
+    action.runner = replace(
+        action.runner, namespace=selected.namespace, ownership_id=selected.operation
+    )
+    foreign_borrowed = _namespace(selected, owned=False)
+    foreign_borrowed[FIELD_METADATA][FIELD_LABELS] = {
+        RESOURCES.OPERATION_LABEL: "foreign-op"
+    }
+    cluster.objects[selected.namespace_key] = foreign_borrowed
+    owned_runner_calls.clear()
+    owned_runner_results.append((("borrowed-op", "borrowed-name"),))
+    assert obs._select_namespace(explicit=True) == SCOPES.ScopeSource.EXPLICIT
+    assert owned_runner_calls == [(selected.namespace, None)]
+
+    # 2 runners in one namespace -> NAMESPACE_AMBIGUOUS.
+    owned_runner_results.append((("op1", "n1"), ("op2", "n2")))
+    with pytest.raises(KUBERNETES.KubernetesError) as amb_err:
+        obs._select_namespace(explicit=True)
+    assert str(amb_err.value) == NAMESPACES.NAMESPACE_AMBIGUOUS
+
+    # 2 owned namespaces -> NAMESPACE_AMBIGUOUS.
+    owned_runner_results.extend([(("op1", "n1"),), (("op2", "n2"),)])
+    json_responses.append({"items": [empty_owned, other_owned]})
+    with pytest.raises(KUBERNETES.KubernetesError) as amb2_err:
+        obs._select_namespace(explicit=False)
+    assert str(amb2_err.value) == NAMESPACES.NAMESPACE_AMBIGUOUS
+
+    # Malformed list -> NAMESPACE_READBACK_INVALID.
+    json_responses.append("bad-ns-list")
+    with pytest.raises(KUBERNETES.KubernetesError) as sel_err:
+        obs._select_namespace(explicit=False)
+    assert str(sel_err.value) == NAMESPACES.NAMESPACE_READBACK_INVALID
+
+    monkeypatch.undo()
+
+    # ObserveGitHubNamespace.run: delete on absent explicit namespace marks ABSENT/UNKNOWN/PASS and returns exact dict.
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    obs = NAMESPACES.ObserveGitHubNamespace(action)
+    obs.bind(action.context)
+    result = obs.run()
+    assert result == {"verified": True, "namespace": selected.namespace}
+    key = NAMESPACES.scope_key(SCOPES.ScopePurpose.RUNNER, selected.namespace)
+    assert action.context.runner_scopes[key] == SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.EXPLICIT,
+        uid=None,
+        ownership=SCOPES.ScopeOwnership.UNKNOWN,
+        state=SCOPES.ScopeState.ABSENT,
+        retention=SCOPES.ScopeRetention.UNKNOWN,
+        cleanup_status=STATUS.PASS,
+    )
+
+    # ObserveGitHubNamespace.run: update with explicit name does NOT fail on missing deployment;
+    # update without name & without runner_mode raises exact message; create without namespace attr works.
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    action = _action(cluster, selected)
+    action.args = Namespace(
+        action=UPDATE_OPERATION,
+        namespace=selected.namespace,
+        name=selected.operation,
+        timeout=1,
+    )
+    obs = NAMESPACES.ObserveGitHubNamespace(action)
+    obs.bind(action.context)
+    assert obs.run() == {"verified": True, "namespace": selected.namespace}
+
+    action.args = Namespace(
+        action=UPDATE_OPERATION, namespace=selected.namespace, timeout=1
+    )
+    with pytest.raises(KUBERNETES.KubernetesError) as upd_err:
+        obs.run()
+    assert str(upd_err.value) == "runner_update_identity_missing: provide --name"
+
+    action.args = Namespace(action=CREATE_OPERATION, timeout=1)
+    assert obs.run() == {"verified": True, "namespace": selected.namespace}
+
+    # DeleteGitHubNamespace.run: ownership mismatch, borrowed vanished, already absent (PLANNED -> ABSENT/NO_OP),
+    # cleanup_not_absent exact error, APPLIED action and observe_namespace forwarding.
+    cluster = MemoryCluster()
+    action = _action(cluster, selected, deleting=True)
+    key = NAMESPACES.scope_key(SCOPES.ScopePurpose.RUNNER, selected.namespace)
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.EXPLICIT,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PRESENT,
+    )
+    # Ownership mismatch when live namespace is unowned.
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=False)
+    deleter = NAMESPACES.DeleteGitHubNamespace(action)
+    deleter.bind(action.context)
+    with pytest.raises(KUBERNETES.KubernetesError) as own_err:
+        deleter.run()
+    assert str(own_err.value) == "runner_namespace_ownership_mismatch"
+
+    # Borrowed namespace vanished -> borrowed_namespace_preservation_failed.
+    cluster.objects.clear()
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.EXPLICIT,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.BORROWED,
+        state=SCOPES.ScopeState.PRESENT,
+    )
+    with pytest.raises(KUBERNETES.KubernetesError) as bor_err:
+        deleter.run()
+    assert str(bor_err.value) == "borrowed_namespace_preservation_failed"
+
+    # Owned namespace already absent with no uid -> NO_OP and PLANNED promoted to ABSENT/PASS.
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.OPERATION_CREATED,
+        uid=None,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PLANNED,
+    )
+    del_noop = deleter.run()
+    assert del_noop == {
+        "verified": True,
+        "action": STATUS.NO_OP,
+        "namespace": selected.namespace,
+    }
+    assert action.context.runner_scopes[key].state == SCOPES.ScopeState.ABSENT
+    assert action.context.runner_scopes[key].cleanup_status == STATUS.PASS
+
+    # Owned namespace deleted -> APPLIED and observe_namespace receives exact kwargs.
+    obs_calls: list[dict[str, object]] = []
+    real_obs = NAMESPACES.observe_namespace
+
+    def _spy_obs(st, svc, **kw):
+        obs_calls.append(kw)
+        return real_obs(st, svc, **kw)
+
+    monkeypatch.setattr(NAMESPACES, "observe_namespace", _spy_obs)
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.OPERATION_CREATED,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PRESENT,
+    )
+    del_applied = deleter.run()
+    assert del_applied == {
+        "verified": True,
+        "action": STATUS.APPLIED,
+        "namespace": selected.namespace,
+    }
+    assert obs_calls[-1] == {
+        "namespace": selected.namespace,
+        "purpose": SCOPES.ScopePurpose.RUNNER,
+        "source": SCOPES.ScopeSource.OPERATION_CREATED,
+        "operation": selected.operation,
+        "required": False,
+    }
+
+    # Borrowed namespace present passes required=True to observe_namespace and returns NO_OP.
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=False)
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.EXPLICIT,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.BORROWED,
+        state=SCOPES.ScopeState.PRESENT,
+    )
+    assert deleter.run() == {
+        "verified": True,
+        "action": STATUS.NO_OP,
+        "namespace": selected.namespace,
+    }
+    assert obs_calls[-1]["required"] is True
+
+    # Owned namespace remaining present after delete raises exact runner_namespace_cleanup_not_absent.
+    cluster.objects[selected.namespace_key] = _namespace(selected, owned=True)
+    action.context.runner_scopes[key] = SCOPES.ScopeObservation(
+        SCOPES.ScopePurpose.RUNNER,
+        selected.namespace,
+        SCOPES.ScopeSource.OPERATION_CREATED,
+        uid=selected.uid,
+        ownership=SCOPES.ScopeOwnership.OPERATION_OWNED,
+        state=SCOPES.ScopeState.PRESENT,
+    )
+    monkeypatch.setattr(cluster, "delete", lambda *_a, **_kw: True)
+    with pytest.raises(KUBERNETES.KubernetesError) as rem_err:
+        deleter.run()
+    assert str(rem_err.value) == "runner_namespace_cleanup_not_absent"

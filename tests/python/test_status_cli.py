@@ -249,6 +249,7 @@ def test_machine_argument_parser_standalone_version(
     parser = cli.MachineArgumentParser(prog="unit.py")
 
     assert "version" not in vars(parser.parse_args([]))
+    assert "[--version]" in parser.format_usage()
     help_text = " ".join(parser.format_help().split())
     assert catalog.UNIVERSAL_OPTIONS["--version"] in help_text
 

@@ -119,6 +119,16 @@ shared_paths = [
     "ci-skills/lib/python/core/gitlab/gitlab_combos.py",
     "ci-skills/lib/python/core/cli.py",
 ]
+"tests/python/test_github_arc.py" = [
+    "ci-skills/lib/python/core/github/arc.py",
+    "ci-skills/lib/python/core/delivery_state.py",
+    "ci-skills/lib/python/core/runner_options.py",
+    "ci-skills/lib/python/core/toolbox_actions.py",
+    "ci-skills/lib/python/core/helm/native.py",
+    "ci-skills/lib/python/core/helm/resources.py",
+    "ci-skills/lib/python/core/kubernetes/runner_scope.py",
+    "ci-skills/lib/python/core/target.py",
+]
 "tests/python/test_mutation_cache.py" = ["tools/skillkit/mutation_cache.py"]
 "tests/python/test_mutation_scope.py" = ["tools/skillkit/mutation_scope.py"]
 # Registered contract, CLI, fixture, and legacy test suites without dedicated
@@ -132,16 +142,23 @@ shared_paths = [
 "tests/python/test_artifact_storage.py" = []
 "tests/python/test_boundary_contracts.py" = []
 "tests/python/test_callback_interface.py" = []
-"tests/python/test_callbacks.py" = []
+"tests/python/test_callbacks.py" = ["ci-skills/lib/python/core/toolbox_actions.py"]
 "tests/python/test_ceph_cluster.py" = []
 "tests/python/test_changed_paths.py" = []
-"tests/python/test_ci15_contracts.py" = []
+"tests/python/test_ci15_contracts.py" = [
+    "ci-skills/lib/python/core/runner_options.py",
+    "ci-skills/lib/python/core/toolbox_actions.py",
+    "ci-skills/lib/python/core/kubernetes/runner_scope.py",
+]
 "tests/python/test_ci15_project_name.py" = []
 "tests/python/test_cilium_core.py" = []
 "tests/python/test_cli_contract.py" = ["ci-skills/lib/python/core/cli.py"]
 "tests/python/test_collectors.py" = []
 "tests/python/test_command_authorities.py" = []
-"tests/python/test_endpoints.py" = []
+"tests/python/test_endpoints.py" = [
+    "ci-skills/lib/python/core/endpoints.py",
+    "ci-skills/lib/python/core/target.py",
+]
 "tests/python/test_event_trace_benchmark.py" = []
 "tests/python/test_gitlab_access.py" = []
 "tests/python/test_gitlab_actions.py" = []
@@ -151,12 +168,18 @@ shared_paths = [
 "tests/python/test_gitlab_agent_evidence.py" = []
 "tests/python/test_gitlab_agent_existing.py" = []
 "tests/python/test_gitlab_agent_fresh.py" = []
-"tests/python/test_gitlab_agent_installation.py" = []
+"tests/python/test_gitlab_agent_installation.py" = [
+    "ci-skills/lib/python/core/gitlab/cluster_agent/installation.py",
+    "ci-skills/lib/python/core/helm/resources.py",
+]
 "tests/python/test_gitlab_agent_pod.py" = []
 "tests/python/test_gitlab_agent_receipt.py" = []
 "tests/python/test_gitlab_agent_registration.py" = []
 "tests/python/test_gitlab_agent_secret.py" = []
-"tests/python/test_gitlab_agent_workflow.py" = []
+"tests/python/test_gitlab_agent_workflow.py" = [
+    "ci-skills/lib/python/core/helm/native.py",
+    "ci-skills/lib/python/core/gitlab/cluster_agent/installation.py",
+]
 "tests/python/test_gitlab_binding_cli.py" = []
 "tests/python/test_gitlab_consumer_actions.py" = []
 "tests/python/test_gitlab_create_concurrency.py" = []
@@ -168,11 +191,15 @@ shared_paths = [
 "tests/python/test_gitlab_runner_lifecycle.py" = []
 "tests/python/test_gitlab_runner_manager.py" = []
 "tests/python/test_gitlab_runner_manager_chart.py" = []
-"tests/python/test_gitlab_runner_manager_helm_deploy.py" = []
+"tests/python/test_gitlab_runner_manager_helm_deploy.py" = [
+    "ci-skills/lib/python/core/gitlab/runner_manager/helm_deploy.py",
+    "ci-skills/lib/python/core/helm/native.py",
+    "ci-skills/lib/python/core/helm/resources.py",
+]
 "tests/python/test_gitlab_runner_manager_helm_values.py" = []
 "tests/python/test_gitlab_runner_recovery.py" = []
 "tests/python/test_gitlab_transport_retry.py" = []
-"tests/python/test_helm_native.py" = []
+"tests/python/test_helm_native.py" = ["ci-skills/lib/python/core/helm/native.py"]
 "tests/python/test_http.py" = []
 "tests/python/test_image_build_chain.py" = []
 "tests/python/test_image_build_chain_command.py" = []
@@ -194,27 +221,30 @@ shared_paths = [
 "tests/python/test_ocp_join.py" = []
 "tests/python/test_ocp_native_input.py" = []
 "tests/python/test_ocp_node_onboard.py" = []
-"tests/python/test_olm_operator.py" = []
+"tests/python/test_olm_operator.py" = ["ci-skills/lib/python/core/target.py"]
 "tests/python/test_pod_file_script.py" = []
 "tests/python/test_podman_readiness.py" = []
 "tests/python/test_portability_gate.py" = []
 "tests/python/test_portable_receipt.py" = []
 "tests/python/test_portable_sources.py" = []
-"tests/python/test_project_binding.py" = []
+"tests/python/test_project_binding.py" = ["ci-skills/lib/python/core/target.py"]
 "tests/python/test_provenance.py" = []
 "tests/python/test_redaction.py" = []
 "tests/python/test_render_manifest.py" = []
 "tests/python/test_report_human.py" = []
-"tests/python/test_runner_scope_lifecycle.py" = []
+"tests/python/test_runner_scope_lifecycle.py" = ["ci-skills/lib/python/core/kubernetes/runner_scope.py"]
 "tests/python/test_runtime_stdin.py" = []
 "tests/python/test_schema.py" = []
 "tests/python/test_skill_package.py" = []
 "tests/python/test_status_cli.py" = ["ci-skills/lib/python/core/cli.py"]
-"tests/python/test_target_profiles.py" = []
-"tests/python/test_target_resolution.py" = []
-"tests/python/test_target_runtime.py" = []
+"tests/python/test_target_profiles.py" = ["ci-skills/lib/python/core/target.py"]
+"tests/python/test_target_resolution.py" = ["ci-skills/lib/python/core/target.py"]
+"tests/python/test_target_runtime.py" = ["ci-skills/lib/python/core/target.py"]
 "tests/python/test_tool_pod.py" = []
-"tests/python/test_toolbox_workflows.py" = []
+"tests/python/test_toolbox_workflows.py" = [
+    "ci-skills/lib/python/core/delivery_state.py",
+    "ci-skills/lib/python/core/toolbox_actions.py",
+]
 "tests/python/test_tooling.py" = []
 
 [tool.mutmut]

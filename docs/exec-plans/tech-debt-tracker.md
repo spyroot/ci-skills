@@ -12,7 +12,7 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 | TD-04 | Historical phase documents are absent | CI03, CI05, CI06 and CI10 in [CI02][ci02] and [CI08][ci08] |
 | TD-05 | RESOLVED: CI11 broken inventory link removed | [Source inventory section][ci11-inventory] |
 | TD-06 | RESOLVED: CI14 mirror/Agent status reconciled | [Completed plan][ci14-plan] vs [phase][ci14-phase] |
-| TD-07 | CI15 live proofs active; docs reconciled to source | [Current progress][ci15-plan] |
+| TD-07 | RESOLVED: CI15 live proofs and docs reconciled and completed | [Completed plan][ci15-plan] |
 | TD-08 | RESOLVED: mirror partial-ID, timeout and URL matching follow-ups (P2) | [#130](https://github.com/spyroot/ci-skills/issues/130) |
 | TD-09 | RESOLVED: build-namespace loss fixed in PR #172 | [#131](https://github.com/spyroot/ci-skills/issues/131) |
 | TD-10 | RESOLVED: legacy ownership, numeric chain and absent-scope delete repetition (P2) | [#132](https://github.com/spyroot/ci-skills/issues/132) |
@@ -21,7 +21,7 @@ Resolved documentation discrepancies remain identified separately from unfinishe
 | TD-13 | Schema vs `catalog.py` `subcommands.*.requires_authorities` conflict | [Command schema][cmd-schema] |
 | TD-14 | `ocp-node-image.md` unregistered; guide size, four references unchecked | [CI09][ci09-plan], [H8][lc-plan] |
 | TD-15 | Runtime reliability (5 defects), `#167` smoke fixes, `#180–#182, #184` backlog | [Open PR plan][pr-plan] |
-| TD-16 | Unproven live proofs (`G-005`, `G-CI17-02..04`, `G-003`) & runner create flags | [Toolbelt][toolbelt-7] |
+| TD-16 | Unproven live proofs (`G-CI17-02..04`) & runner create flags | [Toolbelt][toolbelt-7] |
 | TD-17 | `reference.py` answers an unknown flag with `--json` by a traceback | [CI02 contract][ci02-contract] |
 | TD-18 | `--receipt-out` text does not say which identifiers a receipt keeps | [CI02 contract][ci02-contract] |
 | TD-19 | A missing and an unreadable credential file give the same reason | [#222][i222] |
@@ -39,9 +39,9 @@ TD-05: the broken link to `docs/plans/2026-10-06/ci11-inventories/index.md` was 
 note (those 2026-10-06 archive files are not in this repository).
 TD-06: reconciled in [PR #171](https://github.com/spyroot/ci-skills/pull/171) (`eb31018`);
 `completed/ci14-gitlab-connections.md` and `CI14-GITLAB-CONNECTIONS.md` both show `IMPLEMENTED / VERIFIED`.
-TD-07: PR #171 and Phase 0 docs reconciliation align CI15 status labels with PR #145 (`--project-name`), PR #172
-(`#131`), and PR #173 (PR-004 K8s executor code), while CI15 live proofs (`G-003`/`G-004`/`G-005`/`G-006`) remain
-active.
+TD-07: reconciled and closed; PR #145 (`--project-name`), PR #172 (`#131`), PR #173 (PR-004 K8s executor + G-005),
+PR #177 (PR-002 Conda + G-003), PR #240 (PR-003 ARC + G-004), G-002 matrix, and G-006 GitLab.com lifecycles are
+completed and filed in `completed/ci15-runner-workflows.md`.
 TD-08/TD-09/TD-10: `#130` and `#132` were closed on 2026-11-22 (`9d93978` / `a476185`, `c4e98bc` #144); `#131` shared
 build-namespace loss was fixed in [PR #172](https://github.com/spyroot/ci-skills/pull/172) (`632402f` in
 `core/toolbox_actions.py` and `tests/python/test_callbacks.py`). Unit tests cover the mirror failure paths; the
@@ -62,9 +62,9 @@ TD-15: runtime reliability backlog (`cli_api.py` `RequestDeadline.sub_deadline` 
 9 `live-smoke.py` safety findings, `tools/check_live_acceptance.py` `--dry-run --receipts` listing bug, orphan
 `ci-skills/lib/python/core/nvidia/README.md`, and CP4 issues #180–#184. PR #187 (`8cdc6c3`) improved the error
 reported in #183. The issue remained open at `3d868ac`.
-TD-16: open live proofs (`CI15 G-005` K8s executor `PR #173`, `CI17-M1` `G-CI17-02..04` `PR #165`, `CI15 G-003` Conda
-bootstrap `PR #177`) plus unexposed `gitlab_runner.py create` flags (`paused`, `run_untagged`,
-`maximum_timeout`).
+TD-16: open live proofs (`CI17-M1` `G-CI17-02..04` `PR #165`) plus unexposed `gitlab_runner.py create` flags
+(`paused`, `run_untagged`, `maximum_timeout`). `CI15 G-003` (`PR #177`) and `CI15 G-005` (`PR #173`) are closed in
+[completed/ci15-runner-workflows.md][ci15-plan].
 TD-17: `reference.py --no-such-flag --json` exits 1, writes nothing to stdout and a `TypeError` traceback to stderr;
 the usage failure reaches `navigate_render.human`, which rejects the failure record. Without `--json` it exits 2
 with argparse usage.
@@ -87,7 +87,7 @@ permission error. `core/read_cli.py` maps that reason to one exit code, so the c
 [ci11-inventory]: ../phases/CI11-TOOLS.md#source-rows-openshift-and-kubernetes-inventory-of-2026-10-06
 [ci14-plan]: completed/ci14-gitlab-connections.md#surprises--discoveries
 [ci14-phase]: ../phases/CI14-GITLAB-CONNECTIONS.md#gates
-[ci15-plan]: active/ci15-runner-workflows.md#surprises--discoveries
+[ci15-plan]: completed/ci15-runner-workflows.md#surprises--discoveries
 [t-dec]: completed/gitlab-private-public-targets.md#decision-log
 [cmd-schema]: ../../schemas/command-contract.schema.json
 [pr-plan]: ../2026-11-28/ci-skills-open-pr-integration.md

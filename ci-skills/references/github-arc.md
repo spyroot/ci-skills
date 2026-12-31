@@ -1,8 +1,8 @@
 # GitHub Actions Runner Controller scale sets
 
 Actions Runner Controller (ARC) runs ephemeral GitHub runners in Kubernetes. Each runner Pod takes one job and is
-removed; the controller creates the next Pod. No ci-skills command installs ARC yet; CI15 PR-003 plans
-`create_selfhosted_runner.py --runner-mode ephemeral`. Sources: [chart values][values], [release process][release] and
+removed; the controller creates the next Pod. `create_selfhosted_runner.py --runner-mode ephemeral` installs and
+manages ARC scale sets using `[github.arc].token_file`. Sources: [chart values][values], [release process][release] and
 [runner image contract][image], checked 2026-11-21.
 
 ## Charts and version

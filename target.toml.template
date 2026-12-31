@@ -49,6 +49,12 @@ repository = "owner/repository"
 # refuses rather than accepting whatever it finds.
 # required_checks = ["validate"]
 
+# Optional: dedicated token file for GitHub Actions Runner Controller (ARC)
+# ephemeral scale sets (`create_selfhosted_runner.py --runner-mode ephemeral`).
+# Keep scopes limited to `repo` and `workflow` without `delete_repo`.
+# [github.arc]
+# token_file = "/home/user/.ci-skills/credentials/github-arc.token"
+
 # GitLab. Up to two instance tables, [gitlab_private] and [gitlab_public].
 # "private" and "public" are keys: --gitlab private reads [gitlab_private],
 # --gitlab public reads [gitlab_public], and the host is each table's url.
