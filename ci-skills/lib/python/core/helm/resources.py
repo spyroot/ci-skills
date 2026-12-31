@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -220,6 +220,7 @@ def read_rendered_resource(
     :param service: Credential-bound Kubernetes service used for the read.
     :param resource: Rendered Helm resource identity.
     :returns: Live Kubernetes object mapping when present, otherwise ``None``.
+    :raises KubernetesError: Kubernetes cannot read the rendered identity.
     """
     group, separator, version = resource.api_version.partition("/")
     if separator:
@@ -227,6 +228,23 @@ def read_rendered_resource(
     else:
         kind = resource.kind
     return service.read(kind, resource.name, resource.namespace)
+
+
+def read_rendered_inventory(
+    service: KubernetesService, resources: Sequence[RenderedResource], error_prefix: str
+) -> Iterator[tuple[RenderedResource, JSONObject | None]]:
+    """Read in render order so callers can stop at the first failed check.
+
+    :param service: Credential-bound Kubernetes transport.
+    :param resources: Identities from the chart render.
+    :param error_prefix: Chart-specific prefix for missing inventory.
+    :yields: Each identity and its native read result.
+    :raises KubernetesError: The inventory is empty or a Kubernetes read fails.
+    """
+    if not resources:
+        raise KubernetesError(f"{error_prefix}_inventory_missing")
+    for identity in resources:
+        yield identity, read_rendered_resource(service, identity)
 
 
 def verify_rendered_absent(
@@ -240,10 +258,8 @@ def verify_rendered_absent(
     :param service: Credential-bound Kubernetes transport.
     :param resources: Ordered identities from the chart render.
     :param error_prefix: Chart-specific prefix for existing caller errors.
-    :raises KubernetesError: The inventory is empty or an identity is occupied.
+    :raises KubernetesError: The inventory is empty, a read fails or an object exists.
     """
-    if not resources:
-        raise KubernetesError(f"{error_prefix}_inventory_missing")
-    for resource in resources:
-        if read_rendered_resource(service, resource) is not None:
+    for _, document in read_rendered_inventory(service, resources, error_prefix):
+        if document is not None:
             raise KubernetesError(f"{error_prefix}_resource_collision")

@@ -12,7 +12,7 @@ from lib.python.core.gitlab.cluster_agent.provider import KASMetadata
 from lib.python.core.gitlab.cluster_agent.selection import APP_VERSION, ConnectSelection
 from lib.python.core.helm.resources import (
     RenderedResource,
-    read_rendered_resource,
+    read_rendered_inventory,
     rendered_resources,
     verify_rendered_absent,
 )
@@ -93,6 +93,7 @@ def verify_chart_absent(
 
     :param service: Existing credential-bound Kubernetes transport.
     :param resources: Nonempty parsed identity inventory from the exact render.
+    :raises KubernetesError: The inventory is empty, a read fails or an object exists.
     """
     verify_rendered_absent(service, resources, error_prefix=_CHART_PREFIX)
 
@@ -127,13 +128,13 @@ def observe_chart_resources(
     :param selection: Exact release and namespace selected before installation.
     :param resources: Nonempty identity inventory independently verified absent.
     :returns: Immutable resource identities for subsequent connection and cleanup.
-    :raises KubernetesError: An expected object, UID, or Helm owner is unverified.
+    :raises KubernetesError: The inventory is empty, a read fails or an expected
+        object, UID or Helm owner cannot be verified.
     """
-    if not resources:
-        raise KubernetesError("agent_chart_inventory_missing")
     result = []
-    for identity in resources:
-        document = read_rendered_resource(service, identity)
+    for identity, document in read_rendered_inventory(
+        service, resources, _CHART_PREFIX
+    ):
         if document is None:
             raise KubernetesError("agent_chart_resource_absent")
         item = KubernetesObject(document)
