@@ -74,6 +74,12 @@ from lib.python.core.gitlab.combo_options import (
     GITLAB_COMBO_MUTATING_OPERATIONS,
     GITLAB_COMBO_READ_OPERATIONS,
     GITLAB_COMBO_RESULT_SCHEMA,
+    KIND_GITLAB_JOB,
+    KIND_GITLAB_MERGE_REQUEST,
+    KIND_GITLAB_PIPELINE,
+    OP_AUDIT,
+    OP_TRACE,
+    OP_TRIAGE,
     is_gitlab_combo_operation,
 )
 from lib.python.core.gitlab.gitlab_actions import (
@@ -2075,6 +2081,12 @@ def _check_gitlab_receipt(
             and not _resource_read_get_verified(kind, receipt, readback, records)
         ):
             problems.append(f"{name}:resource_read_get_mismatch")
+        elif (
+            isinstance(operation, str)
+            and (kind, operation) in GITLAB_COMBO_READ_OPERATIONS
+            and not _combo_read_selector_verified(kind, operation, receipt, records)
+        ):
+            problems.append(f"{name}:combo_read_selector_mismatch")
     elif (
         receipt.get("phase") != "APPLY"
         or receipt.get("mutated") is not (required.get("result_action") == APPLIED)
@@ -2145,6 +2157,46 @@ def _resource_read_get_verified(
     if not isinstance(record, Mapping):
         return False
     observed_id = record.get(id_field)
+    return type(observed_id) is type(expected_id) and observed_id == expected_id
+
+
+def _combo_read_selector_verified(
+    kind: str,
+    operation: str,
+    receipt: JSONObject,
+    records: Sequence[object],
+) -> bool:
+    """Verify single-record combo read-back matches ``plan`` operation and ``resource_id``.
+
+    :param kind: Combo receipt kind (pipeline, job, or merge request).
+    :param operation: Combo read verb (``trace``, ``triage``, or ``audit``).
+    :param receipt: Parsed combo read receipt.
+    :param records: Validated records list from the receipt.
+    :returns: Whether the returned single record matches the planned selector.
+    """
+    if "plan" not in receipt:
+        return True
+    plan = _mapping(receipt.get("plan"))
+    if plan.get("operation") != operation:
+        return False
+    expected_id = plan.get("resource_id")
+    if expected_id is None:
+        return (kind, operation) != (KIND_GITLAB_JOB, OP_TRACE)
+    if isinstance(expected_id, bool) or len(records) != 1:
+        return False
+    record = records[0]
+    if not isinstance(record, Mapping):
+        return False
+    if (kind, operation) == (KIND_GITLAB_JOB, OP_TRACE):
+        observed_id = record.get("job_id")
+    elif (kind, operation) == (KIND_GITLAB_PIPELINE, OP_TRIAGE):
+        pipeline = record.get("pipeline")
+        observed_id = pipeline.get("id") if isinstance(pipeline, Mapping) else None
+    elif (kind, operation) == (KIND_GITLAB_MERGE_REQUEST, OP_AUDIT):
+        mr = record.get("mr")
+        observed_id = mr.get("iid") if isinstance(mr, Mapping) else None
+    else:
+        return True
     return type(observed_id) is type(expected_id) and observed_id == expected_id
 
 

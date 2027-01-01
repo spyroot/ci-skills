@@ -51,11 +51,22 @@ from lib.python.core.gitlab.combo_options import (
     DEFAULT_AUDIT_LIMIT,
     DEFAULT_TRACE_LINES,
     DEFAULT_TRIAGE_MAX_JOBS,
+    KIND_GITLAB_JOB,
+    KIND_GITLAB_MERGE_REQUEST,
+    KIND_GITLAB_MILESTONE,
+    KIND_GITLAB_PIPELINE,
     LINES_RANGE_ERROR,
     MAX_AUDIT_LIMIT,
     MAX_JOBS_RANGE_ERROR,
     MAX_TRACE_LINES,
     MAX_TRIAGE_MAX_JOBS,
+    MR_PIPELINE_SCAN_LIMIT,
+    OP_AUDIT,
+    OP_CLOSE_OUT,
+    OP_DISCUSSIONS,
+    OP_LIST,
+    OP_TRACE,
+    OP_TRIAGE,
     PIPELINE_LIST_STATUSES,
     MRAuditBlocker,
 )
@@ -86,7 +97,6 @@ from lib.python.core.gitlab.gitlab_milestones import UpdateMilestone
 from lib.python.core.gitlab.gitlab_pipeline_start import DEFAULT_REQUEST_TIMEOUT
 from lib.python.core.gitlab.gitlab_resource_read import (
     GitLabResourceRead,
-    ReadIssue,
     ReadMergeRequest,
     ReadMilestone,
     ResourceReadAction,
@@ -114,7 +124,63 @@ from lib.python.sys.status import BLOCKED, DRY_RUN, PARTIAL, PASS, PLANNED, exit
 
 # CSI ANSI escapes are stripped by runtime.redact(); strip OSC sequences first.
 _OSC_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_FAILURE_SOURCE_GITLAB_ACTION: Final[str] = "gitlab_action"
+_ERROR_UNSUPPORTED_COMBO_ACTION: Final[str] = "unsupported_combo_action"
+_ERROR_MILESTONE_HAS_OPEN_ISSUES: Final[str] = "milestone_has_open_issues"
+_ERROR_CONFIRM_PLAN_MISMATCH: Final[str] = "confirm_plan_mismatch_rerun_live_plan"
 ComboAction = ResourceReadAction
+
+
+def _extend_action_choices(
+    cli: ArgumentParser,
+    *,
+    choices: Optional[tuple[str, ...]] = None,
+    append: tuple[str, ...] = (),
+) -> ArgumentParser:
+    """Update the ``action`` subcommand choices on a shared resource parser.
+
+    :param cli: Base resource argument parser whose ``action`` choices are extended.
+    :param choices: Complete replacement tuple of action choices, or ``None`` to append.
+    :param append: Additional action verbs appended when ``choices`` is ``None``.
+    :returns: The same ``ArgumentParser`` instance with updated ``action`` choices.
+    """
+    for action in cli._actions:
+        if action.dest == "action" and action.choices is not None:
+            action.choices = (
+                choices if choices is not None else (*action.choices, *append)
+            )
+    return cli
+
+
+def _select_head_pipeline(
+    mr: JSONObject, raw_pipelines: Sequence[object]
+) -> Optional[JSONObject]:
+    """Select the newest MR pipeline matching ``mr['sha']`` or merged-result ref.
+
+    :param mr: Normalized merge request record carrying optional ``sha`` and ``iid``.
+    :param raw_pipelines: Raw pipeline objects returned newest-first by GitLab.
+    :returns: Normalized head pipeline summary, or ``None`` when no match exists.
+    """
+    if not raw_pipelines:
+        return None
+    mr_sha = mr.get("sha")
+    if isinstance(mr_sha, str) and mr_sha:
+        mr_iid = mr.get("iid")
+        merge_refs: tuple[str, ...] = (
+            (
+                f"refs/merge-requests/{mr_iid}/merge",
+                f"refs/merge-requests/{mr_iid}/train",
+            )
+            if type(mr_iid) is int and mr_iid > 0
+            else ()
+        )
+        for raw in raw_pipelines:
+            summary = normalize_pipeline_summary(raw)
+            if summary["sha"] == mr_sha or summary["ref"] in merge_refs:
+                return summary
+        return None
+    return normalize_pipeline_summary(raw_pipelines[0])
+
 
 __all__ = [
     "DEFAULT_AUDIT_LIMIT",
@@ -282,6 +348,8 @@ def build_mr_audit_record(
     discussion_count: int,
     unresolved_discussions: int,
     discussions_truncated: bool,
+    *,
+    head_pipeline_missing: bool = False,
 ) -> JSONObject:
     """Assemble a schema-valid merge-readiness audit record for one MR.
 
@@ -291,6 +359,7 @@ def build_mr_audit_record(
     :param discussion_count: Number of observed MR discussions.
     :param unresolved_discussions: Number of unresolved resolvable discussions.
     :param discussions_truncated: Whether discussions exceeded the bounded page limit.
+    :param head_pipeline_missing: Whether MR pipelines exist but none match the head.
     :returns: Schema-valid ``mr_audit`` record with deterministic ``blockers``.
     """
     blockers: list[str] = []
@@ -310,6 +379,8 @@ def build_mr_audit_record(
             blockers.append(MRAuditBlocker.HEAD_PIPELINE_FAILED.value)
         elif pipe_status != "success":
             blockers.append(MRAuditBlocker.HEAD_PIPELINE_NOT_PASSED.value)
+    elif head_pipeline_missing:
+        blockers.append(MRAuditBlocker.HEAD_PIPELINE_NOT_PASSED.value)
     if failed_job_ids:
         blockers.append(MRAuditBlocker.FAILED_JOBS_PRESENT.value)
     if unresolved_discussions > 0:
@@ -343,7 +414,7 @@ class _GitLabComboRead(GitLabResourceRead):
         if self.action.kind != self._expected_kind:
             raise ActionError("callback_kind_mismatch")
         if self.action.operation != self._expected_operation:
-            raise ActionError("unsupported_combo_action")
+            raise ActionError(_ERROR_UNSUPPORTED_COMBO_ACTION)
         self.state.phase = "READ"
         return {}
 
@@ -351,8 +422,8 @@ class _GitLabComboRead(GitLabResourceRead):
 class ListPipelines(_GitLabComboRead):
     """Atomic callback listing bounded project pipelines with optional ``ref`` and ``status``."""
 
-    _expected_kind = "gitlab_pipeline"
-    _expected_operation = "list"
+    _expected_kind = KIND_GITLAB_PIPELINE
+    _expected_operation = OP_LIST
 
     def run(self) -> JSONObject:
         """Fetch bounded project pipelines from GitLab.
@@ -383,8 +454,8 @@ class ListPipelines(_GitLabComboRead):
 class ReadJobTrace(_GitLabComboRead):
     """Atomic callback reading a bounded, ANSI-stripped, secret-redacted job log tail."""
 
-    _expected_kind = "gitlab_job"
-    _expected_operation = "trace"
+    _expected_kind = KIND_GITLAB_JOB
+    _expected_operation = OP_TRACE
 
     def run(self) -> JSONObject:
         """Fetch one project job's raw trace text and return its bounded tail.
@@ -412,8 +483,8 @@ class ReadJobTrace(_GitLabComboRead):
 class ReadMRDiscussions(_GitLabComboRead):
     """Atomic callback counting total and unresolved discussion threads on one MR."""
 
-    _expected_kind = "gitlab_merge_request"
-    _expected_operation = "discussions"
+    _expected_kind = KIND_GITLAB_MERGE_REQUEST
+    _expected_operation = OP_DISCUSSIONS
 
     def run(self) -> JSONObject:
         """Fetch bounded MR discussions and summarize unresolved threads.
@@ -447,8 +518,8 @@ class ReadMRDiscussions(_GitLabComboRead):
 class TriagePipeline(_GitLabComboRead):
     """Combo 1: select pipeline -> failed jobs -> bounded sanitized trace tails."""
 
-    _expected_kind = "gitlab_pipeline"
-    _expected_operation = "triage"
+    _expected_kind = KIND_GITLAB_PIPELINE
+    _expected_operation = OP_TRIAGE
 
     def run(self) -> JSONObject:
         """Triage one selected or latest project pipeline without mutating.
@@ -491,8 +562,8 @@ class TriagePipeline(_GitLabComboRead):
                     list_filters[key] = val
             listed = ListPipelines(
                 action=ComboAction(
-                    kind="gitlab_pipeline",
-                    operation="list",
+                    kind=KIND_GITLAB_PIPELINE,
+                    operation=OP_LIST,
                     filters=list_filters,
                 )
             ).execute(service.api, service.session, service.target_id)
@@ -516,8 +587,8 @@ class TriagePipeline(_GitLabComboRead):
             try:
                 trace_res = ReadJobTrace(
                     action=ComboAction(
-                        kind="gitlab_job",
-                        operation="trace",
+                        kind=KIND_GITLAB_JOB,
+                        operation=OP_TRACE,
                         resource_id=job_id,
                         filters={"lines": max_lines},
                     )
@@ -548,8 +619,8 @@ class TriagePipeline(_GitLabComboRead):
 class AuditMergeRequest(_GitLabComboRead):
     """Combo 2: MR get/list -> head pipeline -> failed jobs + unresolved discussions."""
 
-    _expected_kind = "gitlab_merge_request"
-    _expected_operation = "audit"
+    _expected_kind = KIND_GITLAB_MERGE_REQUEST
+    _expected_operation = OP_AUDIT
 
     def run(self) -> JSONObject:
         """Audit merge readiness for one MR by IID or a bounded list of MRs.
@@ -565,7 +636,7 @@ class AuditMergeRequest(_GitLabComboRead):
             iid = _positive(raw_iid, "mr_iid")
             mr_res = ReadMergeRequest(
                 action=ResourceReadAction(
-                    kind="gitlab_merge_request",
+                    kind=KIND_GITLAB_MERGE_REQUEST,
                     operation="get",
                     resource_id=iid,
                 )
@@ -587,8 +658,8 @@ class AuditMergeRequest(_GitLabComboRead):
                     list_filters[key] = val
             mr_res = ReadMergeRequest(
                 action=ResourceReadAction(
-                    kind="gitlab_merge_request",
-                    operation="list",
+                    kind=KIND_GITLAB_MERGE_REQUEST,
+                    operation=OP_LIST,
                     filters=list_filters,
                 )
             ).execute(service.api, service.session, service.target_id)
@@ -601,13 +672,13 @@ class AuditMergeRequest(_GitLabComboRead):
             mr_pipes = _array(
                 service.api.get_json(
                     service.session,
-                    f"projects/{service.target_id}/merge_requests/{iid}/pipelines?per_page=1&page=1",
+                    f"projects/{service.target_id}/merge_requests/{iid}/pipelines"
+                    f"?per_page={MR_PIPELINE_SCAN_LIMIT}&page=1",
                 ),
                 "mr_pipelines",
             )
-            head_pipeline = (
-                normalize_pipeline_summary(mr_pipes[0]) if mr_pipes else None
-            )
+            head_pipeline = _select_head_pipeline(mr, mr_pipes)
+            head_pipeline_missing = bool(mr_pipes) and head_pipeline is None
             failed_job_ids: list[int] = []
             if head_pipeline is not None and head_pipeline["status"] != "success":
                 pid = _id(head_pipeline["id"], "pipeline")
@@ -623,8 +694,8 @@ class AuditMergeRequest(_GitLabComboRead):
                 ]
             disc_res = ReadMRDiscussions(
                 action=ComboAction(
-                    kind="gitlab_merge_request",
-                    operation="discussions",
+                    kind=KIND_GITLAB_MERGE_REQUEST,
+                    operation=OP_DISCUSSIONS,
                     resource_id=iid,
                     filters={"limit": MAX_RESOURCE_LIMIT},
                 )
@@ -638,6 +709,7 @@ class AuditMergeRequest(_GitLabComboRead):
                     int(disc["discussion_count"]),
                     int(disc["unresolved_discussions"]),
                     bool(disc["discussions_truncated"]),
+                    head_pipeline_missing=head_pipeline_missing,
                 )
             )
         return self._readback_envelope(audit_records, truncated)
@@ -668,44 +740,40 @@ def capture_close_out_snapshot(
         raise ActionError("close_out_scope_mismatch")
     ms_res = ReadMilestone(
         action=ResourceReadAction(
-            kind="gitlab_milestone",
+            kind=KIND_GITLAB_MILESTONE,
             operation="get",
             resource_id=milestone_id,
         )
     ).execute(api, session, target_id)
     milestone = ms_res["records"][0]
     title = _required_text(milestone["title"], "milestone_title")
-    if scope == "project":
-        issue_res = ReadIssue(
-            action=ResourceReadAction(
-                kind="gitlab_issue",
-                operation="list",
-                filters={
-                    "state": "opened",
-                    "milestone": title,
-                    "limit": MAX_RESOURCE_LIMIT,
-                },
-            )
-        ).execute(api, session, target_id)
-        issues = issue_res["records"]
-        issues_truncated = bool(issue_res["readback"]["truncated"])
-    else:
-        raw_issues, issues_truncated = _fetch_bounded_list(
-            api,
-            session,
-            f"groups/{target_id}/issues",
-            {"state": "opened", "milestone": title},
-            MAX_RESOURCE_LIMIT,
-        )
-        issues = [normalize_issue(item) for item in raw_issues]
+    issues_endpoint = (
+        f"projects/{target_id}/milestones/{milestone_id}/issues"
+        if scope == "project"
+        else f"groups/{target_id}/milestones/{milestone_id}/issues"
+    )
+    raw_issues, issues_truncated = _fetch_bounded_list(
+        api,
+        session,
+        issues_endpoint,
+        {},
+        MAX_RESOURCE_LIMIT,
+    )
+    open_issues = [
+        issue
+        for issue in (normalize_issue(item) for item in raw_issues)
+        if issue["state"] == "opened"
+    ]
+    id_key = "iid" if scope == "project" else "id"
+    id_label = "issue_iid" if scope == "project" else "issue_id"
     return {
         "milestone_id": _id(milestone["id"], "milestone"),
         "title": title,
         "state": _required_text(milestone["state"], "milestone_state"),
         "start_date": milestone["start_date"],
         "due_date": milestone["due_date"],
-        "open_issue_count": len(issues),
-        "open_issue_iids": [_id(issue["iid"], "issue_iid") for issue in issues],
+        "open_issue_count": len(open_issues),
+        "open_issue_iids": [_id(issue[id_key], id_label) for issue in open_issues],
         "open_issues_truncated": issues_truncated,
         "allow_open_issues": allow_open_issues,
     }
@@ -737,10 +805,10 @@ class CloseOutMilestone(GitlabCallback[ActionPlan]):
         :raises ActionError: If the action is not a ``gitlab_milestone`` ``close-out``.
         """
         if (
-            self.action.kind != "gitlab_milestone"
-            or self.action.operation != "close-out"
+            self.action.kind != KIND_GITLAB_MILESTONE
+            or self.action.operation != OP_CLOSE_OUT
         ):
-            raise ActionError("unsupported_combo_action")
+            raise ActionError(_ERROR_UNSUPPORTED_COMBO_ACTION)
         self.state.phase = "APPLY"
         self.state.mutated = None
         return {}
@@ -784,9 +852,10 @@ class CloseOutMilestone(GitlabCallback[ActionPlan]):
             )
         )
         open_count = int(snapshot["open_issue_count"])
-        if open_count > 0 and not allow_open:
+        open_truncated = bool(snapshot["open_issues_truncated"])
+        if (open_count > 0 or open_truncated) and not allow_open:
             self.state.mutated = False
-            raise ActionError("milestone_has_open_issues")
+            raise ActionError(_ERROR_MILESTONE_HAS_OPEN_ISSUES)
 
         update_body: MutableMapping[str, JSONValue] = {"state_event": "close"}
         for date_key in ("start_date", "due_date"):
@@ -794,7 +863,7 @@ class CloseOutMilestone(GitlabCallback[ActionPlan]):
             if isinstance(date_val, str):
                 update_body[date_key] = date_val
         update_plan = ActionPlan(
-            kind="gitlab_milestone",
+            kind=KIND_GITLAB_MILESTONE,
             operation="update",
             origin=plan.origin,
             target_kind=plan.target_kind,
@@ -862,29 +931,37 @@ def format_combo_human(data: JSONObject) -> str:
         readback.get("close_out_snapshot"), Mapping
     ):
         snap = readback["close_out_snapshot"]
+        truncated_note = (
+            " (truncated)" if bool(snap.get("open_issues_truncated")) else ""
+        )
         lines.append(
             f"Milestone id={snap.get('milestone_id')} [{sanitize(str(snap.get('state', '')), 40)}]"
-            f" {sanitize(str(snap.get('title', '')), 200)}  open_issues={snap.get('open_issue_count')}"
+            f" {sanitize(str(snap.get('title', '')), 200)}"
+            f"  open_issues={snap.get('open_issue_count')}{truncated_note}"
         )
+    if operation == OP_CLOSE_OUT and status == PLANNED:
+        digest = data.get("plan_digest")
+        if isinstance(digest, str) and digest:
+            lines.append(f"Plan digest: {sanitize(digest, 128)}")
     records = data.get("records")
     if isinstance(records, list):
         for item in records:
             if not isinstance(item, Mapping):
                 continue
-            if operation == "list":
+            if operation == OP_LIST:
                 lines.append(
                     f"  #{item.get('id')} [{sanitize(str(item.get('status', '')), 40)}]"
                     f" ref={sanitize(str(item.get('ref', '')), 120)}"
                     f" sha={sanitize(str(item.get('sha', ''))[:12], 12)}"
                 )
-            elif operation == "trace":
+            elif operation == OP_TRACE:
                 lines.append(
                     f"  job={item.get('job_id')} lines={item.get('line_count')}/{item.get('total_lines')}"
                     f" truncated={str(bool(item.get('truncated'))).lower()}"
                 )
                 for trace_line in item.get("lines", []):
                     lines.append(f"    {sanitize(str(trace_line), 500)}")
-            elif operation == "triage":
+            elif operation == OP_TRIAGE:
                 pipe = item.get("pipeline")
                 pid = pipe.get("id") if isinstance(pipe, Mapping) else ""
                 pstatus = (
@@ -902,7 +979,7 @@ def format_combo_human(data: JSONObject) -> str:
                             f" [{sanitize(str(job.get('stage', '')), 80)}]"
                             f" reason={sanitize(str(job.get('failure_reason', '')), 120)}"
                         )
-            elif operation == "audit":
+            elif operation == OP_AUDIT:
                 mr = item.get("mr")
                 iid = mr.get("iid") if isinstance(mr, Mapping) else ""
                 title = (
@@ -919,12 +996,22 @@ def format_combo_human(data: JSONObject) -> str:
                     f"  !{iid} ready={ready} unresolved={item.get('unresolved_discussions')}"
                     f" blockers={blockers}  {title}"
                 )
-            elif operation == "close-out":
+            elif operation == OP_CLOSE_OUT:
                 lines.append(
                     f"  id={item.get('milestone_id')} action={sanitize(str(item.get('action', '')), 40)}"
                     f" state={sanitize(str(item.get('state', '')), 40)}"
                     f" open_issues={item.get('open_issue_count')}"
                 )
+    errors = data.get("errors")
+    if isinstance(errors, list):
+        formatted_errors = [
+            f"  {sanitize(str(err.get('source', '')), 120)}: {sanitize(str(err.get('reason', '')), 240)}"
+            for err in errors
+            if isinstance(err, Mapping)
+        ]
+        if formatted_errors:
+            lines.append("Errors:")
+            lines.extend(formatted_errors)
     return "\n".join(lines) + "\n"
 
 
@@ -991,7 +1078,7 @@ def _execute_read_combo(
     """  # noqa: DOC501, DOC503 - ActionErrors are caught at the structured boundary.
     state = GitLabState(args=args)
     try:
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         if (
             getattr(args, "apply", None)
             or getattr(args, "confirm_plan", None)
@@ -1087,9 +1174,7 @@ def extend_pipeline_parser(cli: ArgumentParser) -> ArgumentParser:
     :param cli: Base parser created by ``gitlab_pipeline.build_parser``.
     :returns: Extended parser preserving existing ``get``/``start``/``watch`` flags.
     """
-    for action in cli._actions:
-        if action.dest == "action" and action.choices is not None:
-            action.choices = ("get", "list", "start", "watch", "triage")
+    _extend_action_choices(cli, choices=("get", OP_LIST, "start", "watch", OP_TRIAGE))
     cli.add_argument(
         "--status",
         choices=PIPELINE_LIST_STATUSES,
@@ -1133,7 +1218,7 @@ def execute_pipeline_combo(args: Namespace) -> int:
             ),
             f"{args.action}_rejects_unrelated_pipeline_options",
         )
-        if args.action == "list":
+        if args.action == OP_LIST:
             _reject_fields(
                 args,
                 ("pipeline_id", "max_jobs", "lines"),
@@ -1152,8 +1237,8 @@ def execute_pipeline_combo(args: Namespace) -> int:
                 )
             return _execute_read_combo(
                 args,
-                kind="gitlab_pipeline",
-                operation="list",
+                kind=KIND_GITLAB_PIPELINE,
+                operation=OP_LIST,
                 body=dict(body),
                 resource_id=None,
                 callback_cls=ListPipelines,
@@ -1193,14 +1278,14 @@ def execute_pipeline_combo(args: Namespace) -> int:
             )
         return _execute_read_combo(
             args,
-            kind="gitlab_pipeline",
-            operation="triage",
+            kind=KIND_GITLAB_PIPELINE,
+            operation=OP_TRIAGE,
             body=dict(body),
             resource_id=pid,
             callback_cls=TriagePipeline,
         )
     except Exception as exc:  # noqa: BLE001 - structured command boundary
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         return GitLabWorkflow(state).failure(exc)
 
 
@@ -1210,10 +1295,8 @@ def extend_job_parser(cli: ArgumentParser) -> ArgumentParser:
     :param cli: Base parser created by ``gitlab_job.build_parser``.
     :returns: Extended parser preserving existing ``get`` and ``list`` flags.
     """
-    for action in cli._actions:
-        if action.dest == "action" and action.choices is not None:
-            action.choices = ("get", "list", "trace")
-    cli.set_defaults(kind="gitlab_job")
+    _extend_action_choices(cli, choices=("get", OP_LIST, OP_TRACE))
+    cli.set_defaults(kind=KIND_GITLAB_JOB)
     cli.add_argument("--job-id", type=int, help="numeric job ID for trace")
     cli.add_argument(
         "--lines",
@@ -1244,7 +1327,7 @@ def reject_unrelated_job_trace_options(args: Namespace) -> Optional[int]:
         )
         return None
     except Exception as exc:  # noqa: BLE001 - structured command boundary
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         return GitLabWorkflow(state).failure(exc)
 
 
@@ -1281,14 +1364,14 @@ def execute_job_combo(args: Namespace) -> int:
         )
         return _execute_read_combo(
             args,
-            kind="gitlab_job",
-            operation="trace",
+            kind=KIND_GITLAB_JOB,
+            operation=OP_TRACE,
             body={"lines": max_lines},
             resource_id=job_id,
             callback_cls=ReadJobTrace,
         )
     except Exception as exc:  # noqa: BLE001 - structured command boundary
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         return GitLabWorkflow(state).failure(exc)
 
 
@@ -1298,10 +1381,7 @@ def extend_mr_audit_parser(cli: ArgumentParser) -> ArgumentParser:
     :param cli: Resource parser for ``gitlab_merge_request``.
     :returns: Extended parser accepting ``audit`` alongside existing verbs.
     """
-    for action in cli._actions:
-        if action.dest == "action" and action.choices is not None:
-            action.choices = (*action.choices, "audit")
-    return cli
+    return _extend_action_choices(cli, append=(OP_AUDIT,))
 
 
 def execute_mr_audit(args: Namespace) -> int:
@@ -1327,8 +1407,8 @@ def execute_mr_audit(args: Namespace) -> int:
             iid = _positive(raw_iid, "mr_iid")
             return _execute_read_combo(
                 args,
-                kind="gitlab_merge_request",
-                operation="audit",
+                kind=KIND_GITLAB_MERGE_REQUEST,
+                operation=OP_AUDIT,
                 body={},
                 resource_id=iid,
                 callback_cls=AuditMergeRequest,
@@ -1351,14 +1431,14 @@ def execute_mr_audit(args: Namespace) -> int:
                 body[name] = text
         return _execute_read_combo(
             args,
-            kind="gitlab_merge_request",
-            operation="audit",
+            kind=KIND_GITLAB_MERGE_REQUEST,
+            operation=OP_AUDIT,
             body=dict(body),
             resource_id=None,
             callback_cls=AuditMergeRequest,
         )
     except Exception as exc:  # noqa: BLE001 - structured command boundary
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         return GitLabWorkflow(state).failure(exc)
 
 
@@ -1368,9 +1448,7 @@ def extend_milestone_close_out_parser(cli: ArgumentParser) -> ArgumentParser:
     :param cli: Resource parser for ``gitlab_milestone``.
     :returns: Extended parser accepting ``close-out``, ``--live-plan``, and ``--allow-open-issues``.
     """
-    for action in cli._actions:
-        if action.dest == "action" and action.choices is not None:
-            action.choices = (*action.choices, "close-out")
+    _extend_action_choices(cli, append=(OP_CLOSE_OUT,))
     cli.add_argument(
         "--live-plan",
         action="store_true",
@@ -1470,7 +1548,7 @@ def execute_milestone_close_out(args: Namespace) -> int:
         return built
 
     try:
-        state.failure_source = "gitlab_action"
+        state.failure_source = _FAILURE_SOURCE_GITLAB_ACTION
         _reject_fields(
             args,
             ("title", "description_file", "state", "search", "limit"),
@@ -1508,11 +1586,11 @@ def execute_milestone_close_out(args: Namespace) -> int:
             gitlab_selection=GitLabSelection.from_args(args),
         )
         target_kind, reference, selector = _select_target(
-            target, args, "gitlab_milestone"
+            target, args, KIND_GITLAB_MILESTONE
         )
         plan = ActionPlan(
-            kind="gitlab_milestone",
-            operation="close-out",
+            kind=KIND_GITLAB_MILESTONE,
+            operation=OP_CLOSE_OUT,
             origin=target.gitlab.url,
             target_kind=target_kind,
             target_reference=reference,
@@ -1533,7 +1611,7 @@ def execute_milestone_close_out(args: Namespace) -> int:
             return _emit_combo(state.report, args)
 
         if mode == ActionMode.APPLY and not args.confirm_plan:
-            raise ActionError("confirm_plan_mismatch_rerun_live_plan")
+            raise ActionError(_ERROR_CONFIRM_PLAN_MISMATCH)
 
         WorkflowExecutor(
             state,
@@ -1573,7 +1651,7 @@ def execute_milestone_close_out(args: Namespace) -> int:
             return _emit_combo(state.report, args)
 
         if args.confirm_plan != digest:
-            raise ActionError("confirm_plan_mismatch_rerun_live_plan")
+            raise ActionError(_ERROR_CONFIRM_PLAN_MISMATCH)
         plan.verified_target_id(session, state.access)
         close_cb = CloseOutMilestone(action=plan, snapshot=snapshot)
         executed_close.append(close_cb)

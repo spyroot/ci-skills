@@ -89,8 +89,8 @@
           "phase": {"const": "APPLY"},
           "mutated": {"type": "boolean"},
           "errors": {"maxItems": 0},
-          "records": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/milestone_close_out"}},
-          "readback": {"$ref": "#/$defs/milestone_close_out"},
+          "records": {"minItems": 1, "maxItems": 1, "items": {"allOf": [{"$ref": "#/$defs/milestone_close_out"}, {"properties": {"state": {"const": "closed"}}}]}},
+          "readback": {"allOf": [{"$ref": "#/$defs/milestone_close_out"}, {"properties": {"state": {"const": "closed"}}}]},
           "summary": {"properties": {"record_count": {"const": 1}, "error_count": {"const": 0}}}
         }
       }

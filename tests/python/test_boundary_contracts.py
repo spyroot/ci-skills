@@ -14,7 +14,7 @@ from collections import UserList
 from collections.abc import Callable, MutableMapping, Sequence
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import TYPE_CHECKING, NoReturn, Optional, TypeAlias, Union
+from typing import TYPE_CHECKING, NoReturn, Optional, Union
 
 import pytest
 import yaml
@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from lib.python.core.target import Target
 
 
-ReadFailureFactory: TypeAlias = Callable[[], Union["APIError", "ReadToolError"]]
+type ReadFailureFactory = Callable[[], Union["APIError", "ReadToolError"]]
 
 
 def _kubernetes_target() -> Target:
@@ -2018,3 +2018,118 @@ def test_read_cli_redacts_secrets_from_stdout_and_stderr_failures(
         assert secret not in cap.err
         assert "[REDACTED]" in cap.out
         assert "[REDACTED]" in cap.err
+
+
+def test_read_cli_raw_endpoint_invalid_json_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Guide callers to --output text or omitting /raw on exit-65 invalid JSON."""
+    expected_raw_hint = (
+        "This /raw endpoint returns plain text, not JSON. "
+        "Pass --output text (with optional --lines START:END), "
+        "or omit /raw for the JSON envelope "
+        "(for example, repository/files/<path>?ref=<ref>)."
+    )
+    assert READ_CLI._is_raw_endpoint(None) is False
+    assert READ_CLI._is_raw_endpoint("") is False
+    assert READ_CLI._is_raw_endpoint(123) is False
+    assert (
+        READ_CLI._is_raw_endpoint("projects/21/repository/files/README.md/raw") is True
+    )
+    assert (
+        READ_CLI._is_raw_endpoint("projects/21/repository/files/README.md/raw?ref=main")
+        is True
+    )
+    assert (
+        READ_CLI._is_raw_endpoint("projects/21/repository/files/README.md?ref=main")
+        is False
+    )
+    assert (
+        READ_CLI._is_raw_endpoint("projects/21/repository/files/raw_file.txt?ref=main")
+        is False
+    )
+    assert (
+        READ_CLI._is_raw_endpoint("projects/21/repository/files/README.md?path=/raw")
+        is False
+    )
+
+    assert (
+        READ_CLI._failure_next_step(
+            READ_TOOLS.REASON_INVALID_JSON,
+            READ_TOOLS.ReadExit.DATA,
+            "ci-api",
+            endpoint="projects/21/repository/files/README.md/raw?ref=main",
+        )
+        == expected_raw_hint
+    )
+    assert (
+        READ_CLI._failure_next_step(
+            READ_TOOLS.REASON_INVALID_JSON,
+            READ_TOOLS.ReadExit.DATA,
+            "ci-api",
+            endpoint="projects/21/repository/files/README.md/raw",
+        )
+        == expected_raw_hint
+    )
+    assert (
+        READ_CLI._failure_next_step(
+            READ_TOOLS.REASON_INVALID_JSON,
+            READ_TOOLS.ReadExit.DATA,
+            "ci-api",
+            endpoint="projects/21/repository/files/README.md?ref=main",
+        )
+        == "Inspect stderr details or run ci-api --help."
+    )
+    assert (
+        READ_CLI._failure_next_step(
+            READ_TOOLS.REASON_INVALID_JSON,
+            READ_TOOLS.ReadExit.BLOCKED,
+            "ci-api",
+            endpoint="projects/21/repository/files/README.md/raw",
+        )
+        == "Inspect stderr details or run ci-api --help."
+    )
+    assert (
+        READ_CLI._failure_next_step(
+            "other_data_error",
+            READ_TOOLS.ReadExit.DATA,
+            "ci-api",
+            endpoint="projects/21/repository/files/README.md/raw",
+        )
+        == "Inspect stderr details or run ci-api --help."
+    )
+
+    args = _api_output_args()
+    args.endpoint = "projects/21/repository/files/README.md/raw?ref=main"
+
+    def _decode_raw_markdown() -> JSON_TYPES.JSONValue:
+        return API_READ.ApiJSONDecoder(API_READ.GitProvider.GITLAB).decode("# README\n")
+
+    code = READ_CLI._output(
+        args, "bin/ci-api", _decode_raw_markdown, API_READ.ApiOutput.JSON
+    )
+    cap = capsys.readouterr()
+    assert code == READ_TOOLS.ReadExit.DATA
+    payload = JSON_TYPES.json_object(CLI_API.response_decoder().decode(cap.out))
+    assert payload["reason"] == READ_TOOLS.REASON_INVALID_JSON
+    assert payload["safe_next_step"] == expected_raw_hint
+
+    args_non_str = _api_output_args()
+    args_non_str.endpoint = 42
+    code2 = READ_CLI._output(
+        args_non_str, "bin/ci-api", _decode_raw_markdown, API_READ.ApiOutput.JSON
+    )
+    cap2 = capsys.readouterr()
+    assert code2 == READ_TOOLS.ReadExit.DATA
+    payload2 = JSON_TYPES.json_object(CLI_API.response_decoder().decode(cap2.out))
+    assert payload2["safe_next_step"] == "Inspect stderr details or run ci-api --help."
+
+    args_no_endpoint = _api_output_args()
+    assert not hasattr(args_no_endpoint, "endpoint")
+    code3 = READ_CLI._output(
+        args_no_endpoint, "bin/ci-api", _decode_raw_markdown, API_READ.ApiOutput.JSON
+    )
+    cap3 = capsys.readouterr()
+    assert code3 == READ_TOOLS.ReadExit.DATA
+    payload3 = JSON_TYPES.json_object(CLI_API.response_decoder().decode(cap3.out))
+    assert payload3["safe_next_step"] == "Inspect stderr details or run ci-api --help."
